@@ -1,47 +1,37 @@
-
 from __future__ import annotations
 
-from datetime import datetime
+import math
+import os
+import re
+import sqlite3
+import warnings
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import feedparser
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
+import yfinance as yf
+from plotly.subplots import make_subplots
+from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor, RandomForestRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
-from config import (
-    APP_NAME, APP_VERSION, APP_TAGLINE, NAVIGATION,
-    INDEX_SYMBOLS, DEFAULT_UNIVERSE, DISCLAIMER, DATA_PROVIDER,
-)
-from market_data import (
-    history, company_info, statements, normalize_symbol,
-    status_for, latest_quote, provider_diagnostics,
-)
-from technical import (
-    enrich, candle_patterns, pivot_levels, breakout_state,
-    signal_summary, indicator_snapshot,
-)
-from fundamentals import (
-    fundamentals_snapshot, financial_health_score,
-    statement_growth, peer_table, ratio_explanations,
-)
-from quant_engine import (
-    evaluate_forecast, walk_forward_evaluation, risk_metrics,
-    simulate_moving_average_strategy, position_size,
-)
-from valuation import (
-    eps_multiple_scenarios, dcf_value, dcf_sensitivity, trade_levels,
-)
-from intelligence import fetch_news, rank_universe
-from storage import (
-    initialize, add_watch, remove_watch, get_watchlist,
-    create_alert, get_alerts, set_alert_active, delete_alert,
-    save_note, get_notes, evaluate_alert,
-)
+warnings.filterwarnings("ignore", category=FutureWarning)
 
-
-# ============================================================
-# APPLICATION CONFIGURATION
-# ============================================================
+# =============================================================================
+# STOCKVISION AI | Standalone Indian Equity Research Terminal
+# Public data source: Yahoo Finance via yfinance (unofficial; may be delayed).
+# This file intentionally contains its own helpers to avoid cross-module name
+# collisions and mismatched function signatures in an evolving project.
+# =============================================================================
 
 st.set_page_config(
     page_title="STOCKVISION AI | Equity Intelligence",
@@ -50,2215 +40,1770 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-initialize()
+APP_VERSION = "2.0.0"
+APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
+DATA_SOURCE = "Yahoo Finance via yfinance"
+DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
 
-if "sv_theme" not in st.session_state:
-    st.session_state.sv_theme = "Dark"
+DEFAULT_UNIVERSE = [
+    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS",
+    "INFY.NS", "ITC.NS", "SBIN.NS", "LT.NS", "BHARTIARTL.NS",
+    "AXISBANK.NS", "HINDUNILVR.NS", "BAJFINANCE.NS",
+    "MARUTI.NS", "SUNPHARMA.NS", "TITAN.NS", "ASIANPAINT.NS",
+    "TATASTEEL.NS", "NTPC.NS", "POWERGRID.NS", "ULTRACEMCO.NS",
+]
 
-if "sv_symbol" not in st.session_state:
-    st.session_state.sv_symbol = "RELIANCE"
-
-
-# ============================================================
-# DESIGN TOKENS
-# ============================================================
-
-DARK = st.session_state.sv_theme == "Dark"
-
-THEME = {
-    "bg": "#0B0E13" if DARK else "#F3F6FA",
-    "sidebar": "#10151E" if DARK else "#FFFFFF",
-    "surface": "#151B25" if DARK else "#FFFFFF",
-    "surface2": "#1C2532" if DARK else "#EDF2F8",
-    "surface3": "#222D3C" if DARK else "#E4EAF2",
-    "border": "#303B4B" if DARK else "#DCE4ED",
-    "text": "#E9EEF5" if DARK else "#182334",
-    "muted": "#8C9AAD" if DARK else "#6D7B8E",
-    "accent": "#36C9A5" if DARK else "#008C70",
-    "blue": "#75AFFF" if DARK else "#246FC0",
-    "purple": "#B49AFF",
-    "green": "#37C997",
-    "red": "#EF777D",
-    "yellow": "#E8BC65",
-    "grid": "#273241" if DARK else "#E1E7EF",
+INDEXES = {
+    "NIFTY 50": "^NSEI",
+    "NIFTY BANK": "^NSEBANK",
+    "NIFTY IT": "^CNXIT",
+    "SENSEX": "^BSESN",
 }
 
+PAGES = [
+    "Market Dashboard",
+    "Explore Stocks",
+    "Market Data Explorer",
+    "Technical Analysis",
+    "Fundamental Analysis",
+    "Company Comparison",
+    "AI Forecasting",
+    "Valuation Centre",
+    "Risk Analysis",
+    "Trading Planner",
+    "AI Stock Scanner",
+    "Watchlist & Alerts",
+    "News & Sentiment",
+    "Settings",
+]
+
+NAV_GROUPS = {
+    "MARKET": ["Market Dashboard", "Explore Stocks", "Market Data Explorer"],
+    "ANALYSIS": ["Technical Analysis", "Fundamental Analysis", "Company Comparison"],
+    "QUANT & DECISIONS": ["AI Forecasting", "Valuation Centre", "Risk Analysis", "Trading Planner", "AI Stock Scanner"],
+    "WORKSPACE": ["Watchlist & Alerts", "News & Sentiment", "Settings"],
+}
+
+# ------------------------------- THEME ---------------------------------------
+if "sv_theme" not in st.session_state:
+    st.session_state.sv_theme = "Dark"
+if "sv_page" not in st.session_state:
+    st.session_state.sv_page = "Market Dashboard"
+if "sv_global_symbol" not in st.session_state:
+    st.session_state.sv_global_symbol = "RELIANCE"
+
+DARK = st.session_state.sv_theme == "Dark"
+C = {
+    "bg": "#090D14" if DARK else "#F3F6FA",
+    "sidebar": "#0E141E" if DARK else "#FFFFFF",
+    "surface": "#141C28" if DARK else "#FFFFFF",
+    "surface2": "#1B2736" if DARK else "#EDF2F7",
+    "surface3": "#243244" if DARK else "#E5EBF2",
+    "border": "#2C394B" if DARK else "#DCE4ED",
+    "text": "#E9EFF7" if DARK else "#172438",
+    "muted": "#91A0B4" if DARK else "#6B7A8D",
+    "accent": "#3AC8A5" if DARK else "#07866F",
+    "blue": "#76AEFF" if DARK else "#246FC0",
+    "purple": "#B49AFF",
+    "green": "#43C99C",
+    "red": "#EF777D",
+    "gold": "#E6B85F",
+    "grid": "#283548" if DARK else "#E1E8F0",
+}
+PLOT_TEMPLATE = "plotly_dark" if DARK else "plotly_white"
+
 st.markdown(
-    f"""
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
-
-    :root {{
-        --bg: {THEME['bg']};
-        --sidebar: {THEME['sidebar']};
-        --surface: {THEME['surface']};
-        --surface2: {THEME['surface2']};
-        --border: {THEME['border']};
-        --text: {THEME['text']};
-        --muted: {THEME['muted']};
-        --accent: {THEME['accent']};
-    }}
-
-    html, body, [class*="css"] {{
-        font-family: 'Manrope', sans-serif;
-    }}
-
-    .stApp {{
-        background: var(--bg);
-        color: var(--text);
-    }}
-
-    [data-testid="stHeader"] {{
-        background: transparent;
-    }}
-
-    [data-testid="stSidebar"] {{
-        background: var(--sidebar);
-        border-right: 1px solid var(--border);
-    }}
-
-    [data-testid="stSidebar"] > div:first-child {{
-        padding-top: 1.4rem;
-    }}
-
-    .block-container {{
-        max-width: 1600px;
-        padding: 1.5rem 2rem 3rem 2rem;
-    }}
-
-    h1, h2, h3, h4 {{
-        color: var(--text) !important;
-        font-family: 'Manrope', sans-serif !important;
-        letter-spacing: -0.035em;
-    }}
-
-    h1 {{
-        font-size: 2rem !important;
-        font-weight: 800 !important;
-    }}
-
-    h2 {{
-        font-size: 1.4rem !important;
-        font-weight: 800 !important;
-    }}
-
-    h3 {{
-        font-size: 1.05rem !important;
-        font-weight: 750 !important;
-    }}
-
-    p, label {{
-        color: var(--text);
-    }}
-
-    [data-testid="stMetric"] {{
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 17px 18px;
-        min-height: 112px;
-        box-shadow: 0 5px 20px rgba(0,0,0,.06);
-    }}
-
-    [data-testid="stMetricLabel"] p {{
-        font-size: .68rem !important;
-        text-transform: uppercase;
-        letter-spacing: .09em;
-        font-weight: 800 !important;
-        color: var(--muted) !important;
-    }}
-
-    [data-testid="stMetricValue"] {{
-        font-family: 'DM Mono', monospace;
-        font-size: 1.55rem !important;
-        font-weight: 500;
-        letter-spacing: -.04em;
-    }}
-
-    [data-testid="stMetricDelta"] {{
-        font-family: 'DM Mono', monospace;
-        font-size: .77rem !important;
-    }}
-
-    .stButton > button,
-    .stDownloadButton > button {{
-        border-radius: 8px;
-        min-height: 2.45rem;
-        font-weight: 750;
-        border: 1px solid var(--border);
-        transition: all .18s ease;
-    }}
-
-    .stButton > button[kind="primary"] {{
-        background: var(--accent);
-        color: #06130F;
-        border: 1px solid var(--accent);
-    }}
-
-    .stButton > button:hover {{
-        border-color: var(--accent);
-        transform: translateY(-1px);
-    }}
-
-    .stTextInput input,
-    .stNumberInput input,
-    .stTextArea textarea {{
-        border-radius: 8px !important;
-    }}
-
-    [data-testid="stDataFrame"] {{
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        overflow: hidden;
-    }}
-
-    [data-testid="stExpander"] {{
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--surface);
-    }}
-
-    div[data-baseweb="tab-list"] {{
-        gap: 7px;
-    }}
-
-    button[data-baseweb="tab"] {{
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 8px 18px;
-    }}
-
-    button[data-baseweb="tab"][aria-selected="true"] {{
-        background: var(--accent);
-        color: #07150F;
-        border-color: var(--accent);
-    }}
-
-    hr {{
-        border-color: var(--border);
-        opacity: .85;
-    }}
-
-    .sv-logo {{
-        font-size: 1.25rem;
-        font-weight: 850;
-        letter-spacing: .04em;
-        color: var(--text);
-    }}
-
-    .sv-logo span {{
-        color: var(--accent);
-    }}
-
-    .sv-tagline {{
-        color: var(--muted);
-        font-size: .65rem;
-        text-transform: uppercase;
-        letter-spacing: .1em;
-        line-height: 1.7;
-        margin-top: 5px;
-    }}
-
-    .sv-kicker {{
-        color: var(--accent);
-        text-transform: uppercase;
-        letter-spacing: .17em;
-        font-size: .67rem;
-        font-weight: 850;
-        margin-bottom: 7px;
-    }}
-
-    .sv-subtitle {{
-        color: var(--muted);
-        font-size: .85rem;
-        margin-top: -8px;
-        margin-bottom: 24px;
-    }}
-
-    .sv-card {{
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 17px;
-    }}
-
-    .sv-card-label {{
-        font-size: .66rem;
-        font-weight: 850;
-        letter-spacing: .09em;
-        color: var(--muted);
-        text-transform: uppercase;
-    }}
-
-    .sv-card-value {{
-        font-family: 'DM Mono', monospace;
-        font-size: 1.5rem;
-        font-weight: 500;
-        margin-top: 10px;
-        color: var(--text);
-    }}
-
-    .sv-card-foot {{
-        color: var(--muted);
-        font-size: .69rem;
-        margin-top: 7px;
-    }}
-
-    .sv-pill {{
-        display: inline-block;
-        padding: 4px 9px;
-        border: 1px solid var(--border);
-        border-radius: 30px;
-        background: var(--surface2);
-        color: var(--muted);
-        font-size: .66rem;
-        font-weight: 800;
-        letter-spacing: .06em;
-    }}
-
-    .sv-panel-title {{
-        font-weight: 800;
-        font-size: 1rem;
-        color: var(--text);
-        margin-bottom: 4px;
-    }}
-
-    .sv-panel-caption {{
-        font-size: .72rem;
-        color: var(--muted);
-        margin-bottom: 12px;
-    }}
-
-    .sv-positive {{
-        color: {THEME['green']};
-    }}
-
-    .sv-negative {{
-        color: {THEME['red']};
-    }}
-
-    .sv-muted {{
-        color: var(--muted);
-    }}
-
-    footer {{
-        visibility: hidden;
-    }}
-
-    #MainMenu {{
-        visibility: hidden;
-    }}
-    </style>
-    """,
+f"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
+:root {{
+ --sv-bg:{C['bg']}; --sv-sidebar:{C['sidebar']}; --sv-surface:{C['surface']};
+ --sv-surface2:{C['surface2']}; --sv-border:{C['border']}; --sv-text:{C['text']};
+ --sv-muted:{C['muted']}; --sv-accent:{C['accent']};
+}}
+html,body,[class*="css"] {{ font-family:'Manrope',sans-serif; }}
+.stApp {{ background:var(--sv-bg); color:var(--sv-text); }}
+[data-testid="stHeader"] {{ background:transparent; }}
+[data-testid="stSidebar"] {{ background:var(--sv-sidebar); border-right:1px solid var(--sv-border); }}
+[data-testid="stSidebar"] > div:first-child {{ padding-top:1.1rem; }}
+.block-container {{ max-width:1640px; padding-top:1.35rem; padding-bottom:3.3rem; }}
+h1,h2,h3,h4 {{ color:var(--sv-text)!important; font-family:'Manrope',sans-serif!important; letter-spacing:-.035em; }}
+h1 {{ font-size:1.95rem!important; font-weight:800!important; }}
+h2 {{ font-size:1.25rem!important; font-weight:800!important; }}
+h3 {{ font-size:1.02rem!important; font-weight:750!important; }}
+p,label {{ color:var(--sv-text); }}
+[data-testid="stMetric"] {{ background:var(--sv-surface); border:1px solid var(--sv-border); border-radius:12px; padding:15px 17px; min-height:106px; }}
+[data-testid="stMetricLabel"] p {{ color:var(--sv-muted)!important; font-size:.68rem!important; font-weight:800!important; letter-spacing:.08em; text-transform:uppercase; }}
+[data-testid="stMetricValue"] {{ font-family:'DM Mono',monospace; font-size:1.45rem!important; font-weight:500; letter-spacing:-.035em; }}
+[data-testid="stMetricDelta"] {{ font-family:'DM Mono',monospace; font-size:.76rem!important; }}
+.stButton>button,.stDownloadButton>button {{ border:1px solid var(--sv-border); border-radius:9px; min-height:2.45rem; font-weight:750; transition:all .15s ease; }}
+.stButton>button:hover,.stDownloadButton>button:hover {{ border-color:var(--sv-accent); transform:translateY(-1px); }}
+.stButton>button[kind="primary"] {{ background:var(--sv-accent); border-color:var(--sv-accent); color:#06140F; }}
+.stTextInput input,.stNumberInput input,.stTextArea textarea {{ border-radius:9px!important; }}
+[data-testid="stDataFrame"] {{ border:1px solid var(--sv-border); border-radius:10px; overflow:hidden; }}
+[data-testid="stVerticalBlockBorderWrapper"] {{ border-color:var(--sv-border); border-radius:12px; }}
+[data-testid="stExpander"] {{ border:1px solid var(--sv-border); border-radius:10px; background:var(--sv-surface); }}
+[data-testid="stCaptionContainer"] p {{ color:var(--sv-muted); font-size:.72rem; }}
+hr {{ border-color:var(--sv-border); opacity:.85; }}
+.sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
+.sv-brand span {{ color:var(--sv-accent); }}
+.sv-tagline {{ color:var(--sv-muted); font-size:.62rem; line-height:1.7; letter-spacing:.1em; text-transform:uppercase; margin-top:5px; }}
+.sv-eyebrow {{ color:var(--sv-accent); font-size:.66rem; font-weight:850; letter-spacing:.17em; text-transform:uppercase; margin-bottom:7px; }}
+.sv-page-title {{ color:var(--sv-text); font-size:2rem; font-weight:850; letter-spacing:-.055em; line-height:1.15; margin:.1rem 0 .4rem; }}
+.sv-subtitle {{ color:var(--sv-muted); font-size:.84rem; margin-bottom:1.15rem; }}
+.sv-pill {{ display:inline-block; border:1px solid var(--sv-border); border-radius:30px; padding:4px 9px; color:var(--sv-muted); background:var(--sv-surface2); font-size:.65rem; font-weight:800; letter-spacing:.05em; }}
+.sv-panel {{ background:var(--sv-surface); border:1px solid var(--sv-border); border-radius:12px; padding:16px 18px; }}
+.sv-panel-title {{ color:var(--sv-text); font-size:.94rem; font-weight:800; }}
+.sv-panel-note {{ color:var(--sv-muted); font-size:.7rem; margin-top:3px; }}
+.sv-kpi-label {{ color:var(--sv-muted); font-size:.65rem; font-weight:850; letter-spacing:.1em; text-transform:uppercase; }}
+.sv-kpi-value {{ color:var(--sv-text); font-family:'DM Mono',monospace; font-size:1.45rem; font-weight:600; margin-top:9px; }}
+.sv-kpi-note {{ color:var(--sv-muted); font-size:.68rem; margin-top:5px; }}
+.sv-active {{ border-left:3px solid var(--sv-accent); padding-left:9px; }}
+.sv-mono {{ font-family:'DM Mono',monospace; }}
+footer {{ visibility:hidden; }}
+#MainMenu {{ visibility:hidden; }}
+</style>
+""",
     unsafe_allow_html=True,
 )
 
 
-# ============================================================
-# GENERAL HELPERS
-# ============================================================
+# ------------------------------- DATABASE ------------------------------------
+@contextmanager
+def db_connection():
+    """Open, commit/rollback and always close one SQLite connection."""
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(DB_PATH), timeout=20, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA foreign_keys=ON")
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
 
-def frame_or_empty(value):
-    if isinstance(value, pd.DataFrame):
-        return value.copy()
-    if value is None:
+
+def db_init() -> None:
+    with db_connection() as con:
+        con.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS watchlist (
+                symbol TEXT PRIMARY KEY,
+                label TEXT NOT NULL DEFAULT '',
+                added_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                alert_type TEXT NOT NULL,
+                operator TEXT NOT NULL,
+                threshold REAL NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS research_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+
+
+def db_add_watch(symbol: str, label: str = "") -> None:
+    with db_connection() as con:
+        con.execute(
+            "INSERT INTO watchlist(symbol,label,added_at) VALUES(?,?,?) "
+            "ON CONFLICT(symbol) DO UPDATE SET label=excluded.label",
+            (symbol, label, datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def db_remove_watch(symbol: str) -> None:
+    with db_connection() as con:
+        con.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
+
+
+def db_get_watchlist() -> pd.DataFrame:
+    with db_connection() as con:
+        return pd.read_sql_query("SELECT * FROM watchlist ORDER BY added_at DESC", con)
+
+
+def db_create_alert(symbol: str, alert_type: str, operator: str, threshold: float) -> None:
+    with db_connection() as con:
+        con.execute(
+            "INSERT INTO alerts(symbol,alert_type,operator,threshold,created_at) VALUES(?,?,?,?,?)",
+            (symbol, alert_type, operator, float(threshold), datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def db_get_alerts() -> pd.DataFrame:
+    with db_connection() as con:
+        return pd.read_sql_query("SELECT * FROM alerts ORDER BY created_at DESC", con)
+
+
+def db_set_alert_active(alert_id: int, active: bool) -> None:
+    with db_connection() as con:
+        con.execute("UPDATE alerts SET active=? WHERE id=?", (int(active), int(alert_id)))
+
+
+def db_delete_alert(alert_id: int) -> None:
+    with db_connection() as con:
+        con.execute("DELETE FROM alerts WHERE id=?", (int(alert_id),))
+
+
+def db_save_note(symbol: str, title: str, body: str) -> None:
+    with db_connection() as con:
+        con.execute(
+            "INSERT INTO research_notes(symbol,title,body,created_at) VALUES(?,?,?,?)",
+            (symbol, title, body, datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def db_get_notes(symbol: str | None = None) -> pd.DataFrame:
+    query = "SELECT * FROM research_notes"
+    params: tuple[Any, ...] = ()
+    if symbol:
+        query += " WHERE symbol=?"
+        params = (symbol,)
+    query += " ORDER BY created_at DESC"
+    with db_connection() as con:
+        return pd.read_sql_query(query, con, params=params)
+
+
+db_init()
+
+
+# ------------------------------- DATA LAYER ----------------------------------
+def normalize_symbol(raw: Any) -> str:
+    value = str(raw or "").strip().upper().replace(" ", "")
+    if not value:
+        raise ValueError("Enter a ticker symbol, for example RELIANCE or TCS.")
+    if not re.fullmatch(r"[A-Z0-9&_.^=-]{1,32}", value):
+        raise ValueError("Ticker contains unsupported characters.")
+    if value.startswith("^") or value.endswith(".NS") or "." in value:
+        return value
+    return f"{value}.NS"
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
+    if not symbol or not str(symbol).strip():
         return pd.DataFrame()
     try:
-        return pd.DataFrame(value)
+        frame = yf.Ticker(symbol).history(
+            period=period,
+            interval=interval,
+            auto_adjust=True,
+            actions=False,
+        )
+        if frame is None or frame.empty:
+            return pd.DataFrame()
+        frame = frame.rename(columns={column: str(column).title() for column in frame.columns})
+        frame.index = pd.to_datetime(frame.index)
+        if getattr(frame.index, "tz", None) is not None:
+            frame.index = frame.index.tz_localize(None)
+        required = {"Open", "High", "Low", "Close", "Volume"}
+        if not required.issubset(frame.columns):
+            return pd.DataFrame()
+        frame = frame[list(["Open", "High", "Low", "Close", "Volume"])].copy()
+        for column in frame.columns:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        return frame.dropna(subset=["Close"]).sort_index()
     except Exception:
         return pd.DataFrame()
 
 
-def symbol_or_default(value, default="RELIANCE"):
-    value = str(value or "").strip()
-    if not value:
-        value = default
-    return normalize_symbol(value)
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_company_info(symbol: str) -> dict[str, Any]:
+    try:
+        result = yf.Ticker(symbol).info
+        return result if isinstance(result, dict) else {}
+    except Exception:
+        return {}
 
 
-def symbol_input(key, default="RELIANCE"):
-    value = st.text_input(
+def get_statements(symbol: str) -> dict[str, pd.DataFrame]:
+    ticker = yf.Ticker(symbol)
+    output: dict[str, pd.DataFrame] = {}
+    for key, attr in [
+        ("Income statement", "income_stmt"),
+        ("Balance sheet", "balance_sheet"),
+        ("Cash flow", "cashflow"),
+    ]:
+        try:
+            result = getattr(ticker, attr)
+            output[key] = result if isinstance(result, pd.DataFrame) else pd.DataFrame()
+        except Exception:
+            output[key] = pd.DataFrame()
+    return output
+
+
+def fetch_or_warn(symbol: str, period: str = "2y") -> pd.DataFrame | None:
+    if not symbol:
+        st.warning("Enter a ticker to load market data.")
+        return None
+    with st.spinner(f"Retrieving historical data for {symbol}…"):
+        frame = get_history(symbol, period)
+    if frame.empty:
+        st.warning(
+            f"No historical observations were returned for {symbol}. "
+            "Check the ticker or retry later."
+        )
+        return None
+    return frame
+
+
+def nfmt(value: Any, digits: int = 2) -> str:
+    try:
+        number = float(value)
+        return f"{number:,.{digits}f}" if np.isfinite(number) else "—"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def inr(value: Any, digits: int = 2) -> str:
+    try:
+        number = float(value)
+        return f"₹{number:,.{digits}f}" if np.isfinite(number) else "—"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def pct(value: Any, signed: bool = True) -> str:
+    try:
+        number = float(value)
+        if not np.isfinite(number):
+            return "—"
+        return f"{number:+.2%}" if signed else f"{number:.2%}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def short_num(value: Any) -> str:
+    try:
+        number = float(value)
+        if not np.isfinite(number):
+            return "—"
+        for suffix, scale in [("T", 1e12), ("B", 1e9), ("Cr", 1e7), ("L", 1e5), ("K", 1e3)]:
+            if abs(number) >= scale:
+                return f"{number / scale:,.2f}{suffix}"
+        return f"{number:,.0f}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+# ------------------------------- UI HELPERS ----------------------------------
+def page_header(kicker: str, title: str, subtitle: str) -> None:
+    st.markdown(
+        f"<div class='sv-eyebrow'>{kicker}</div>"
+        f"<div class='sv-page-title'>{title}</div>"
+        f"<div class='sv-subtitle'>{subtitle}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def section(title: str, note: str = "") -> None:
+    st.markdown(f"### {title}")
+    if note:
+        st.caption(note)
+
+
+def panel(title: str, note: str = "") -> None:
+    st.markdown(
+        f"<div class='sv-panel-title'>{title}</div>"
+        + (f"<div class='sv-panel-note'>{note}</div>" if note else ""),
+        unsafe_allow_html=True,
+    )
+
+
+def empty_state(message: str) -> None:
+    st.info(message)
+
+
+def data_note(frame: pd.DataFrame | None = None) -> None:
+    stamp = "timestamp unavailable"
+    if frame is not None and not frame.empty:
+        try:
+            stamp = pd.Timestamp(frame.index[-1]).strftime("%d %b %Y")
+        except Exception:
+            pass
+    st.caption(
+        f"Source: {DATA_SOURCE} · Latest observation: {stamp} · "
+        "Historical/provider data; not guaranteed real-time."
+    )
+
+
+def symbol_input(key: str, default: str = "RELIANCE") -> str:
+    raw = st.text_input(
         "NSE ticker",
         value=default,
         key=key,
         placeholder="RELIANCE, TCS, INFY, HDFCBANK",
+        help="Enter a ticker such as RELIANCE or RELIANCE.NS.",
     )
     try:
-        return symbol_or_default(value, default)
+        return normalize_symbol(raw)
     except ValueError:
-        st.warning("Enter a valid ticker symbol.")
-        return symbol_or_default(default)
+        st.warning("Enter a valid ticker symbol. The page will wait for a valid ticker.")
+        return ""
 
 
-def inr(value, digits=2):
-    try:
-        value = float(value)
-        if not np.isfinite(value):
-            return "—"
-        return f"₹{value:,.{digits}f}"
-    except Exception:
-        return "—"
-
-
-def number(value, digits=2):
-    try:
-        value = float(value)
-        if not np.isfinite(value):
-            return "—"
-        return f"{value:,.{digits}f}"
-    except Exception:
-        return "—"
-
-
-def percent(value, signed=True):
-    try:
-        value = float(value)
-        if not np.isfinite(value):
-            return "—"
-        return f"{value:+.2%}" if signed else f"{value:.2%}"
-    except Exception:
-        return "—"
-
-
-def page_header(title, subtitle, category="EQUITY INTELLIGENCE"):
-    st.markdown(
-        f"""
-        <div class="sv-kicker">{category}</div>
-        <h1>{title}</h1>
-        <div class="sv-subtitle">{subtitle}</div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def panel_heading(title, caption=None):
-    st.markdown(
-        f'<div class="sv-panel-title">{title}</div>',
-        unsafe_allow_html=True,
-    )
-    if caption:
-        st.markdown(
-            f'<div class="sv-panel-caption">{caption}</div>',
-            unsafe_allow_html=True,
-        )
-
-
-def plot_layout(fig, height=390, legend=True):
+def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.Figure:
     fig.update_layout(
-        template="plotly_dark" if DARK else "plotly_white",
-        paper_bgcolor=THEME["surface"],
-        plot_bgcolor=THEME["surface"],
-        font=dict(
-            family="Manrope",
-            color=THEME["text"],
-            size=11,
-        ),
         height=height,
-        margin=dict(l=15, r=15, t=50, b=15),
+        template=PLOT_TEMPLATE,
+        paper_bgcolor=C["surface"],
+        plot_bgcolor=C["surface"],
+        font=dict(family="Manrope", color=C["text"], size=11),
+        margin=dict(l=14, r=14, t=48, b=14),
+        xaxis=dict(showgrid=False, zeroline=False, linecolor=C["border"]),
+        yaxis=dict(gridcolor=C["grid"], zeroline=False),
+        legend=dict(orientation="h", y=1.1, x=0, visible=legend),
         hovermode="x unified",
-        xaxis=dict(
-            showgrid=False,
-            linecolor=THEME["border"],
-            zeroline=False,
-        ),
-        yaxis=dict(
-            gridcolor=THEME["grid"],
-            zeroline=False,
-        ),
-        legend=dict(
-            orientation="h",
-            y=1.12,
-            x=0,
-            visible=legend,
-        ),
     )
     return fig
 
 
-def get_price_data(symbol, period="2y"):
-    try:
-        with st.spinner(f"Retrieving {symbol} market history…"):
-            df = history(symbol, period)
-
-        if df is None or df.empty:
-            st.warning(f"No historical price data is available for {symbol}.")
-            return None
-
-        required = ["Open", "High", "Low", "Close", "Volume"]
-        missing = [column for column in required if column not in df.columns]
-
-        if missing:
-            st.error("Provider data is missing required fields: " + ", ".join(missing))
-            return None
-
-        return df.dropna(subset=["Close"]).copy()
-
-    except Exception as exc:
-        st.error(f"Market data could not be retrieved: {exc}")
-        return None
-
-
-def get_watchlist():
-    return frame_or_empty(get_watchlist())
-
-
-def get_alert_table():
-    return frame_or_empty(get_alerts())
-
-
-def get_note_table():
-    return frame_or_empty(get_notes())
-
-
-def latest_close(df):
-    if df is None or df.empty:
-        return np.nan
-    return float(df["Close"].iloc[-1])
-
-
-def price_figure(df, title, moving_averages=True):
-    enriched = enrich(df)
+def candle_chart(frame: pd.DataFrame, title: str = "Price action", overlays: bool = True) -> go.Figure:
+    data = add_indicators(frame)
     fig = go.Figure()
-
     fig.add_trace(
         go.Candlestick(
-            x=enriched.index,
-            open=enriched["Open"],
-            high=enriched["High"],
-            low=enriched["Low"],
-            close=enriched["Close"],
-            name="Price",
-            increasing_line_color=THEME["green"],
-            decreasing_line_color=THEME["red"],
+            x=data.index,
+            open=data.Open,
+            high=data.High,
+            low=data.Low,
+            close=data.Close,
+            name="OHLC",
+            increasing_line_color=C["green"],
+            decreasing_line_color=C["red"],
         )
     )
-
-    if moving_averages:
-        for column in ["SMA_20", "SMA_50", "SMA_200", "EMA_21"]:
-            if column in enriched.columns:
+    if overlays:
+        for column, label, color in [
+            ("SMA20", "SMA 20", C["gold"]),
+            ("SMA50", "SMA 50", C["blue"]),
+            ("SMA200", "SMA 200", C["accent"]),
+        ]:
+            if column in data and data[column].notna().any():
                 fig.add_trace(
                     go.Scatter(
-                        x=enriched.index,
-                        y=enriched[column],
-                        name=column.replace("_", " "),
+                        x=data.index,
+                        y=data[column],
+                        name=label,
                         mode="lines",
-                        line=dict(width=1.4),
+                        line=dict(width=1.35, color=color),
                     )
                 )
-
-    fig.update_layout(
-        title=title,
-        xaxis_rangeslider_visible=False,
-    )
-    return plot_layout(fig, 480)
+    fig.update_layout(title=title, xaxis_rangeslider_visible=False)
+    return chart_layout(fig, 480)
 
 
-def show_data_source(symbol, df):
-    try:
-        info = status_for(symbol, df)
-        st.caption(
-            f"Provider: {info.provider} · "
-            f"Latest observation: {info.latest_timestamp or 'Unavailable'} · "
-            f"Status: {info.status}"
+def line_chart(series_map: dict[str, pd.Series], title: str, ytitle: str | None = None) -> go.Figure:
+    fig = go.Figure()
+    for name, series in series_map.items():
+        if series is None or series.empty:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=series.index,
+                y=series.values,
+                name=name,
+                mode="lines",
+                line=dict(width=2),
+            )
         )
-    except Exception:
-        st.caption("Provider metadata is unavailable.")
+    fig.update_layout(title=title, yaxis_title=ytitle)
+    return chart_layout(fig)
 
 
-def csv_button(df, filename):
-    if df is None or df.empty:
+def export_csv(frame: pd.DataFrame, filename: str, label: str = "Export CSV") -> None:
+    if frame is None or frame.empty:
         return
     st.download_button(
-        "Export CSV",
-        data=df.to_csv(index=True).encode("utf-8"),
+        label,
+        data=frame.to_csv(index=True).encode("utf-8"),
         file_name=filename,
         mime="text/csv",
     )
 
 
-def card_metric(label, value, foot="", color=None):
-    color_style = f"color:{color};" if color else ""
-    st.markdown(
-        f"""
-        <div class="sv-card">
-            <div class="sv-card-label">{label}</div>
-            <div class="sv-card-value" style="{color_style}">{value}</div>
-            <div class="sv-card-foot">{foot}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+# ------------------------------- QUANT LAYER ---------------------------------
+def add_indicators(frame: pd.DataFrame) -> pd.DataFrame:
+    data = frame.copy()
+    close = data["Close"].astype(float)
+    high = data["High"].astype(float)
+    low = data["Low"].astype(float)
+    volume = data["Volume"].astype(float)
+
+    data["SMA20"] = close.rolling(20, min_periods=20).mean()
+    data["SMA50"] = close.rolling(50, min_periods=50).mean()
+    data["SMA200"] = close.rolling(200, min_periods=200).mean()
+    data["EMA20"] = close.ewm(span=20, adjust=False).mean()
+    data["EMA50"] = close.ewm(span=50, adjust=False).mean()
+
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    data["MACD"] = ema12 - ema26
+    data["MACDSignal"] = data["MACD"].ewm(span=9, adjust=False).mean()
+    data["MACDHist"] = data["MACD"] - data["MACDSignal"]
+
+    delta = close.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    relative_strength = gain / loss.replace(0, np.nan)
+    data["RSI"] = 100 - 100 / (1 + relative_strength)
+    data.loc[(loss == 0) & (gain > 0), "RSI"] = 100
+    data.loc[(gain == 0) & (loss > 0), "RSI"] = 0
+
+    middle = close.rolling(20, min_periods=20).mean()
+    deviation = close.rolling(20, min_periods=20).std()
+    data["BBMiddle"] = middle
+    data["BBUpper"] = middle + 2 * deviation
+    data["BBLower"] = middle - 2 * deviation
+
+    true_range = pd.concat(
+        [high - low, (high - close.shift()).abs(), (low - close.shift()).abs()],
+        axis=1,
+    ).max(axis=1)
+    data["ATR"] = true_range.rolling(14, min_periods=14).mean()
+
+    typical = (high + low + close) / 3
+    volume_sum = volume.rolling(20, min_periods=1).sum().replace(0, np.nan)
+    data["VWAP20"] = (typical * volume).rolling(20, min_periods=1).sum() / volume_sum
+    data["Return"] = close.pct_change()
+    data["VolumeSMA20"] = volume.rolling(20, min_periods=1).mean()
+    return data
 
 
-def safe_metric(column, label, value, delta=None):
-    with column:
-        st.metric(label, value, delta)
+def compute_risk(frame: pd.DataFrame, benchmark: pd.DataFrame | None = None) -> dict[str, float]:
+    returns = frame["Close"].pct_change().dropna()
+    if len(returns) < 10:
+        return {}
+    wealth = (1 + returns).cumprod()
+    drawdown = wealth / wealth.cummax() - 1
+    downside = returns[returns < 0]
+    vol = returns.std()
+    stats = {
+        "Annualized return": float(wealth.iloc[-1] ** (252 / len(returns)) - 1) if wealth.iloc[-1] > 0 else np.nan,
+        "Annualized volatility": float(vol * np.sqrt(252)),
+        "Maximum drawdown": float(drawdown.min()),
+        "Sharpe ratio · 0% rf": float(returns.mean() / vol * np.sqrt(252)) if vol and np.isfinite(vol) else np.nan,
+        "Sortino ratio · 0% rf": float(returns.mean() * 252 / (downside.std() * np.sqrt(252))) if len(downside) > 1 and downside.std() else np.nan,
+        "Historical VaR · 95%": float(returns.quantile(0.05)),
+        "Historical CVaR · 95%": float(returns[returns <= returns.quantile(0.05)].mean()),
+    }
+    if benchmark is not None and not benchmark.empty:
+        benchmark_returns = benchmark["Close"].pct_change().dropna()
+        aligned = pd.concat([returns.rename("asset"), benchmark_returns.rename("benchmark")], axis=1).dropna()
+        if len(aligned) > 20 and aligned["benchmark"].var() > 0:
+            stats["Beta vs benchmark"] = float(aligned["asset"].cov(aligned["benchmark"]) / aligned["benchmark"].var())
+            stats["Correlation vs benchmark"] = float(aligned["asset"].corr(aligned["benchmark"]))
+    return stats
 
 
-def empty_state(message):
-    st.markdown(
-        f"""
-        <div class="sv-card">
-            <div class="sv-panel-title">No data available</div>
-            <div class="sv-panel-caption">{message}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+def build_features(frame: pd.DataFrame) -> pd.DataFrame:
+    data = add_indicators(frame)
+    close = data.Close
+    for lag in [1, 2, 3, 5, 10, 20]:
+        data[f"ret_{lag}"] = close.pct_change(lag)
+    data["volatility_20"] = data.Return.rolling(20).std()
+    data["volume_change"] = data.Volume.pct_change().replace([np.inf, -np.inf], np.nan)
+    data["sma20_gap"] = close / data.SMA20 - 1
+    data["sma50_gap"] = close / data.SMA50 - 1
+    data["rsi_scaled"] = data.RSI / 100
+    data["macd_scaled"] = data.MACD / close.replace(0, np.nan)
+    data["atr_scaled"] = data.ATR / close.replace(0, np.nan)
+    return data.replace([np.inf, -np.inf], np.nan)
 
 
-# ============================================================
-# SIDEBAR
-# ============================================================
+def run_forecast(frame: pd.DataFrame, horizon: int, model_name: str) -> dict[str, Any]:
+    data = build_features(frame)
+    features = [
+        "ret_1", "ret_2", "ret_3", "ret_5", "ret_10", "ret_20",
+        "volatility_20", "volume_change", "sma20_gap", "sma50_gap",
+        "rsi_scaled", "macd_scaled", "atr_scaled",
+    ]
+    data["target"] = data.Close.shift(-horizon) / data.Close - 1
+    clean = data.dropna(subset=features + ["target"]).copy()
+    if len(clean) < max(180, horizon * 4):
+        raise ValueError("Not enough clean observations. Select a longer history window.")
 
+    split = int(len(clean) * 0.8)
+    train_end = split - horizon
+    if train_end < 120 or len(clean) - split < 25:
+        raise ValueError("Not enough observations after the chronological purge gap.")
+
+    x_train = clean[features].iloc[:train_end]
+    y_train = clean.target.iloc[:train_end]
+    x_test = clean[features].iloc[split:]
+    y_test = clean.target.iloc[split:]
+
+    models = {
+        "Random Forest": RandomForestRegressor(
+            n_estimators=240, max_depth=6, min_samples_leaf=4,
+            n_jobs=-1, random_state=17,
+        ),
+        "Extra Trees": ExtraTreesRegressor(
+            n_estimators=240, max_depth=6, min_samples_leaf=4,
+            n_jobs=-1, random_state=17,
+        ),
+        "Gradient Boosting": HistGradientBoostingRegressor(
+            max_iter=160, max_leaf_nodes=15, l2_regularization=2.0,
+            random_state=17,
+        ),
+        "Ridge Regression": make_pipeline(
+            SimpleImputer(), StandardScaler(), Ridge(alpha=8.0),
+        ),
+    }
+    if model_name not in models:
+        raise ValueError("Unknown model selection.")
+    model = models[model_name]
+    model.fit(x_train, y_train)
+    prediction = model.predict(x_test)
+
+    latest_rows = data.dropna(subset=features)
+    if latest_rows.empty:
+        raise ValueError("Latest feature row is incomplete.")
+    latest_features = latest_rows[features].iloc[[-1]]
+    estimated_return = float(model.predict(latest_features)[0])
+    residual = y_test.to_numpy() - prediction
+    low_residual, high_residual = np.quantile(residual, [0.10, 0.90]) if len(residual) >= 10 else (np.nan, np.nan)
+    spot = float(frame.Close.iloc[-1])
+
+    importance = getattr(model, "feature_importances_", None)
+    if importance is None and model_name == "Ridge Regression":
+        try:
+            importance = np.abs(model[-1].coef_)
+        except Exception:
+            importance = None
+
+    return {
+        "spot": spot,
+        "estimate": spot * (1 + estimated_return),
+        "return": estimated_return,
+        "empirical_low": spot * (1 + estimated_return + low_residual) if np.isfinite(low_residual) else np.nan,
+        "empirical_high": spot * (1 + estimated_return + high_residual) if np.isfinite(high_residual) else np.nan,
+        "mae": float(mean_absolute_error(y_test, prediction)),
+        "rmse": float(np.sqrt(mean_squared_error(y_test, prediction))),
+        "baseline_mae": float(mean_absolute_error(y_test, np.zeros(len(y_test)))),
+        "directional_accuracy": float(np.mean(np.sign(y_test) == np.sign(prediction))),
+        "test_index": y_test.index,
+        "actual": y_test.to_numpy(),
+        "predicted": prediction,
+        "test_count": int(len(y_test)),
+        "importance": importance,
+        "features": features,
+    }
+
+
+def evaluate_alert(alert: pd.Series, price: float, rsi_value: float | None) -> bool:
+    if not bool(alert.get("active", 1)):
+        return False
+    alert_type = str(alert.get("alert_type", "price")).lower()
+    operator = str(alert.get("operator", "above")).lower()
+    threshold = float(alert.get("threshold", np.nan))
+    value = price if alert_type == "price" else rsi_value
+    if value is None or not np.isfinite(value) or not np.isfinite(threshold):
+        return False
+    return value >= threshold if operator == "above" else value <= threshold
+
+
+def position_size(capital: float, risk_percent: float, entry: float, stop: float) -> dict[str, float | int]:
+    risk_budget = capital * risk_percent / 100
+    per_share_risk = abs(entry - stop)
+    if per_share_risk <= 0 or entry <= 0:
+        raise ValueError("Entry and stop must be positive and different.")
+    quantity = max(0, math.floor(risk_budget / per_share_risk))
+    return {
+        "risk_budget": risk_budget,
+        "quantity": quantity,
+        "notional": quantity * entry,
+        "planned_loss": quantity * per_share_risk,
+    }
+
+
+# ------------------------------- SIDEBAR -------------------------------------
 with st.sidebar:
     st.markdown(
-        '<div class="sv-logo">STOCK<span>VISION</span> AI</div>',
+        "<div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
+        f"<div class='sv-tagline'>{APP_TAGLINE}</div>",
         unsafe_allow_html=True,
     )
-    st.markdown(
-        f'<div class="sv-tagline">{APP_TAGLINE}</div>',
-        unsafe_allow_html=True,
-    )
+    st.markdown("---")
+    st.markdown("<span class='sv-pill'>PUBLIC DATA MODE</span>", unsafe_allow_html=True)
+    st.caption("Read-only market research · No broker order placement")
+
+    for group_name, group_pages in NAV_GROUPS.items():
+        st.markdown(
+            f"<div class='sv-eyebrow' style='margin:17px 0 6px'>{group_name}</div>",
+            unsafe_allow_html=True,
+        )
+        for item in group_pages:
+            is_active = st.session_state.sv_page == item
+            if st.button(
+                ("▸  " if is_active else "　 ") + item,
+                key=f"nav_{item}",
+                type="primary" if is_active else "secondary",
+                width="stretch",
+            ):
+                st.session_state.sv_page = item
+                st.rerun()
 
     st.markdown("---")
-    st.caption("RESEARCH WORKSPACE")
-
-    page = st.radio(
-        "Navigation",
-        NAVIGATION,
-        label_visibility="collapsed",
-    )
-
-    st.markdown("---")
-    st.caption("QUICK ACCESS")
-
-    quick_symbol = st.text_input(
+    st.caption("QUICK TICKER")
+    quick_ticker = st.text_input(
         "Ticker",
-        value=st.session_state.sv_symbol,
+        value=st.session_state.sv_global_symbol,
         key="sv_quick_ticker",
+        label_visibility="collapsed",
+        placeholder="NSE ticker",
     )
-
-    if st.button("Use ticker", use_container_width=True):
+    if st.button("Apply ticker", width="stretch"):
         try:
-            st.session_state.sv_symbol = symbol_or_default(quick_symbol)
-            st.success("Ticker updated.")
-        except ValueError:
-            st.error("Invalid ticker.")
+            st.session_state.sv_global_symbol = normalize_symbol(quick_ticker).replace(".NS", "")
+            st.success("Quick ticker updated.")
+        except ValueError as exc:
+            st.error(str(exc))
 
     st.markdown("---")
-    st.caption("APPEARANCE")
-
     theme_choice = st.selectbox(
-        "Theme",
+        "Appearance",
         ["Dark", "Light"],
         index=0 if DARK else 1,
-        label_visibility="collapsed",
+        key="sv_theme_choice",
     )
-
     if theme_choice != st.session_state.sv_theme:
         st.session_state.sv_theme = theme_choice
         st.rerun()
 
-    st.markdown("---")
-    st.markdown(
-        '<span class="sv-pill">PUBLIC DATA MODE</span>',
-        unsafe_allow_html=True,
-    )
-    st.caption("Research only · No order placement")
-    st.caption(f"Version {APP_VERSION}")
+    st.caption(f"Version {APP_VERSION} · {DATA_SOURCE}")
+
+page = st.session_state.sv_page
+DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 
 
-# ============================================================
-# MARKET DASHBOARD
-# ============================================================
-
+# =============================================================================
+# 1. MARKET DASHBOARD
+# =============================================================================
 if page == "Market Dashboard":
-
     page_header(
-        "Market overview",
-        "Your daily command centre for Indian equity markets, benchmarks and tracked stocks.",
         "MARKET INTELLIGENCE / INDIA",
+        "Market overview",
+        "A research-first view of Indian benchmarks, tracked equities and relative market performance.",
     )
-
     st.markdown(
-        f'<span class="sv-pill">MARKET DATA · {DATA_PROVIDER}</span> '
-        f'<span class="sv-pill">AS OF {datetime.now().strftime("%d %b %Y · %H:%M")}</span>',
+        f"<span class='sv-pill'>DATA SOURCE · {DATA_SOURCE.upper()}</span> "
+        f"<span class='sv-pill'>RETRIEVED · {datetime.now().strftime('%d %b %Y · %H:%M')}</span>",
         unsafe_allow_html=True,
     )
 
-    index_data = []
+    index_results: list[tuple[str, pd.DataFrame]] = []
+    for index_name, ticker in INDEXES.items():
+        frame = get_history(ticker, "5d")
+        if not frame.empty:
+            index_results.append((index_name, frame))
 
-    for name, symbol in INDEX_SYMBOLS.items():
-        try:
-            quote = latest_quote(symbol)
-            if quote.get("available"):
-                index_data.append((name, quote))
-        except Exception:
-            continue
-
-    st.markdown("### Benchmark snapshot")
-
-    if index_data:
-        cols = st.columns(min(len(index_data), 5))
-        for i, (name, quote) in enumerate(index_data):
-            change = quote.get("change")
-            safe_metric(
-                cols[i % len(cols)],
-                name,
-                inr(quote.get("close")),
-                percent(change),
-            )
+    section("Benchmark snapshot", "Latest available provider observations; timestamps may differ by instrument.")
+    if index_results:
+        columns = st.columns(min(4, len(index_results)))
+        for column, (name, frame) in zip(columns, index_results):
+            last = float(frame.Close.iloc[-1])
+            prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
+            change = last / prior - 1 if prior else np.nan
+            with column:
+                st.metric(name, inr(last), pct(change))
     else:
-        empty_state("Benchmark quotes are currently unavailable.")
+        empty_state("Benchmark observations are unavailable from the current provider.")
 
     st.markdown("---")
-
-    left, right = st.columns([1.45, 1], gap="large")
-
-    with left:
-        panel_heading(
-            "Tracked market universe",
-            "Latest available provider quotes for configured stocks.",
-        )
-
-        watch = frame_or_empty(get_watchlist())
-
-        if not watch.empty and "symbol" in watch.columns:
-            universe = watch["symbol"].dropna().astype(str).tolist()
-        else:
-            universe = list(DEFAULT_UNIVERSE)
-
-        records = []
-
-        for symbol in universe[:30]:
-            try:
-                quote = latest_quote(symbol)
-                if quote.get("available"):
-                    records.append({
-                        "Ticker": symbol.replace(".NS", ""),
-                        "Last close": quote.get("close"),
-                        "Daily return": quote.get("change"),
-                        "Volume": quote.get("volume"),
-                    })
-            except Exception:
-                continue
-
-        if records:
-            table = pd.DataFrame(records)
-            table = table.sort_values(
-                "Daily return",
-                ascending=False,
-                na_position="last",
-            )
-
-            st.dataframe(
-                table,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Last close": st.column_config.NumberColumn(format="₹%.2f"),
-                    "Daily return": st.column_config.NumberColumn(format="%.2%"),
-                    "Volume": st.column_config.NumberColumn(format="localized"),
-                },
-            )
-        else:
-            empty_state("No quotes were returned for the selected universe.")
-
-    with right:
-        panel_heading(
-            "Relative benchmark performance",
-            "Six-month normalized performance. Starting value = 100.",
-        )
-
-        fig = go.Figure()
-        chart_count = 0
-
-        for name, symbol in list(INDEX_SYMBOLS.items())[:4]:
-            try:
-                df = history(symbol, "6mo")
-                if df is not None and not df.empty:
-                    series = df["Close"] / df["Close"].iloc[0] * 100
-                    fig.add_trace(
-                        go.Scatter(
-                            x=series.index,
-                            y=series.values,
-                            name=name,
-                            mode="lines",
-                            line=dict(width=2),
-                        )
-                    )
-                    chart_count += 1
-            except Exception:
-                continue
-
-        if chart_count:
-            fig.update_layout(title="Benchmark comparison")
-            st.plotly_chart(
-                plot_layout(fig, 370),
-                use_container_width=True,
-            )
-        else:
-            empty_state("Benchmark history could not be loaded.")
-
-    st.markdown("---")
-
-    panel_heading(
-        "Market breadth",
-        "Exchange-wide breadth requires a verified exchange data source.",
+    tab_overview, tab_performance, tab_universe = st.tabs(
+        ["Overview", "Index performance", "Tracked universe"]
     )
 
-    st.info(
-        "Official advances, declines, sector breadth, circuit limits and "
-        "exchange-wide market statistics are not fabricated. Connect a verified "
-        "market data provider to enable these panels."
-    )
-
-
-# ============================================================
-# EXPLORE STOCKS
-# ============================================================
-
-elif page == "Explore Stocks":
-
-    page_header(
-        "Explore stocks",
-        "Company intelligence, historical price behaviour and market profile.",
-    )
-
-    a, b = st.columns([1, 2])
-
-    with a:
-        symbol = symbol_input("explore_symbol", st.session_state.sv_symbol)
-
-    with b:
-        period = st.selectbox(
-            "Historical range",
-            ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y"],
-            index=4,
-        )
-
-    df = get_price_data(symbol, period)
-
-    if df is not None:
-
-        info = company_info(symbol) or {}
-
-        close = latest_close(df)
-        previous = float(df["Close"].iloc[-2]) if len(df) > 1 else np.nan
-        change = close / previous - 1 if previous else np.nan
-
-        cols = st.columns(5)
-
-        safe_metric(cols[0], "Latest close", inr(close), percent(change))
-        safe_metric(cols[1], "Market cap", number(info.get("marketCap"), 0))
-        safe_metric(cols[2], "Trailing P/E", number(info.get("trailingPE")))
-        safe_metric(cols[3], "52-week high", inr(info.get("fiftyTwoWeekHigh")))
-        safe_metric(cols[4], "52-week low", inr(info.get("fiftyTwoWeekLow")))
-
-        st.plotly_chart(
-            price_figure(df, f"{symbol} · price history"),
-            use_container_width=True,
-        )
-
-        show_data_source(symbol, df)
-
-        left, right = st.columns([1.4, 1], gap="large")
-
+    with tab_overview:
+        left, right = st.columns([1.45, 1], gap="large")
         with left:
-            panel_heading("Company profile")
-            st.markdown(
-                f"**{info.get('longName') or symbol}**"
-            )
-            st.write(
-                info.get("longBusinessSummary")
-                or "A company description is unavailable from the current provider."
-            )
-
+            panel("Tracked market", "Daily close and percentage change for your saved watchlist or the default sample universe.")
+            saved = db_get_watchlist()
+            symbols = saved.symbol.tolist() if not saved.empty else DEFAULT_UNIVERSE
+            market_rows = []
+            for symbol in symbols[:25]:
+                history = get_history(symbol, "5d")
+                if len(history) > 1:
+                    last = float(history.Close.iloc[-1])
+                    previous = float(history.Close.iloc[-2])
+                    market_rows.append({
+                        "Ticker": symbol.replace(".NS", ""),
+                        "Last close": last,
+                        "Daily change": last / previous - 1 if previous else np.nan,
+                        "Volume": float(history.Volume.iloc[-1]),
+                    })
+            if market_rows:
+                market_table = pd.DataFrame(market_rows).sort_values("Daily change", ascending=False)
+                st.dataframe(
+                    market_table,
+                    width="stretch",
+                    hide_index=True,
+                    column_config={
+                        "Last close": st.column_config.NumberColumn(format="₹%.2f"),
+                        "Daily change": st.column_config.NumberColumn(format="%.2%"),
+                        "Volume": st.column_config.NumberColumn(format="localized"),
+                    },
+                )
+            else:
+                empty_state("No stock quotes were returned for the selected universe.")
         with right:
-            panel_heading("Company information")
+            panel("Market performance", "Six-month normalized close series. Each instrument starts at 100.")
+            relative: dict[str, pd.Series] = {}
+            for name, ticker in list(INDEXES.items())[:4]:
+                frame = get_history(ticker, "6mo")
+                if not frame.empty:
+                    relative[name] = frame.Close / frame.Close.iloc[0] * 100
+            if relative:
+                fig = line_chart(relative, "Benchmark comparison · indexed to 100")
+                st.plotly_chart(fig, width="stretch")
+            else:
+                empty_state("Benchmark history is currently unavailable.")
+
+        st.markdown("---")
+        panel("Market breadth and sector statistics", "Exchange-wide advances/declines and official sector breadth are not inferred from a sample universe.")
+        st.info(
+            "An official NSE market-breadth feed is not configured. This panel will only display verified breadth data when a suitable provider is connected; no synthetic advances, declines or gainers/losers are generated."
+        )
+
+    with tab_performance:
+        panel("Index performance explorer", "Select a benchmark history window and compare normalized returns.")
+        selected_indexes = st.multiselect(
+            "Benchmarks",
+            options=list(INDEXES.keys()),
+            default=list(INDEXES.keys())[:3],
+            key="dashboard_indexes",
+        )
+        period = st.select_slider(
+            "History range",
+            options=["1mo", "3mo", "6mo", "1y", "2y", "5y"],
+            value="1y",
+            key="dashboard_index_period",
+        )
+        series = {}
+        for name in selected_indexes:
+            frame = get_history(INDEXES[name], period)
+            if not frame.empty:
+                series[name] = frame.Close / frame.Close.iloc[0] * 100
+        if series:
+            st.plotly_chart(line_chart(series, "Normalized benchmark performance", "Index"), width="stretch")
+        else:
+            empty_state("Choose one or more benchmarks with available history.")
+
+    with tab_universe:
+        panel("Universe performance", "A ranked view of the selected sample universe, not a complete exchange-wide scan.")
+        symbols_text = st.text_area(
+            "Ticker universe",
+            ",".join(symbol.replace(".NS", "") for symbol in DEFAULT_UNIVERSE),
+            height=85,
+            key="dashboard_universe_text",
+        )
+        lookback = st.selectbox("Return window", ["1mo", "3mo", "6mo", "1y"], index=2, key="dashboard_universe_period")
+        if st.button("Calculate universe returns", type="primary", key="dashboard_universe_run"):
+            symbols = []
+            for raw in symbols_text.split(","):
+                if raw.strip():
+                    try:
+                        symbols.append(normalize_symbol(raw))
+                    except ValueError:
+                        continue
+            rows = []
+            for symbol in list(dict.fromkeys(symbols))[:50]:
+                frame = get_history(symbol, lookback)
+                if len(frame) > 1:
+                    rows.append({
+                        "Ticker": symbol.replace(".NS", ""),
+                        "Last close": float(frame.Close.iloc[-1]),
+                        "Period return": float(frame.Close.iloc[-1] / frame.Close.iloc[0] - 1),
+                        "Observations": len(frame),
+                    })
+            if rows:
+                result = pd.DataFrame(rows).sort_values("Period return", ascending=False)
+                st.dataframe(
+                    result,
+                    width="stretch",
+                    hide_index=True,
+                    column_config={
+                        "Last close": st.column_config.NumberColumn(format="₹%.2f"),
+                        "Period return": st.column_config.NumberColumn(format="%.2%"),
+                    },
+                )
+                export_csv(result, "stockvision_universe_returns.csv")
+            else:
+                st.info("No valid observations were returned for the entered universe.")
+
+
+# =============================================================================
+# 2. EXPLORE STOCKS
+# =============================================================================
+elif page == "Explore Stocks":
+    page_header(
+        "COMPANY INTELLIGENCE / SINGLE STOCK",
+        "Explore stocks",
+        "Company profile, historical price action, key market statistics and a dedicated research view.",
+    )
+    col_symbol, col_period = st.columns([1, 2])
+    with col_symbol:
+        symbol = symbol_input("explore_symbol", DEFAULT_SYMBOL)
+    with col_period:
+        period = st.selectbox("History window", ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y"], index=4)
+
+    frame = fetch_or_warn(symbol, period) if symbol else None
+    if frame is not None:
+        info = get_company_info(symbol)
+        last = float(frame.Close.iloc[-1])
+        previous = float(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
+        daily_change = last / previous - 1 if previous else np.nan
+        metrics = st.columns(5)
+        metrics[0].metric("Last close", inr(last), pct(daily_change))
+        metrics[1].metric("Market capitalization", short_num(info.get("marketCap")))
+        metrics[2].metric("Trailing P/E", nfmt(info.get("trailingPE")))
+        metrics[3].metric("52-week high", inr(info.get("fiftyTwoWeekHigh")))
+        metrics[4].metric("52-week low", inr(info.get("fiftyTwoWeekLow")))
+
+        st.plotly_chart(candle_chart(frame, f"{symbol} · price structure"), width="stretch")
+        data_note(frame)
+
+        left, right = st.columns([1.45, 1], gap="large")
+        with left:
+            panel("Company profile")
+            st.markdown(f"**{info.get('longName') or symbol}**")
+            st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
+        with right:
+            panel("Company classification")
             st.write(f"**Sector:** {info.get('sector') or '—'}")
             st.write(f"**Industry:** {info.get('industry') or '—'}")
             st.write(f"**Exchange:** {info.get('exchange') or '—'}")
             st.write(f"**Website:** {info.get('website') or '—'}")
 
-        if st.button("＋ Add to watchlist", type="primary"):
-            add_watch(symbol, info.get("longName", ""))
-            st.success(f"{symbol} added to your watchlist.")
+        with st.form("explore_add_watch"):
+            label = st.text_input("Watchlist label (optional)", value=info.get("longName") or "")
+            add = st.form_submit_button("＋ Add to watchlist", type="primary")
+            if add:
+                db_add_watch(symbol, label)
+                st.success(f"{symbol} added to your watchlist.")
 
 
-# ============================================================
-# MARKET DATA EXPLORER
-# ============================================================
-
+# =============================================================================
+# 3. MARKET DATA EXPLORER
+# =============================================================================
 elif page == "Market Data Explorer":
-
     page_header(
+        "DATA EXPLORER / HISTORICAL OBSERVATIONS",
         "Market data explorer",
-        "Inspect OHLCV history, provider observations and data quality.",
+        "Inspect provider-returned OHLCV observations, coverage and data quality.",
     )
-
     a, b = st.columns([1, 2])
-
     with a:
-        symbol = symbol_input("market_data_symbol", st.session_state.sv_symbol)
-
+        symbol = symbol_input("data_symbol", DEFAULT_SYMBOL)
     with b:
-        period = st.selectbox(
-            "Data range",
-            ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y"],
-            index=3,
-        )
-
-    df = get_price_data(symbol, period)
-
-    if df is not None:
-
+        period = st.selectbox("History range", ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y"], index=3)
+    frame = fetch_or_warn(symbol, period) if symbol else None
+    if frame is not None:
         cols = st.columns(4)
-
-        safe_metric(cols[0], "Observations", f"{len(df):,}")
-        safe_metric(cols[1], "First observation", str(df.index.min().date()))
-        safe_metric(cols[2], "Latest observation", str(df.index.max().date()))
-        safe_metric(cols[3], "Last close", inr(latest_close(df)))
-
-        show_data_source(symbol, df)
-
-        panel_heading("Historical OHLCV records")
-
-        st.dataframe(
-            df.sort_index(ascending=False),
-            use_container_width=True,
-        )
-
-        csv_button(df, f"{symbol.replace('.', '_')}_history.csv")
+        cols[0].metric("Observations", f"{len(frame):,}")
+        cols[1].metric("First date", frame.index.min().strftime("%d %b %Y"))
+        cols[2].metric("Latest date", frame.index.max().strftime("%d %b %Y"))
+        cols[3].metric("Latest close", inr(frame.Close.iloc[-1]))
+        data_note(frame)
+        panel("OHLCV history", "Most recent observations first. CSV export contains the full selected history.")
+        st.dataframe(frame.sort_index(ascending=False), width="stretch")
+        export_csv(frame, f"{symbol.replace('^', '')}_ohlcv.csv", "Download OHLCV CSV")
 
 
-# ============================================================
-# TECHNICAL ANALYSIS
-# ============================================================
-
+# =============================================================================
+# 4. TECHNICAL ANALYSIS
+# =============================================================================
 elif page == "Technical Analysis":
-
     page_header(
+        "QUANT RESEARCH / PRICE STRUCTURE",
         "Technical analysis",
-        "Trend, momentum, volatility and price structure in one research workspace.",
+        "Trend, momentum, volatility and volume indicators computed from historical OHLCV data.",
     )
+    symbol = symbol_input("technical_symbol", DEFAULT_SYMBOL)
+    frame = fetch_or_warn(symbol, "3y") if symbol else None
+    if frame is not None:
+        data = add_indicators(frame)
+        last = data.iloc[-1]
+        st.plotly_chart(candle_chart(frame, f"{symbol} · trend and moving-average structure"), width="stretch")
 
-    symbol = symbol_input("technical_symbol", st.session_state.sv_symbol)
-    df = get_price_data(symbol, "3y")
-
-    if df is not None:
-
-        enriched = enrich(df)
-        last = enriched.iloc[-1]
-
-        st.plotly_chart(
-            price_figure(df, f"{symbol} · candlestick and moving averages"),
-            use_container_width=True,
-        )
-
-        st.markdown("### Indicator snapshot")
-
-        definitions = [
-            ("RSI 14", "RSI_14"),
-            ("MACD", "MACD"),
-            ("ATR 14", "ATR_14"),
-            ("ADX 14", "ADX_14"),
-            ("SMA 50", "SMA_50"),
-            ("SMA 200", "SMA_200"),
-        ]
-
-        cols = st.columns(6)
-
-        for col, (label, key) in zip(cols, definitions):
-            value = last.get(key, np.nan)
-            safe_metric(col, label, number(value))
+        section("Indicator snapshot", "Latest available observation")
+        metrics = st.columns(6)
+        metrics[0].metric("RSI · 14", nfmt(last.RSI))
+        metrics[1].metric("MACD", nfmt(last.MACD))
+        metrics[2].metric("ATR · 14", inr(last.ATR))
+        metrics[3].metric("ADX", "Not computed")
+        metrics[4].metric("SMA · 50", inr(last.SMA50))
+        metrics[5].metric("SMA · 200", inr(last.SMA200))
 
         st.markdown("---")
-
-        fig = make_subplots(
-            rows=3,
-            cols=1,
-            shared_xaxes=True,
-            vertical_spacing=.045,
+        section("Momentum and volume", "RSI, MACD and traded volume")
+        figure = make_subplots(
+            rows=3, cols=1, shared_xaxes=True, vertical_spacing=.045,
             row_heights=[.34, .33, .33],
         )
+        figure.add_trace(go.Scatter(x=data.index, y=data.RSI, name="RSI", line=dict(color=C["purple"])), row=1, col=1)
+        figure.add_hline(y=70, line_dash="dot", line_color=C["red"], row=1, col=1)
+        figure.add_hline(y=30, line_dash="dot", line_color=C["green"], row=1, col=1)
+        figure.add_trace(go.Scatter(x=data.index, y=data.MACD, name="MACD", line=dict(color=C["accent"])), row=2, col=1)
+        figure.add_trace(go.Scatter(x=data.index, y=data.MACDSignal, name="Signal", line=dict(color=C["gold"])), row=2, col=1)
+        figure.add_trace(go.Bar(x=data.index, y=data.Volume, name="Volume", marker_color=C["blue"]), row=3, col=1)
+        st.plotly_chart(chart_layout(figure, 650), width="stretch")
 
-        if "RSI_14" in enriched:
-            fig.add_trace(
-                go.Scatter(
-                    x=enriched.index,
-                    y=enriched["RSI_14"],
-                    name="RSI",
-                    line=dict(color=THEME["purple"], width=1.5),
-                ),
-                row=1,
-                col=1,
-            )
+        section("Technical observations", "Descriptive conditions; not trade instructions")
+        observations = []
+        observations.append(("Trend vs SMA 50", "Above" if pd.notna(last.SMA50) and last.Close > last.SMA50 else "Below / unavailable"))
+        observations.append(("Trend vs SMA 200", "Above" if pd.notna(last.SMA200) and last.Close > last.SMA200 else "Below / unavailable"))
+        observations.append(("RSI condition", "Overbought zone" if last.RSI >= 70 else "Oversold zone" if last.RSI <= 30 else "Neutral zone"))
+        observations.append(("MACD condition", "Above signal" if last.MACD > last.MACDSignal else "Below signal"))
+        observations.append(("Bollinger position", "Above upper band" if last.Close > last.BBUpper else "Below lower band" if last.Close < last.BBLower else "Within bands"))
+        observations.append(("Volume vs 20-day average", "Above average" if last.Volume > last.VolumeSMA20 else "Below average"))
+        st.dataframe(pd.DataFrame(observations, columns=["Dimension", "Latest observation"]), width="stretch", hide_index=True)
+        with st.expander("Indicator definitions"):
+            st.write("**SMA / EMA:** rolling and exponentially weighted average prices.")
+            st.write("**RSI:** momentum oscillator scaled from 0 to 100.")
+            st.write("**MACD:** difference between 12-period and 26-period exponential averages, with a 9-period signal line.")
+            st.write("**Bollinger Bands:** 20-period mean with bands two standard deviations away.")
+            st.write("**ATR:** 14-period average true range, a measure of historical price movement.")
+            st.write("**VWAP20:** rolling 20-observation volume-weighted typical price approximation, not exchange tick VWAP.")
+        data_note(frame)
 
-            fig.add_hline(y=70, line_dash="dot", row=1, col=1)
-            fig.add_hline(y=30, line_dash="dot", row=1, col=1)
 
-        if "MACD" in enriched:
-            fig.add_trace(
-                go.Scatter(
-                    x=enriched.index,
-                    y=enriched["MACD"],
-                    name="MACD",
-                ),
-                row=2,
-                col=1,
-            )
-
-        if "MACD_SIGNAL" in enriched:
-            fig.add_trace(
-                go.Scatter(
-                    x=enriched.index,
-                    y=enriched["MACD_SIGNAL"],
-                    name="Signal",
-                ),
-                row=2,
-                col=1,
-            )
-
-        fig.add_trace(
-            go.Bar(
-                x=enriched.index,
-                y=enriched["Volume"],
-                name="Volume",
-            ),
-            row=3,
-            col=1,
-        )
-
-        st.plotly_chart(
-            plot_layout(fig, 650),
-            use_container_width=True,
-        )
+# =============================================================================
+# 5. FUNDAMENTAL ANALYSIS
+# =============================================================================
+elif page == "Fundamental Analysis":
+    page_header(
+        "COMPANY INTELLIGENCE / FINANCIAL STATEMENTS",
+        "Fundamental analysis",
+        "Provider-reported company ratios and financial statements. Missing values remain unavailable.",
+    )
+    symbol = symbol_input("fund_symbol", DEFAULT_SYMBOL)
+    info = get_company_info(symbol) if symbol else {}
+    if not info:
+        empty_state("Fundamental information was not returned for this ticker. Try again later or verify the symbol.")
+    else:
+        st.markdown(f"### {info.get('longName') or symbol}")
+        fields = [
+            ("Market capitalization", "marketCap", "large"),
+            ("Trailing P/E", "trailingPE", "number"),
+            ("Forward P/E", "forwardPE", "number"),
+            ("Price / book", "priceToBook", "number"),
+            ("EPS · trailing", "trailingEps", "currency"),
+            ("ROE", "returnOnEquity", "percent"),
+            ("ROA", "returnOnAssets", "percent"),
+            ("Operating margin", "operatingMargins", "percent"),
+            ("Net margin", "profitMargins", "percent"),
+            ("Gross margin", "grossMargins", "percent"),
+            ("Debt / equity", "debtToEquity", "number"),
+            ("Current ratio", "currentRatio", "number"),
+            ("Revenue growth", "revenueGrowth", "percent"),
+            ("Earnings growth", "earningsGrowth", "percent"),
+            ("Dividend yield", "dividendYield", "percent"),
+            ("Free cash flow", "freeCashflow", "large"),
+        ]
+        for start in range(0, len(fields), 4):
+            columns = st.columns(4)
+            for column, (label, key, kind) in zip(columns, fields[start:start + 4]):
+                value = info.get(key)
+                if kind == "large":
+                    display = short_num(value)
+                elif kind == "currency":
+                    display = inr(value)
+                elif kind == "percent":
+                    display = pct(value, signed=False)
+                else:
+                    display = nfmt(value)
+                with column:
+                    st.metric(label, display)
 
         st.markdown("---")
-        st.markdown("### Price structure")
+        section("Company profile")
+        left, right = st.columns([1.4, 1])
+        with left:
+            st.write(info.get("longBusinessSummary") or "No company description is available from the provider.")
+        with right:
+            st.write(f"**Sector:** {info.get('sector') or '—'}")
+            st.write(f"**Industry:** {info.get('industry') or '—'}")
+            st.write(f"**Employees:** {short_num(info.get('fullTimeEmployees'))}")
+            st.write(f"**Website:** {info.get('website') or '—'}")
 
-        support = pivot_levels(df)
-        breakout = breakout_state(df)
-        signals = signal_summary(enriched)
-
-        a, b, c = st.columns(3)
-
-        safe_metric(a, "Support", inr(support.get("support")))
-        safe_metric(b, "Resistance", inr(support.get("resistance")))
-        safe_metric(c, "Breakout condition", breakout.get("state", "—"))
-
-        st.markdown(
-            f"**Technical bias:** {signals.get('bias', 'Unavailable')}"
-        )
+        st.markdown("---")
+        section("Financial statements", "Annual statement tables where the provider makes them available.")
+        with st.spinner("Retrieving financial statements…"):
+            statements = get_statements(symbol)
+        for label, statement_frame in statements.items():
+            with st.expander(label):
+                if statement_frame.empty:
+                    st.info("This statement is unavailable from the current provider.")
+                else:
+                    st.dataframe(statement_frame, width="stretch")
 
         st.caption(
-            f"Rule-based score: {signals.get('score', '—')} / "
-            f"{signals.get('max_score', '—')}"
+            "Yahoo Finance fields can be incomplete, stale or defined differently across companies. "
+            "Verify important financial information against audited filings and company annual reports."
         )
 
-        for reason in signals.get("reasons", []):
-            st.write("• " + str(reason))
 
-        with st.expander("Candlestick pattern observations"):
-            patterns = candle_patterns(df)
-            if patterns is not None and not patterns.empty:
-                st.dataframe(
-                    patterns.tail(20),
-                    use_container_width=True,
-                )
-            else:
-                st.info("No candlestick observations available.")
-
-
-# ============================================================
-# FUNDAMENTAL ANALYSIS
-# ============================================================
-
-elif page == "Fundamental Analysis":
-
-    page_header(
-        "Fundamental analysis",
-        "Financial ratios, statements, growth and a transparent company health assessment.",
-    )
-
-    symbol = symbol_input("fund_symbol", st.session_state.sv_symbol)
-
-    try:
-        snap = fundamentals_snapshot(symbol) or {}
-    except Exception as exc:
-        snap = {}
-        st.error(f"Fundamental data retrieval failed: {exc}")
-
-    st.markdown(f"### {snap.get('company') or symbol}")
-
-    try:
-        health = financial_health_score(snap) or {}
-    except Exception:
-        health = {}
-
-    score = health.get("score")
-
-    cols = st.columns(4)
-
-    score_text = (
-        f"{float(score):.0f}/100"
-        if score is not None and np.isfinite(float(score))
-        else "Not assessed"
-    )
-
-    safe_metric(cols[0], "Heuristic health score", score_text)
-    safe_metric(cols[1], "Passed checks", str(health.get("passed_checks", "—")))
-    safe_metric(cols[2], "Available checks", str(health.get("available_checks", "—")))
-    safe_metric(cols[3], "Sector", snap.get("sector") or "—")
-
-    st.caption(
-        "The health score is a heuristic summary, not an audited rating "
-        "or a prediction of future returns."
-    )
-
-    st.markdown("---")
-    st.markdown("### Financial ratios")
-
-    fields = [
-        "Market capitalization",
-        "Trailing P/E",
-        "Forward P/E",
-        "Price / book",
-        "EPS (TTM)",
-        "ROE",
-        "ROA",
-        "Operating margin",
-        "Profit margin",
-        "Gross margin",
-        "Debt / equity",
-        "Current ratio",
-        "Revenue growth",
-        "Earnings growth",
-        "Dividend yield",
-        "Free cash flow",
-    ]
-
-    percentage_fields = {
-        "ROE", "ROA", "Operating margin", "Profit margin",
-        "Gross margin", "Revenue growth", "Earnings growth",
-        "Dividend yield",
-    }
-
-    for start in range(0, len(fields), 4):
-        cols = st.columns(4)
-
-        for col, label in zip(cols, fields[start:start + 4]):
-            value = snap.get(label)
-
-            if value is None:
-                display = "—"
-            elif label in percentage_fields:
-                display = percent(value, signed=False)
-            else:
-                display = number(value)
-
-            with col:
-                st.metric(label, display)
-
-    st.markdown("---")
-    st.markdown("### Growth analysis")
-
-    try:
-        growth = statement_growth(symbol)
-        if growth:
-            st.dataframe(
-                pd.DataFrame([growth]),
-                use_container_width=True,
-            )
-        else:
-            empty_state("Statement growth is unavailable.")
-    except Exception:
-        empty_state("Statement growth could not be calculated.")
-
-    try:
-        statement_data = statements(symbol) or {}
-    except Exception:
-        statement_data = {}
-
-    for key, label in [
-        ("income", "Income statement"),
-        ("balance", "Balance sheet"),
-        ("cashflow", "Cash flow statement"),
-    ]:
-        with st.expander(label):
-            statement_df = frame_or_empty(statement_data.get(key))
-
-            if statement_df.empty:
-                st.info("No statement data is available from the current provider.")
-            else:
-                st.dataframe(
-                    statement_df,
-                    use_container_width=True,
-                )
-
-    with st.expander("Ratio explanations"):
-        try:
-            explanations = ratio_explanations()
-            for name, explanation in explanations.items():
-                st.write(f"**{name}:** {explanation}")
-        except Exception:
-            st.info("Ratio explanations are unavailable.")
-
-    st.caption(
-        "Missing financial data is not estimated. Verify reported values "
-        "against company filings before making investment decisions."
-    )
-
-
-# ============================================================
-# COMPANY COMPARISON
-# ============================================================
-
+# =============================================================================
+# 6. COMPANY COMPARISON
+# =============================================================================
 elif page == "Company Comparison":
-
     page_header(
+        "RELATIVE ANALYSIS / MULTI-COMPANY",
         "Company comparison",
-        "Compare listed companies across performance, growth, profitability and valuation.",
+        "Compare price performance, valuation, profitability and balance-sheet indicators across companies.",
     )
-
-    raw = st.text_input(
-        "Enter 2–5 NSE tickers separated by commas",
-        "RELIANCE,TCS,HDFCBANK,ICICIBANK",
-    )
-
+    raw = st.text_input("Enter 2–5 NSE tickers, separated by commas", "RELIANCE,TCS,HDFCBANK,ICICIBANK")
     symbols = []
-
-    for item in raw.split(","):
-        if item.strip():
+    for token in raw.split(","):
+        if token.strip():
             try:
-                symbols.append(normalize_symbol(item.strip()))
-            except Exception:
-                st.warning(f"Invalid ticker skipped: {item}")
-
+                symbols.append(normalize_symbol(token))
+            except ValueError:
+                st.warning(f"Skipped invalid ticker: {token.strip()}")
     symbols = list(dict.fromkeys(symbols))[:5]
 
     if len(symbols) < 2:
-        st.info("Enter at least two valid tickers.")
+        st.info("Enter at least two valid tickers to compare.")
     else:
+        rows = []
+        relative = {}
+        with st.spinner("Retrieving comparable company information…"):
+            for symbol in symbols:
+                info = get_company_info(symbol)
+                frame = get_history(symbol, "1y")
+                last = float(frame.Close.iloc[-1]) if not frame.empty else np.nan
+                year_return = float(last / frame.Close.iloc[0] - 1) if len(frame) > 1 else np.nan
+                rows.append({
+                    "Ticker": symbol.replace(".NS", ""),
+                    "Last close": last,
+                    "1Y return": year_return,
+                    "Market cap": info.get("marketCap"),
+                    "Trailing P/E": info.get("trailingPE"),
+                    "P/B": info.get("priceToBook"),
+                    "ROE": info.get("returnOnEquity"),
+                    "Net margin": info.get("profitMargins"),
+                    "Debt / equity": info.get("debtToEquity"),
+                })
+                if not frame.empty:
+                    relative[symbol.replace(".NS", "")] = frame.Close / frame.Close.iloc[0] * 100
 
-        try:
-            comparison = frame_or_empty(peer_table(symbols))
-        except Exception as exc:
-            comparison = pd.DataFrame()
-            st.error(f"Comparison could not be calculated: {exc}")
-
-        if comparison.empty:
-            empty_state("The provider did not return sufficient comparable data.")
-        else:
-            st.dataframe(
-                comparison,
-                use_container_width=True,
-                hide_index=True,
-            )
-
-        st.markdown("---")
-        st.markdown("### Relative market performance")
-
-        fig = go.Figure()
-        count = 0
-
-        for symbol in symbols:
-            try:
-                df = history(symbol, "1y")
-                if df is not None and not df.empty:
-                    series = df["Close"] / df["Close"].iloc[0] * 100
-
-                    fig.add_trace(
-                        go.Scatter(
-                            x=series.index,
-                            y=series.values,
-                            name=symbol,
-                            mode="lines",
-                            line=dict(width=2),
-                        )
-                    )
-                    count += 1
-            except Exception:
-                continue
-
-        if count:
-            fig.update_layout(
-                title="Relative price performance · normalized to 100"
-            )
-            st.plotly_chart(
-                plot_layout(fig, 430),
-                use_container_width=True,
-            )
-
-
-# ============================================================
-# AI FORECASTING
-# ============================================================
-
-elif page == "AI Forecasting":
-
-    page_header(
-        "Forecasting laboratory",
-        "Chronological holdout evaluation and model-based forward-return estimates.",
-    )
-
-    a, b, c = st.columns(3)
-
-    with a:
-        symbol = symbol_input("forecast_symbol", st.session_state.sv_symbol)
-
-    with b:
-        horizon = st.selectbox("Forecast horizon", [5, 21, 63], index=1)
-
-    with c:
-        model = st.selectbox(
-            "Model",
-            ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge"],
+        comparison = pd.DataFrame(rows)
+        st.dataframe(
+            comparison,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Last close": st.column_config.NumberColumn(format="₹%.2f"),
+                "1Y return": st.column_config.NumberColumn(format="%.2%"),
+                "Market cap": st.column_config.NumberColumn(format="localized"),
+                "ROE": st.column_config.NumberColumn(format="%.2%"),
+                "Net margin": st.column_config.NumberColumn(format="%.2%"),
+            },
         )
-
-    df = get_price_data(symbol, "10y")
-
-    if df is not None:
-
-        if st.button("Run forecast evaluation", type="primary"):
-
-            try:
-                with st.spinner("Training and evaluating model…"):
-                    result = evaluate_forecast(
-                        df,
-                        symbol,
-                        horizon,
-                        model,
-                    )
-
-                cols = st.columns(5)
-
-                safe_metric(cols[0], "Last close", inr(result.last_close))
-                safe_metric(
-                    cols[1],
-                    "Model estimate",
-                    inr(result.forecast_price),
-                    percent(result.forecast_return),
-                )
-                safe_metric(cols[2], "Holdout MAE", number(result.mae))
-                safe_metric(cols[3], "Baseline MAE", number(result.baseline_mae))
-                safe_metric(
-                    cols[4],
-                    "Directional accuracy",
-                    percent(result.directional_accuracy, signed=False),
-                )
-
-                st.markdown("---")
-
-                st.markdown("### Holdout predictions")
-
-                fig = go.Figure()
-
-                fig.add_trace(
-                    go.Scatter(
-                        x=result.evaluation.index,
-                        y=result.evaluation.actual,
-                        name="Actual",
-                    )
-                )
-
-                fig.add_trace(
-                    go.Scatter(
-                        x=result.evaluation.index,
-                        y=result.evaluation.predicted,
-                        name="Predicted",
-                    )
-                )
-
-                st.plotly_chart(
-                    plot_layout(fig, 400),
-                    use_container_width=True,
-                )
-
-                st.warning(
-                    "Forecasts are model estimates, not guaranteed outcomes. "
-                    "Historical holdout performance does not establish future accuracy."
-                )
-
-                if (
-                    result.feature_importance is not None
-                    and not result.feature_importance.empty
-                ):
-                    importance = result.feature_importance.sort_values(
-                        "importance"
-                    )
-
-                    fig = go.Figure(
-                        go.Bar(
-                            x=importance["importance"],
-                            y=importance["feature"],
-                            orientation="h",
-                        )
-                    )
-
-                    fig.update_layout(title="Feature importance")
-
-                    st.plotly_chart(
-                        plot_layout(fig, 350),
-                        use_container_width=True,
-                    )
-
-                with st.expander("Walk-forward evaluation"):
-                    folds = walk_forward_evaluation(
-                        df,
-                        horizon,
-                        model,
-                        min_train=250,
-                        step=30,
-                        max_folds=10,
-                    )
-                    st.dataframe(
-                        folds,
-                        use_container_width=True,
-                    )
-
-            except Exception as exc:
-                st.error(f"Forecast evaluation failed: {exc}")
+        if relative:
+            st.plotly_chart(line_chart(relative, "Relative price performance · first observation = 100"), width="stretch")
+        export_csv(comparison, "stockvision_company_comparison.csv")
+        st.caption("Company ratios can be sector-specific and may not be directly comparable. This table is not a quality ranking.")
 
 
-# ============================================================
-# VALUATION CENTRE
-# ============================================================
-
-elif page == "Valuation Centre":
-
+# =============================================================================
+# 7. AI FORECASTING
+# =============================================================================
+elif page == "AI Forecasting":
     page_header(
-        "Valuation centre",
-        "Scenario analysis, earnings multiples and discounted cash-flow modelling.",
+        "QUANT RESEARCH / MACHINE LEARNING",
+        "AI forecasting",
+        "Chronological holdout evaluation with a zero-return baseline and an explicit purge gap.",
     )
+    a, b, c = st.columns(3)
+    with a:
+        symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
+    with b:
+        horizon = st.selectbox("Forecast horizon · trading days", [5, 21, 63], index=1)
+    with c:
+        model_name = st.selectbox("Estimator", ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"])
 
-    symbol = symbol_input("valuation_symbol", st.session_state.sv_symbol)
+    frame = fetch_or_warn(symbol, "10y") if symbol else None
+    if frame is not None and st.button("Run model evaluation", type="primary"):
+        try:
+            with st.spinner("Fitting estimator and evaluating chronological holdout…"):
+                result = run_forecast(frame, int(horizon), model_name)
 
-    try:
-        info = company_info(symbol) or {}
-    except Exception:
-        info = {}
+            metrics = st.columns(5)
+            metrics[0].metric("Latest close", inr(result["spot"]))
+            metrics[1].metric("Model estimate", inr(result["estimate"]), pct(result["return"]))
+            metrics[2].metric("Holdout MAE", pct(result["mae"], signed=False))
+            metrics[3].metric("Baseline MAE", pct(result["baseline_mae"], signed=False))
+            metrics[4].metric("Directional accuracy", pct(result["directional_accuracy"], signed=False))
 
+            st.warning(
+                "The model estimate and empirical residual band are research outputs, not guaranteed prices or calibrated probabilities. "
+                "A single holdout period may not represent future market regimes."
+            )
+            st.write(
+                f"Empirical 10th–90th percentile residual band: **{inr(result['empirical_low'])} to {inr(result['empirical_high'])}**"
+            )
+
+            prediction_figure = go.Figure()
+            prediction_figure.add_trace(go.Scatter(x=result["test_index"], y=result["actual"], name="Actual forward return"))
+            prediction_figure.add_trace(go.Scatter(x=result["test_index"], y=result["predicted"], name="Predicted forward return"))
+            prediction_figure.update_layout(title="Chronological holdout · forward returns", yaxis_tickformat=".0%")
+            st.plotly_chart(chart_layout(prediction_figure, 430), width="stretch")
+
+            st.caption(
+                f"Holdout observations: {result['test_count']:,} · Model: {model_name} · "
+                f"Horizon: {horizon} trading days · Train/test split is chronological."
+            )
+
+            if result["importance"] is not None:
+                importance = pd.DataFrame({"Feature": result["features"], "Importance": result["importance"]})
+                importance = importance.sort_values("Importance", ascending=True)
+                importance_figure = go.Figure(go.Bar(x=importance.Importance, y=importance.Feature, orientation="h"))
+                importance_figure.update_layout(title="Feature importance / absolute coefficient")
+                st.plotly_chart(chart_layout(importance_figure, 380), width="stretch")
+
+            st.caption("Holdout MAE/RMSE are forward-return errors; they are not price errors.")
+        except Exception as exc:
+            st.error(f"Model evaluation could not be completed: {exc}")
+
+
+# =============================================================================
+# 8. VALUATION CENTRE
+# =============================================================================
+elif page == "Valuation Centre":
+    page_header(
+        "INVESTMENT RESEARCH / SCENARIO ANALYSIS",
+        "Valuation centre",
+        "Transparent earnings-multiple scenarios and a simplified discounted cash-flow model.",
+    )
+    symbol = symbol_input("valuation_symbol", DEFAULT_SYMBOL)
+    info = get_company_info(symbol) if symbol else {}
+    spot_frame = get_history(symbol, "5d") if symbol else pd.DataFrame()
+    spot = float(spot_frame.Close.iloc[-1]) if not spot_frame.empty else np.nan
     eps = info.get("trailingEps")
 
-    try:
-        price_df = history(symbol, "5d")
-        spot = latest_close(price_df)
-    except Exception:
-        spot = np.nan
-
-    cols = st.columns(3)
-
-    safe_metric(cols[0], "Trailing EPS", inr(eps))
-    safe_metric(cols[1], "Latest available close", inr(spot))
-    safe_metric(cols[2], "Trailing P/E", number(info.get("trailingPE")))
+    cards = st.columns(3)
+    cards[0].metric("Trailing EPS", inr(eps))
+    cards[1].metric("Latest close", inr(spot))
+    cards[2].metric("Trailing P/E", nfmt(info.get("trailingPE")))
 
     st.markdown("---")
-    st.markdown("### Earnings multiple scenarios")
-
+    section("Earnings multiple scenarios", "Edit earnings growth and exit P/E assumptions; results are illustrative, not target prices.")
     if eps is None or not np.isfinite(eps) or eps <= 0:
-
-        st.warning(
-            "Positive trailing EPS is unavailable. EPS-multiple valuation "
-            "scenarios cannot be calculated."
-        )
-
+        st.info("A positive provider-reported trailing EPS is required for this simplified P/E scenario model.")
     else:
-
-        years = st.slider("Projection period", 1, 10, 5)
-
-        st.markdown("#### Earnings growth assumptions")
-
+        years = st.slider("Projection period · years", 1, 10, 5)
         a, b, c = st.columns(3)
-
-        bear_growth = a.number_input("Bear growth (%)", value=-5.0)
-        base_growth = b.number_input("Base growth (%)", value=10.0)
-        bull_growth = c.number_input("Bull growth (%)", value=18.0)
-
-        st.markdown("#### Exit P/E assumptions")
-
+        bear_growth = a.number_input("Bear EPS CAGR · %", -40.0, 60.0, -5.0)
+        base_growth = b.number_input("Base EPS CAGR · %", -40.0, 80.0, 10.0)
+        bull_growth = c.number_input("Bull EPS CAGR · %", -40.0, 100.0, 18.0)
         a, b, c = st.columns(3)
+        bear_pe = a.number_input("Bear exit P/E", 1.0, 100.0, 12.0)
+        base_pe = b.number_input("Base exit P/E", 1.0, 100.0, 20.0)
+        bull_pe = c.number_input("Bull exit P/E", 1.0, 150.0, 28.0)
 
-        bear_pe = a.number_input("Bear P/E", 1.0, 100.0, 12.0)
-        base_pe = b.number_input("Base P/E", 1.0, 100.0, 20.0)
-        bull_pe = c.number_input("Bull P/E", 1.0, 150.0, 28.0)
-
-        try:
-            scenarios = eps_multiple_scenarios(
-                eps,
-                spot,
-                years,
-                {
-                    "Bear": (bear_growth, bear_pe),
-                    "Base": (base_growth, base_pe),
-                    "Bull": (bull_growth, bull_pe),
-                },
-            )
-
-            st.dataframe(
-                scenarios,
-                use_container_width=True,
-                hide_index=True,
-            )
-
-        except Exception as exc:
-            st.error(f"Scenario valuation failed: {exc}")
+        rows = []
+        for name, growth, multiple in [
+            ("Bear", bear_growth, bear_pe),
+            ("Base", base_growth, base_pe),
+            ("Bull", bull_growth, bull_pe),
+        ]:
+            projected_eps = float(eps) * (1 + growth / 100) ** years
+            illustrative_value = projected_eps * multiple
+            cagr = (illustrative_value / spot) ** (1 / years) - 1 if spot > 0 and illustrative_value > 0 else np.nan
+            margin_of_safety = 1 - spot / illustrative_value if illustrative_value > 0 else np.nan
+            rows.append({
+                "Scenario": name,
+                "EPS CAGR": growth / 100,
+                "Projected EPS": projected_eps,
+                "Exit P/E": multiple,
+                "Illustrative value": illustrative_value,
+                "CAGR from spot": cagr,
+                "Margin of safety": margin_of_safety,
+            })
+        scenario_frame = pd.DataFrame(rows)
+        st.dataframe(
+            scenario_frame,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "EPS CAGR": st.column_config.NumberColumn(format="%.1%"),
+                "Projected EPS": st.column_config.NumberColumn(format="₹%.2f"),
+                "Exit P/E": st.column_config.NumberColumn(format="%.1f"),
+                "Illustrative value": st.column_config.NumberColumn(format="₹%.2f"),
+                "CAGR from spot": st.column_config.NumberColumn(format="%.1%"),
+                "Margin of safety": st.column_config.NumberColumn(format="%.1%"),
+            },
+        )
 
     st.markdown("---")
-    st.markdown("### Discounted cash-flow model")
-
+    section("Discounted cash-flow calculator", "Use consistent currency units for cash flow, debt and share count.")
     with st.form("sv_dcf_form"):
-
-        a, b = st.columns(2)
-
-        with a:
-            fcf = st.number_input(
-                "Current free cash flow",
-                min_value=0.0,
-                value=1000.0,
-            )
-            growth = st.number_input(
-                "Annual FCF growth (%)",
-                value=8.0,
-            ) / 100
-            discount = st.number_input(
-                "Discount rate (%)",
-                value=12.0,
-            ) / 100
-
-        with b:
-            terminal = st.number_input(
-                "Terminal growth (%)",
-                value=4.0,
-            ) / 100
-            years_dcf = st.number_input(
-                "Forecast years",
-                min_value=1,
-                max_value=15,
-                value=5,
-            )
+        left, right = st.columns(2)
+        with left:
+            fcf = st.number_input("Current free cash flow", min_value=0.0, value=1000.0)
+            growth = st.number_input("Annual FCF growth · %", value=8.0) / 100
+            discount = st.number_input("Discount rate · %", min_value=0.1, value=12.0) / 100
+        with right:
+            terminal_growth = st.number_input("Terminal growth · %", value=4.0) / 100
+            years_dcf = st.number_input("Forecast years", min_value=1, max_value=15, value=5)
             net_debt = st.number_input("Net debt", value=0.0)
-            shares = st.number_input(
-                "Shares outstanding",
-                min_value=0.000001,
-                value=100.0,
-            )
+            shares = st.number_input("Shares outstanding", min_value=0.000001, value=100.0)
+        submitted = st.form_submit_button("Calculate DCF", type="primary")
 
-        submit_dcf = st.form_submit_button(
-            "Calculate intrinsic value",
-            type="primary",
-        )
-
-    if submit_dcf:
-
-        try:
-            result = dcf_value(
-                fcf,
-                growth,
-                discount,
-                terminal,
-                int(years_dcf),
-                net_debt,
-                shares,
-            )
-
-            st.json(result)
-
-            sensitivity = dcf_sensitivity(
-                fcf,
-                growth,
-                discount,
-                terminal,
-                int(years_dcf),
-                net_debt,
-                shares,
-            )
-
-            st.markdown("### DCF sensitivity analysis")
-
-            st.dataframe(
-                sensitivity,
-                use_container_width=True,
-            )
-
-        except Exception as exc:
-            st.error(f"DCF calculation failed: {exc}")
-
-
-# ============================================================
-# RISK ANALYSIS
-# ============================================================
-
-elif page == "Risk Analysis":
-
-    page_header(
-        "Risk analytics",
-        "Historical volatility, drawdown, return distribution and benchmark-relative risk.",
-    )
-
-    a, b = st.columns([1, 2])
-
-    with a:
-        symbol = symbol_input("risk_symbol", st.session_state.sv_symbol)
-
-    with b:
-        period = st.selectbox(
-            "Lookback period",
-            ["6mo", "1y", "2y", "5y", "10y"],
-            index=3,
-        )
-
-    df = get_price_data(symbol, period)
-
-    if df is not None:
-
-        benchmark_symbol = st.selectbox(
-            "Benchmark",
-            ["^NSEI", "^NSEBANK", "^BSESN"],
-        )
-
-        benchmark = history(benchmark_symbol, period)
-
-        metrics = risk_metrics(
-            df["Close"],
-            benchmark["Close"]
-            if benchmark is not None and not benchmark.empty
-            else None,
-        )
-
-        st.markdown("### Risk statistics")
-
-        cols = st.columns(4)
-
-        for i, (label, value) in enumerate(metrics.items()):
-            with cols[i % 4]:
-                st.metric(label, percent(value))
-
-        returns = df["Close"].pct_change().dropna()
-        wealth = (1 + returns).cumprod()
-        drawdown = wealth / wealth.cummax() - 1
-
-        st.markdown("---")
-
-        fig = go.Figure()
-
-        fig.add_trace(
-            go.Scatter(
-                x=drawdown.index,
-                y=drawdown.values,
-                name="Drawdown",
-                fill="tozeroy",
-                line=dict(color=THEME["red"]),
-            )
-        )
-
-        fig.update_layout(
-            title="Historical drawdown",
-            yaxis_tickformat=".0%",
-        )
-
-        st.plotly_chart(
-            plot_layout(fig, 380),
-            use_container_width=True,
-        )
-
-        fig = go.Figure(
-            go.Histogram(
-                x=returns,
-                nbinsx=50,
-                name="Daily returns",
-            )
-        )
-
-        fig.update_layout(
-            title="Daily return distribution",
-            xaxis_tickformat=".0%",
-        )
-
-        st.plotly_chart(
-            plot_layout(fig, 350),
-            use_container_width=True,
-        )
-
-        st.caption(
-            "Historical volatility and drawdown describe observed past behaviour. "
-            "They do not establish a maximum future loss."
-        )
-
-
-# ============================================================
-# TRADING PLANNER
-# ============================================================
-
-elif page == "Trading Planner":
-
-    page_header(
-        "Trading planner",
-        "Build an illustrative risk plan with entry, stop, target and position sizing.",
-    )
-
-    symbol = symbol_input("planner_symbol", st.session_state.sv_symbol)
-    df = get_price_data(symbol, "1y")
-
-    if df is not None:
-
-        enriched = enrich(df)
-        last = enriched.iloc[-1]
-
-        st.metric("Latest close", inr(last["Close"]))
-
-        a, b, c = st.columns(3)
-
-        with a:
-            entry = st.number_input(
-                "Planned entry price",
-                min_value=.01,
-                value=float(last["Close"]),
-            )
-
-        with b:
-            capital = st.number_input(
-                "Trading capital",
-                min_value=1000.0,
-                value=100000.0,
-                step=5000.0,
-            )
-
-        with c:
-            risk_pct = st.number_input(
-                "Risk budget (%)",
-                min_value=.1,
-                max_value=5.0,
-                value=1.0,
-            )
-
-        atr = last.get("ATR_14", np.nan)
-
-        if pd.isna(atr) or atr <= 0:
-
-            st.warning("ATR is unavailable. Stop calculation cannot proceed.")
-
+    if submitted:
+        if discount <= terminal_growth:
+            st.error("Discount rate must be greater than terminal growth rate.")
         else:
+            cash_flows = [fcf * (1 + growth) ** year for year in range(1, int(years_dcf) + 1)]
+            pv_cash_flows = sum(value / (1 + discount) ** year for year, value in enumerate(cash_flows, start=1))
+            terminal_value = cash_flows[-1] * (1 + terminal_growth) / (discount - terminal_growth)
+            pv_terminal = terminal_value / (1 + discount) ** int(years_dcf)
+            equity_value = pv_cash_flows + pv_terminal - net_debt
+            value_per_share = equity_value / shares
+            dcf_results = pd.DataFrame([
+                {"Metric": "Present value of forecast cash flows", "Value": pv_cash_flows},
+                {"Metric": "Present value of terminal value", "Value": pv_terminal},
+                {"Metric": "Enterprise value", "Value": pv_cash_flows + pv_terminal},
+                {"Metric": "Equity value", "Value": equity_value},
+                {"Metric": "Illustrative value per share", "Value": value_per_share},
+            ])
+            st.metric("Illustrative DCF value per share", inr(value_per_share))
+            st.dataframe(dcf_results, width="stretch", hide_index=True)
+            st.caption("Simplified FCFF model. Excludes minority interests, leases, dilution, cash restrictions and detailed capital structure adjustments.")
 
-            a, b, c = st.columns(3)
 
-            with a:
-                atr_multiple = st.slider(
-                    "ATR stop multiple",
-                    .5,
-                    5.0,
-                    2.0,
-                    .25,
-                )
-
-            with b:
-                reward_multiple = st.slider(
-                    "Reward multiple",
-                    1.0,
-                    5.0,
-                    2.0,
-                    .25,
-                )
-
-            with c:
-                direction = st.selectbox(
-                    "Trade direction",
-                    ["Long", "Short"],
-                )
-
-            stop = (
-                entry - float(atr) * atr_multiple
-                if direction == "Long"
-                else entry + float(atr) * atr_multiple
-            )
-
-            try:
-                sizing = position_size(
-                    capital,
-                    risk_pct,
-                    entry,
-                    stop,
-                    100,
-                )
-
-                levels = trade_levels(
-                    entry,
-                    stop,
-                    reward_multiple,
-                )
-
-                target = (
-                    levels["target"]
-                    if direction == "Long"
-                    else entry + (entry - stop) * reward_multiple
-                )
-
+# =============================================================================
+# 9. RISK ANALYSIS
+# =============================================================================
+elif page == "Risk Analysis":
+    page_header(
+        "PORTFOLIO RESEARCH / HISTORICAL RISK",
+        "Risk analysis",
+        "Annualized historical risk measures, drawdown profile and benchmark-relative statistics.",
+    )
+    a, b = st.columns([1, 2])
+    with a:
+        symbol = symbol_input("risk_symbol", DEFAULT_SYMBOL)
+    with b:
+        period = st.selectbox("Lookback period", ["6mo", "1y", "2y", "5y", "10y"], index=3)
+    frame = fetch_or_warn(symbol, period) if symbol else None
+    if frame is not None:
+        benchmark_name = st.selectbox("Benchmark", list(INDEXES.keys()), index=0)
+        benchmark = get_history(INDEXES[benchmark_name], period)
+        stats = compute_risk(frame, benchmark)
+        if not stats:
+            empty_state("Not enough valid observations to calculate risk statistics.")
+        else:
+            section("Risk statistics", "Based on daily close-to-close returns; annualization assumes 252 trading sessions.")
+            items = list(stats.items())
+            for start in range(0, len(items), 4):
                 cols = st.columns(4)
+                for col, (label, value) in zip(cols, items[start:start + 4]):
+                    with col:
+                        st.metric(label, pct(value))
 
-                safe_metric(cols[0], "Entry", inr(entry))
-                safe_metric(cols[1], "Stop", inr(stop))
-                safe_metric(cols[2], "Target", inr(target))
-                safe_metric(cols[3], "Quantity", number(sizing["quantity"], 0))
+            returns = frame.Close.pct_change().dropna()
+            wealth = (1 + returns).cumprod()
+            drawdown = wealth / wealth.cummax() - 1
+            figure = go.Figure(
+                go.Scatter(
+                    x=drawdown.index,
+                    y=drawdown.values,
+                    name="Drawdown",
+                    fill="tozeroy",
+                    line=dict(color=C["red"], width=1.7),
+                )
+            )
+            figure.update_layout(title="Historical drawdown profile", yaxis_tickformat=".0%")
+            st.plotly_chart(chart_layout(figure, 390), width="stretch")
 
-                st.markdown("---")
+            histogram = go.Figure(go.Histogram(x=returns, nbinsx=55, name="Daily return"))
+            histogram.update_layout(title="Daily return distribution", xaxis_tickformat=".0%")
+            st.plotly_chart(chart_layout(histogram, 330), width="stretch")
+            st.caption("Historical risk is backward-looking. VaR/CVaR are sample statistics, not a maximum-loss guarantee.")
 
-                a, b = st.columns(2)
 
-                safe_metric(a, "Risk budget", inr(sizing["risk_budget"]))
-                safe_metric(b, "Planned notional", inr(sizing["notional"]))
-
+# =============================================================================
+# 10. TRADING PLANNER
+# =============================================================================
+elif page == "Trading Planner":
+    page_header(
+        "DECISION SUPPORT / POSITION SIZING",
+        "Trading planner",
+        "Translate an entry, stop distance and risk budget into a transparent illustrative position size.",
+    )
+    symbol = symbol_input("planner_symbol", DEFAULT_SYMBOL)
+    frame = fetch_or_warn(symbol, "1y") if symbol else None
+    if frame is not None:
+        indicators = add_indicators(frame)
+        latest = indicators.iloc[-1]
+        st.metric("Latest close", inr(latest.Close))
+        left, middle, right = st.columns(3)
+        entry = left.number_input("Planned entry · ₹", min_value=0.01, value=float(latest.Close), step=1.0)
+        capital = middle.number_input("Available capital · ₹", min_value=1000.0, value=100000.0, step=5000.0)
+        risk_pct = right.number_input("Risk budget · % of capital", min_value=0.1, max_value=5.0, value=1.0, step=0.1)
+        atr = latest.ATR
+        if pd.isna(atr) or atr <= 0:
+            st.warning("ATR is unavailable for this symbol; stop distance cannot be calculated.")
+        else:
+            left, middle, right = st.columns(3)
+            direction = left.selectbox("Position direction", ["Long", "Short"])
+            atr_multiple = middle.slider("ATR stop multiple", 0.5, 5.0, 2.0, 0.25)
+            reward_multiple = right.slider("Reward multiple", 1.0, 5.0, 2.0, 0.25)
+            stop = entry - float(atr) * atr_multiple if direction == "Long" else entry + float(atr) * atr_multiple
+            target = entry + abs(entry - stop) * reward_multiple if direction == "Long" else entry - abs(entry - stop) * reward_multiple
+            if direction == "Short" and target <= 0:
+                st.warning("Target falls at or below zero under these assumptions; adjust the reward multiple or entry.")
+            try:
+                sizing = position_size(capital, risk_pct, entry, stop)
+                metrics = st.columns(4)
+                metrics[0].metric("Entry", inr(entry))
+                metrics[1].metric("Stop", inr(stop))
+                metrics[2].metric("Target", inr(target))
+                metrics[3].metric("Quantity", f"{sizing['quantity']:,} shares")
+                left, right = st.columns(2)
+                left.metric("Planned notional", inr(sizing["notional"]))
+                right.metric("Planned stop loss", inr(sizing["planned_loss"]))
+                st.caption(f"Risk budget: {inr(sizing['risk_budget'])} · Reward/risk: 1:{reward_multiple:.2f}")
             except Exception as exc:
                 st.error(f"Position sizing failed: {exc}")
-
-        st.warning(
-            "This is a planning calculator, not an order execution system. "
-            "It excludes slippage, brokerage, taxes, liquidity, gap risk and "
-            "portfolio correlation."
-        )
+        st.warning("Illustrative planning only. Excludes brokerage, statutory charges, taxes, slippage, liquidity, gap risk, margin rules and portfolio correlation. No order is placed.")
 
 
-# ============================================================
-# STOCK SCANNER
-# ============================================================
-
+# =============================================================================
+# 11. AI STOCK SCANNER
+# =============================================================================
 elif page == "AI Stock Scanner":
-
     page_header(
-        "Stock scanner",
-        "Rank a defined equity universe using available factor information.",
+        "DISCOVERY / RULE-BASED UNIVERSE SCAN",
+        "AI stock scanner",
+        "Screen a defined NSE ticker universe using transparent technical and momentum conditions.",
     )
-
     raw = st.text_area(
-        "Ticker universe",
-        ",".join(
-            str(x).replace(".NS", "")
-            for x in DEFAULT_UNIVERSE
-        ),
-        height=100,
+        "Ticker universe · comma separated",
+        ",".join(symbol.replace(".NS", "") for symbol in DEFAULT_UNIVERSE[:15]),
+        height=95,
     )
-
-    st.markdown("### Factor configuration")
-
-    a, b, c = st.columns(3)
-
-    wt = a.slider("Technical weight", 0.0, 1.0, .25)
-    wm = b.slider("Momentum weight", 0.0, 1.0, .20)
-    wg = c.slider("Growth weight", 0.0, 1.0, .15)
-
-    a, b, c = st.columns(3)
-
-    wp = a.slider("Profitability weight", 0.0, 1.0, .15)
-    wv = b.slider("Valuation weight", 0.0, 1.0, .15)
-    wr = c.slider("Risk weight", 0.0, 1.0, .10)
-
-    if st.button("Run stock scan", type="primary"):
-
+    left, right = st.columns(2)
+    maximum_rsi = left.slider("Maximum RSI", 30, 85, 68)
+    require_above_sma = right.checkbox("Require close above SMA 50", value=True)
+    require_positive_macd = st.checkbox("Require MACD above signal line", value=False)
+    if st.button("Run universe scan", type="primary"):
         symbols = []
-
-        for item in raw.split(","):
-            if item.strip():
+        for token in raw.split(","):
+            if token.strip():
                 try:
-                    symbols.append(normalize_symbol(item.strip()))
-                except Exception:
+                    symbols.append(normalize_symbol(token))
+                except ValueError:
                     continue
-
         symbols = list(dict.fromkeys(symbols))[:60]
-
-        if not symbols:
-            st.warning("Enter at least one valid ticker.")
-        else:
-
-            weights = {
-                "Technical": wt,
-                "Momentum": wm,
-                "Growth": wg,
-                "Profitability": wp,
-                "Valuation": wv,
-                "Risk": wr,
-            }
-
-            try:
-                with st.spinner("Scanning the selected universe…"):
-                    results = frame_or_empty(
-                        rank_universe(symbols, weights)
-                    )
-
-                if results.empty:
-                    empty_state("No sufficient data was returned for this scan.")
-                else:
-                    st.dataframe(
-                        results,
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-
-                    csv_button(results, "stockvision_scan.csv")
-
-            except Exception as exc:
-                st.error(f"Stock scan failed: {exc}")
-
-    st.caption(
-        "Factor rankings are heuristic. Coverage gaps and provider data quality "
-        "can materially affect the ranking."
-    )
-
-
-# ============================================================
-# WATCHLIST AND ALERTS
-# ============================================================
-
-elif page == "Watchlist & Alerts":
-
-    page_header(
-        "Watchlist and alerts",
-        "Your saved research universe, price conditions and company notes.",
-    )
-
-    tab_watch, tab_alerts, tab_notes = st.tabs(
-        ["Watchlist", "Price alerts", "Research notes"]
-    )
-
-    with tab_watch:
-
-        st.markdown("### Add a company")
-
-        with st.form("sv_watch_add"):
-            a, b = st.columns([1, 2])
-
-            with a:
-                raw_symbol = st.text_input("Ticker", "RELIANCE")
-
-            with b:
-                label = st.text_input("Company label", "")
-
-            submitted = st.form_submit_button(
-                "Add to watchlist",
-                type="primary",
+        results = []
+        progress = st.progress(0.0)
+        status = st.empty()
+        for index, symbol in enumerate(symbols):
+            status.caption(f"Scanning {symbol} · {index + 1}/{len(symbols)}")
+            history = get_history(symbol, "1y")
+            if len(history) >= 60:
+                latest = add_indicators(history).iloc[-1]
+                if pd.notna(latest.RSI) and pd.notna(latest.SMA50):
+                    passes = latest.RSI <= maximum_rsi
+                    passes = passes and (not require_above_sma or latest.Close > latest.SMA50)
+                    passes = passes and (not require_positive_macd or latest.MACD > latest.MACDSignal)
+                    if passes:
+                        one_month = float(latest.Close / history.Close.iloc[-22] - 1) if len(history) > 22 else np.nan
+                        results.append({
+                            "Ticker": symbol.replace(".NS", ""),
+                            "Last close": float(latest.Close),
+                            "RSI": float(latest.RSI),
+                            "Above SMA 50": bool(latest.Close > latest.SMA50),
+                            "MACD positive": bool(latest.MACD > latest.MACDSignal),
+                            "1M momentum": one_month,
+                        })
+            progress.progress((index + 1) / max(1, len(symbols)))
+        status.empty()
+        progress.empty()
+        if results:
+            result = pd.DataFrame(results).sort_values("1M momentum", ascending=False)
+            st.dataframe(
+                result,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Last close": st.column_config.NumberColumn(format="₹%.2f"),
+                    "RSI": st.column_config.NumberColumn(format="%.1f"),
+                    "1M momentum": st.column_config.NumberColumn(format="%.2%"),
+                },
             )
+            export_csv(result, "stockvision_scanner_results.csv")
+        else:
+            st.info("No symbols matched the selected rules, or provider data was unavailable.")
+    st.caption("The scanner covers only the entered sample universe; it is not a complete NSE search and does not issue investment recommendations.")
 
+
+# =============================================================================
+# 12. WATCHLIST & ALERTS
+# =============================================================================
+elif page == "Watchlist & Alerts":
+    page_header(
+        "PERSONAL WORKSPACE / SAVED RESEARCH",
+        "Watchlist & alerts",
+        "Manage tracked equities, price/RSI thresholds and saved research notes.",
+    )
+    watch_tab, alert_tab, notes_tab = st.tabs(["Watchlist", "Alerts", "Research notes"])
+
+    with watch_tab:
+        section("Add a ticker")
+        with st.form("sv_add_watch_form"):
+            col_symbol, col_label = st.columns([1, 2])
+            raw_symbol = col_symbol.text_input("NSE ticker", "RELIANCE")
+            label = col_label.text_input("Company label (optional)", "")
+            submitted = st.form_submit_button("Add to watchlist", type="primary")
         if submitted:
             try:
-                add_watch(symbol_or_default(raw_symbol), label)
-                st.success("Company added.")
+                db_add_watch(normalize_symbol(raw_symbol), label.strip())
+                st.success("Ticker saved to your watchlist.")
                 st.rerun()
-            except Exception as exc:
-                st.error(f"Unable to add company: {exc}")
+            except ValueError as exc:
+                st.error(str(exc))
 
-        watch = frame_or_empty(get_watchlist())
-
-        if watch.empty or "symbol" not in watch.columns:
-            empty_state("Your watchlist is empty.")
+        watch = db_get_watchlist()
+        if watch.empty:
+            empty_state("Your watchlist is empty. Add your first ticker above.")
         else:
-
             rows = []
-
             for _, item in watch.iterrows():
-                symbol = str(item.get("symbol", ""))
-
-                try:
-                    quote = latest_quote(symbol)
-                except Exception:
-                    quote = {}
-
-                rows.append({
-                    "Ticker": symbol,
-                    "Company": item.get("label", ""),
-                    "Last close": quote.get("close"),
-                    "Daily change": quote.get("change"),
-                })
-
+                symbol = str(item.symbol)
+                history = get_history(symbol, "5d")
+                last = float(history.Close.iloc[-1]) if not history.empty else np.nan
+                change = float(last / history.Close.iloc[-2] - 1) if len(history) > 1 and history.Close.iloc[-2] else np.nan
+                rows.append({"Ticker": symbol.replace(".NS", ""), "Label": item.label, "Last close": last, "Daily move": change})
             st.dataframe(
                 pd.DataFrame(rows),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
+                column_config={
+                    "Last close": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Daily move": st.column_config.NumberColumn(format="%.2%"),
+                },
             )
-
-            selected = st.selectbox(
-                "Remove ticker",
-                watch["symbol"].astype(str).tolist(),
-            )
-
-            if st.button("Remove selected company"):
-                remove_watch(selected)
+            removal = st.selectbox("Select a ticker to remove", watch.symbol.tolist(), format_func=lambda value: value.replace(".NS", ""))
+            if st.button("Remove selected ticker"):
+                db_remove_watch(removal)
                 st.rerun()
 
-    with tab_alerts:
-
-        st.markdown("### Create an alert")
-
-        with st.form("sv_create_alert"):
-
-            a, b, c = st.columns(3)
-
-            with a:
-                alert_symbol = st.text_input("Ticker", "TCS")
-
-            with b:
-                alert_type = st.selectbox("Alert metric", ["price", "rsi"])
-
-            with c:
-                operator = st.selectbox("Condition", ["above", "below"])
-
+    with alert_tab:
+        section("Create a threshold alert", "Alerts are evaluated when you open or refresh this page.")
+        with st.form("sv_create_alert_form"):
+            col_a, col_b, col_c = st.columns(3)
+            alert_symbol = col_a.text_input("Ticker", "TCS")
+            alert_type = col_b.selectbox("Measure", ["price", "rsi"])
+            operator = col_c.selectbox("Condition", ["above", "below"])
             threshold = st.number_input("Threshold", value=1000.0)
-
-            submitted = st.form_submit_button("Create alert")
-
+            submitted = st.form_submit_button("Save alert", type="primary")
         if submitted:
             try:
-                create_alert(
-                    symbol_or_default(alert_symbol),
-                    alert_type,
-                    operator,
-                    threshold,
-                )
-                st.success("Alert created.")
+                db_create_alert(normalize_symbol(alert_symbol), alert_type, operator, threshold)
+                st.success("Alert saved.")
                 st.rerun()
-            except Exception as exc:
-                st.error(f"Alert creation failed: {exc}")
+            except ValueError as exc:
+                st.error(str(exc))
 
-        alerts = frame_or_empty(get_alerts())
-
+        alerts = db_get_alerts()
         if alerts.empty:
-            empty_state("No saved alerts.")
+            empty_state("No alerts have been created.")
         else:
-
             for _, alert in alerts.iterrows():
-
-                symbol = str(alert.get("symbol", ""))
-                alert_id = alert.get("id")
-
+                symbol = str(alert.symbol)
+                history = get_history(symbol, "3mo")
+                price = float(history.Close.iloc[-1]) if not history.empty else np.nan
+                rsi = None
+                if not history.empty and len(history) >= 20:
+                    latest = add_indicators(history).iloc[-1]
+                    rsi = float(latest.RSI) if pd.notna(latest.RSI) else None
+                triggered = evaluate_alert(alert, price, rsi)
                 with st.container(border=True):
-
-                    a, b, c = st.columns([3, 2, 1])
-
-                    with a:
-                        st.markdown(
-                            f"**{symbol}** · "
-                            f"{alert.get('alert_type')} "
-                            f"{alert.get('operator')} "
-                            f"{alert.get('threshold')}"
-                        )
-
-                    with b:
-                        st.caption(
-                            "Active"
-                            if alert.get("active", True)
-                            else "Inactive"
-                        )
-
-                    with c:
-                        if st.button(
-                            "Delete",
-                            key=f"sv_delete_alert_{alert_id}",
-                        ):
-                            delete_alert(int(alert_id))
+                    col_one, col_two, col_three = st.columns([3, 2, 1])
+                    with col_one:
+                        st.markdown(f"**{symbol}** · {alert.alert_type.upper()} {alert.operator} {nfmt(alert.threshold)}")
+                        st.caption(f"Current close: {inr(price)} · Created {str(alert.created_at)[:10]}")
+                    with col_two:
+                        st.markdown("<span class='sv-pill'>TRIGGERED</span>" if triggered else "<span class='sv-pill'>NOT TRIGGERED</span>", unsafe_allow_html=True)
+                        st.caption("Active" if bool(alert.active) else "Inactive")
+                    with col_three:
+                        if st.button("Delete", key=f"delete_alert_{int(alert.id)}"):
+                            db_delete_alert(int(alert.id))
+                            st.rerun()
+                        if st.button("Toggle", key=f"toggle_alert_{int(alert.id)}"):
+                            db_set_alert_active(int(alert.id), not bool(alert.active))
                             st.rerun()
 
-        st.caption(
-            "Alerts are evaluated when the page is opened or refreshed. "
-            "They are not continuous background notifications."
-        )
-
-    with tab_notes:
-
-        st.markdown("### Save a research note")
-
-        with st.form("sv_note_form"):
-
-            symbol = st.text_input("Ticker", "RELIANCE")
-            title = st.text_input("Note title")
-            body = st.text_area("Research note", height=140)
-
-            submitted = st.form_submit_button("Save note")
-
+    with notes_tab:
+        section("Save a research note")
+        with st.form("sv_research_note_form"):
+            note_symbol = st.text_input("Ticker", "RELIANCE")
+            note_title = st.text_input("Note title")
+            note_body = st.text_area("Research note", height=130)
+            submitted = st.form_submit_button("Save research note", type="primary")
         if submitted:
-
-            if not title.strip() or not body.strip():
-                st.warning("Enter a title and note content.")
+            if not note_title.strip() or not note_body.strip():
+                st.warning("Enter both a title and note content.")
             else:
                 try:
-                    save_note(
-                        symbol_or_default(symbol),
-                        title,
-                        body,
-                    )
+                    db_save_note(normalize_symbol(note_symbol), note_title.strip(), note_body.strip())
                     st.success("Research note saved.")
                     st.rerun()
-                except Exception as exc:
-                    st.error(f"Could not save note: {exc}")
-
-        notes = frame_or_empty(get_notes())
-
+                except ValueError as exc:
+                    st.error(str(exc))
+        notes = db_get_notes()
         if notes.empty:
-            empty_state("No saved research notes.")
+            empty_state("No research notes saved yet.")
         else:
-            st.dataframe(
-                notes,
-                use_container_width=True,
-                hide_index=True,
-            )
+            for _, note in notes.iterrows():
+                with st.expander(f"{note.symbol.replace('.NS', '')} · {note.title} · {str(note.created_at)[:10]}"):
+                    st.write(note.body)
+                    if st.button("Delete note", key=f"delete_note_{int(note.id)}"):
+                        with db_connection() as con:
+                            con.execute("DELETE FROM research_notes WHERE id=?", (int(note.id),))
+                        st.rerun()
 
 
-# ============================================================
-# NEWS AND SENTIMENT
-# ============================================================
-
+# =============================================================================
+# 13. NEWS & SENTIMENT
+# =============================================================================
 elif page == "News & Sentiment":
-
     page_header(
-        "News and sentiment",
-        "Company and market headlines with source attribution and keyword-based sentiment labels.",
+        "MARKET INTELLIGENCE / HEADLINES",
+        "News & sentiment",
+        "Company and market headlines with source attribution and transparent keyword-based sentiment.",
     )
-
-    a, b = st.columns([3, 1])
-
-    with a:
-        query = st.text_input(
-            "Search topic",
-            "Indian stock market",
-        )
-
-    with b:
-        limit = st.slider("Headlines", 5, 40, 20)
+    col_query, col_limit = st.columns([3, 1])
+    query = col_query.text_input("Company, ticker or topic", "Indian stock market")
+    limit = col_limit.slider("Maximum headlines", 5, 40, 20)
 
     if st.button("Retrieve headlines", type="primary"):
-
+        safe_query = re.sub(r"[^A-Za-z0-9 +&.-]", " ", query).strip().replace(" ", "+")
+        feed_url = f"https://news.google.com/rss/search?q={safe_query}+India+stocks&hl=en-IN&gl=IN&ceid=IN:en"
+        positive_terms = {"growth", "profit", "surge", "rises", "upgrade", "record", "strong", "gain", "expands", "wins", "beats"}
+        negative_terms = {"loss", "falls", "drop", "decline", "fraud", "probe", "weak", "downgrade", "crash", "debt", "cuts"}
         try:
-            with st.spinner("Retrieving available headlines…"):
-                items = fetch_news(query, limit)
-
-            if not items:
-                empty_state("No headlines were returned.")
-
-            for item in items:
-
+            with st.spinner("Fetching publisher headlines…"):
+                feed = feedparser.parse(feed_url)
+            entries = feed.entries[:limit]
+            if not entries:
+                st.info("No RSS entries were returned for this query.")
+            for entry in entries:
+                title = str(entry.get("title", "Untitled headline"))
+                words = set(re.findall(r"[a-z]+", title.lower()))
+                positive_count = len(words & positive_terms)
+                negative_count = len(words & negative_terms)
+                sentiment = "Positive" if positive_count > negative_count else "Negative" if negative_count > positive_count else "Neutral"
+                source = entry.get("source", {}).get("title", "Publisher unavailable")
                 with st.container(border=True):
-
                     left, right = st.columns([5, 1])
-
                     with left:
-                        st.markdown(
-                            f"**{item.get('title', 'Untitled')}**"
-                        )
-
-                        st.caption(
-                            f"{item.get('source', 'Unknown source')} · "
-                            f"{item.get('published', 'Date unavailable')}"
-                        )
-
-                        if item.get("link"):
-                            st.markdown(
-                                f"[Read original article]({item['link']})"
-                            )
-
+                        st.markdown(f"**{title}**")
+                        st.caption(f"{source} · {entry.get('published', 'Publication date unavailable')}")
+                        if entry.get("link"):
+                            st.markdown(f"[Open original article]({entry['link']})")
                     with right:
-                        st.markdown(
-                            f"**{str(item.get('label', 'neutral')).upper()}**"
-                        )
-
+                        st.markdown(f"**{sentiment.upper()}**")
                     st.caption(
-                        "Positive terms: "
-                        + ", ".join(item.get("positive_terms", []))
-                        + " · Negative terms: "
-                        + ", ".join(item.get("negative_terms", []))
+                        f"Positive keyword matches: {positive_count} · Negative keyword matches: {negative_count}"
                     )
-
         except Exception as exc:
-            st.error(f"News retrieval failed: {exc}")
+            st.error(f"News feed could not be retrieved: {exc}")
 
-    st.caption(
-        "Headline sentiment is a keyword heuristic. It does not represent "
-        "a full-article language-model analysis."
-    )
+    st.caption("Sentiment is a title-keyword heuristic, not a full-article or language-model assessment. RSS availability and publication timestamps depend on publishers.")
 
 
-# ============================================================
-# SETTINGS
-# ============================================================
-
+# =============================================================================
+# 14. SETTINGS
+# =============================================================================
 elif page == "Settings":
-
     page_header(
-        "Settings and data governance",
-        "Provider configuration, security, persistence and application diagnostics.",
+        "SYSTEM / CONFIGURATION",
+        "Settings",
+        "Provider configuration, storage, deployment and data-integrity information.",
     )
-
-    st.markdown("### Data provider")
-
-    card_metric(
-        "Configured market data provider",
-        str(DATA_PROVIDER).upper(),
-        "Provider availability and timestamps can vary.",
-        THEME["blue"],
+    st.markdown(
+        f"<div class='sv-panel'><div class='sv-kpi-label'>APPLICATION MODE</div>"
+        f"<div class='sv-kpi-value'>Public · Read-only research</div>"
+        f"<div class='sv-kpi-note'>No broker order placement or visitor credential collection.</div></div>",
+        unsafe_allow_html=True,
     )
-
-    st.warning(
-        "If yfinance is configured, it is an unofficial data source. "
-        "Quotes may be delayed, incomplete, rate-limited or unavailable."
-    )
-
-    if st.button("Run provider diagnostics", type="primary"):
-
-        try:
-            st.json(provider_diagnostics())
-        except Exception as exc:
-            st.error(f"Diagnostics failed: {exc}")
-
-    st.markdown("---")
-    st.markdown("### Broker integration")
-
-    st.info(
-        "Broker order placement is disabled. A future Kotak Neo connection "
-        "must be verified against official API documentation and account "
-        "entitlements. Credentials must remain server-side."
-    )
-
-    st.markdown("---")
-    st.markdown("### Database and deployment")
-
+    st.markdown("### Market data provider")
     st.write(
-        "The current application uses SQLite for local watchlists, alerts "
-        "and research notes. Streamlit Community Cloud does not guarantee "
-        "persistence of local filesystem changes. A multi-user public "
-        "deployment needs a persistent database and authentication."
+        "Yahoo Finance through yfinance is an unofficial access route. Quotes and fundamentals may be delayed, incomplete, rate-limited or unavailable. It is not represented as a guaranteed live NSE feed."
+    )
+    if st.button("Check provider connectivity", type="primary"):
+        diagnostics = {}
+        for name, ticker in INDEXES.items():
+            frame = get_history(ticker, "5d")
+            diagnostics[name] = {
+                "ticker": ticker,
+                "available": not frame.empty,
+                "observations": int(len(frame)),
+                "latest_observation": str(frame.index[-1]) if not frame.empty else None,
+            }
+        st.json(diagnostics)
+
+    st.markdown("---")
+    st.markdown("### Storage and persistence")
+    st.write(
+        f"Watchlists, alerts and notes use SQLite at `{DB_PATH}`. Streamlit Community Cloud local filesystem persistence is not guaranteed; data can be lost when the app restarts or redeploys. A public multi-user deployment should use authentication and a persistent database."
+    )
+
+    st.markdown("---")
+    st.markdown("### Broker integration and credentials")
+    st.write(
+        "Kotak Neo order placement is not enabled. A future integration must be checked against current official API documentation and account entitlements. Never commit API keys, MPINs, TOTP seeds or other private brokerage credentials to GitHub or expose them in the browser."
     )
 
     st.markdown("---")
     st.markdown("### Data integrity")
-
     st.write(
-        "Missing observations are not fabricated. Forecast outputs are "
-        "estimates, not guaranteed results. Historical performance does "
-        "not establish future returns."
+        "Missing data remains missing. The application does not fabricate prices, financial statements, official exchange breadth, forecast accuracy or investment returns. Historical performance is not a guarantee of future results."
     )
 
     st.markdown("---")
-    st.markdown("### Cache")
-
-    if st.button("Clear cached data"):
+    st.markdown("### Cache management")
+    if st.button("Clear cached market data"):
         st.cache_data.clear()
-        st.success("Streamlit data cache cleared.")
+        st.success("Cached market data cleared.")
 
     st.markdown("---")
     st.markdown("### Application information")
-
-    st.write(f"**Application:** {APP_NAME}")
+    st.write(f"**Product:** STOCKVISION AI")
     st.write(f"**Version:** {APP_VERSION}")
-    st.write(f"**Provider:** {DATA_PROVIDER}")
-    st.write(f"**Runtime:** Python / Streamlit")
+    st.write(f"**Data provider:** {DATA_SOURCE}")
+    st.write(f"**Python database:** SQLite")
+    st.write(f"**Broker orders:** Disabled")
 
 
-# ============================================================
-# FOOTER
-# ============================================================
-
+# -------------------------------- FOOTER --------------------------------------
 st.markdown("---")
-
+st.markdown(
+    f"<div style='display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:{C['muted']};font-size:.68rem'>"
+    "<span>STOCKVISION AI · INDIAN EQUITY RESEARCH</span>"
+    "<span>Public data mode · Research only · Verify source data before acting</span></div>",
+    unsafe_allow_html=True,
+)
 st.caption(
-    f"{APP_NAME} · {APP_VERSION} · "
-    "Indian equity research and quantitative analysis. "
-    + DISCLAIMER
+    "This application is for informational and educational research only. "
+    "It is not investment advice, a solicitation, or a broker trading system."
 )
