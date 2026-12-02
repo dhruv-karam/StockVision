@@ -1,8 +1,23 @@
+# STOCKVISION AI — Python Dependencies
 
-streamlit>=1.40,<2.0
-plotly>=5.24,<7.0
-pandas>=2.2,<4.0
-numpy>=1.26,<3.0
+# Web application
+streamlit>=1.40.0
+
+# Data processing
+pandas>=2.1.0
+numpy>=1.26.0
+
+# NSE market data provider
 yfinance>=0.2.50
-scikit-learn>=1.5
-feedparser>=6.0
+
+# Forecasting and machine learning
+scikit-learn>=1.4.0
+
+# Interactive charts and visualizations
+plotly>=5.18.0
+
+# HTTP utilities
+requests>=2.31.0
+
+# Date and time utilities
+python-dateutil>=2.8.2
