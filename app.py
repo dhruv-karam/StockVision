@@ -2958,6 +2958,10 @@ def _slug(value: str) -> str:
 
 if "sv_dashboard_view" not in st.session_state:
     st.session_state.sv_dashboard_view = "Overview"
+# Separate navigation intent from the radio widget's own state. This lets
+# buttons open the index explorer without mutating a widget key after render.
+if "sv_force_index_explorer" not in st.session_state:
+    st.session_state.sv_force_index_explorer = False
 
 PAGE_TO_PRIMARY = {
     "Market Dashboard": "Markets",
@@ -2989,6 +2993,7 @@ def _set_primary_tab(primary: str) -> None:
     st.session_state.sv_page = target_page
     if dashboard_view is not None:
         st.session_state.sv_dashboard_view = dashboard_view
+        st.session_state.sv_force_index_explorer = False
 
 
 # Keep the selected top-level tab synchronized with global search and company links.
@@ -3086,6 +3091,7 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         st.session_state["sv_dashboard_index_search_name"] = index_name
         st.session_state.sv_page = "Market Dashboard"
         st.session_state.sv_dashboard_view = "Index performance"
+        st.session_state.sv_force_index_explorer = False
     else:
         query = str(item.get("value") or item.get("label") or "")
         st.session_state["sv_news_search_query"] = query
@@ -3206,7 +3212,11 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # =============================================================================
 if page == "Market Dashboard":
     render_market_index_ticker_ribbon()
-    dashboard_view = st.session_state.get("sv_dashboard_view", "Overview")
+    dashboard_view = (
+        "Index performance"
+        if st.session_state.get("sv_force_index_explorer", False)
+        else st.session_state.get("sv_dashboard_view", "Overview")
+    )
     if dashboard_view != "Index performance":
         page_header(
             "MARKET INTELLIGENCE / INDIA",
@@ -3235,7 +3245,11 @@ if page == "Market Dashboard":
             st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
         with _pin_entry_right:
             if st.button("📌 Select / Pin Indices", key="sv_open_index_pin_explorer", type="primary", width="stretch"):
-                st.session_state.sv_dashboard_view = "Index performance"
+                # Do not assign sv_dashboard_view here: it is also the key of
+                # the radio widget rendered earlier in this run. Use a separate
+                # navigation flag so Streamlit never sees a post-instantiation
+                # write to a widget-owned session-state key.
+                st.session_state.sv_force_index_explorer = True
                 st.rerun()
         section("Benchmark snapshot", "Your pinned indices, in pin order. Unavailable quotes are shown as missing rather than omitted.")
         for _row_start in range(0, len(snapshot_names), 4):
@@ -3338,6 +3352,7 @@ if page == "Market Dashboard":
         _head_back, _head_title, _head_pin = st.columns([0.09, 0.61, 0.30], vertical_alignment="center")
         with _head_back:
             if st.button("←", key="sv_market_index_back", help="Back to market overview"):
+                st.session_state.sv_force_index_explorer = False
                 st.session_state.sv_dashboard_view = "Overview"
                 st.rerun()
         with _head_title:
