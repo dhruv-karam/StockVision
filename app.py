@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.13.7"
+APP_VERSION = "4.13.8"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -3241,12 +3241,11 @@ elif page == "Explore Stocks":
         with header_left:
             info = get_company_info(raw_symbol)
             company_name = info.get("longName") or info.get("shortName") or base_symbol
-            back_col, company_col = st.columns([0.35, 5.0], vertical_alignment="center")
-            if back_col.button("←", key="sv_stock_back_to_markets", help="Back to Markets"):
-                st.session_state.sv_page = "Market Dashboard"
-                st.session_state.sv_primary_tab = "Markets"
-                st.rerun()
-            company_col.markdown(f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>", unsafe_allow_html=True)
+            # Keep the company header clean: no empty/back-button square before the name.
+            header_left.markdown(
+                f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>",
+                unsafe_allow_html=True,
+            )
         with header_mid:
             st.radio("Exchange", ["NSE", "BSE"], horizontal=True, key="sv_explore_exchange", label_visibility="collapsed")
         selected_exchange = st.session_state.sv_explore_exchange
