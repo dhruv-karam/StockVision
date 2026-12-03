@@ -39,10 +39,10 @@ st.set_page_config(
     page_title="STOCKVISION AI | Equity Intelligence",
     page_icon="◈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.3.0"
+APP_VERSION = "4.4.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -324,32 +324,29 @@ PAGES = [
 
 # Six simple navigation groups. Dashboard subviews are routed through the
 # existing Market Dashboard page so the original data/features remain intact.
-NAV_SECTIONS = {
-    "Dashboard": [
-        ("Market overview", "Market Dashboard", "Overview"),
-    ],
+# Exactly three primary tabs. Every existing page is nested under one of them.
+# The second-level selector keeps the main navigation uncluttered while retaining
+# access to all research, forecasting, risk, news and workspace features.
+NAV_TABS = {
     "Markets": [
+        ("Market overview", "Market Dashboard", "Overview"),
         ("Indices & sectors", "Market Dashboard", "Index performance"),
         ("Market heatmap", "Market Dashboard", "Market heatmap"),
+        ("News & sentiment", "News & Sentiment", None),
     ],
     "Stocks": [
         ("Explore stocks", "Explore Stocks", None),
         ("Company comparison", "Company Comparison", None),
-    ],
-    "Analysis": [
         ("Technical analysis", "Technical Analysis", None),
         ("Fundamental analysis", "Fundamental Analysis", None),
-    ],
-    "AI & Trading Tools": [
         ("AI forecasting", "AI Forecasting", None),
         ("Valuation centre", "Valuation Centre", None),
         ("Risk analysis", "Risk Analysis", None),
         ("Trading planner", "Trading Planner", None),
         ("AI stock scanner", "AI Stock Scanner", None),
     ],
-    "Workspace": [
+    "Watchlist": [
         ("Watchlist & alerts", "Watchlist & Alerts", None),
-        ("News & sentiment", "News & Sentiment", None),
         ("Settings", "Settings", None),
     ],
 }
@@ -396,8 +393,8 @@ f"""
 html,body,[class*="css"] {{ font-family:'Manrope',sans-serif; }}
 .stApp {{ background:var(--sv-bg); color:var(--sv-text); }}
 [data-testid="stHeader"] {{ background:transparent; }}
-[data-testid="stSidebar"] {{ background:var(--sv-sidebar); border-right:1px solid var(--sv-border); }}
-[data-testid="stSidebar"] > div:first-child {{ padding-top:1.1rem; }}
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] {{ display:none !important; width:0 !important; min-width:0 !important; }}
+[data-testid="stAppViewContainer"] > .main {{ margin-left:0 !important; }}
 .block-container {{ max-width:1640px; padding-top:1.35rem; padding-bottom:3.3rem; }}
 h1,h2,h3,h4 {{ color:var(--sv-text)!important; font-family:'Manrope',sans-serif!important; letter-spacing:-.035em; }}
 h1 {{ font-size:1.95rem!important; font-weight:800!important; }}
@@ -439,12 +436,8 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-active {{ border-left:3px solid var(--sv-accent); padding-left:9px; }}
 .sv-mono {{ font-family:'DM Mono',monospace; }}
 
-.sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:13px 0 8px; }}
-[data-testid="stSidebar"] {{ min-width:245px; max-width:285px; }}
-[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap:.35rem; }}
-[data-testid="stSidebar"] .stButton>button {{ min-height:2.25rem; justify-content:flex-start; text-align:left; border-radius:8px; font-size:.82rem; padding:.35rem .65rem; }}
-[data-testid="stSidebar"] [data-testid="stExpander"] {{ background:transparent; border:1px solid var(--sv-border); border-radius:9px; }}
-[data-testid="stSidebar"] [data-testid="stExpander"] summary {{ font-weight:800; letter-spacing:.015em; }}
+.sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:8px 0 7px; }}
+div[class*="st-key-sv_main_tab_"] button {{ min-height:2.8rem; border-radius:10px; font-size:.9rem; font-weight:850; letter-spacing:.02em; }}
 [data-testid="stPlotlyChart"] {{ width:100% !important; min-width:0 !important; contain:layout paint; }}
 [data-testid="stPlotlyChart"] > div {{ width:100% !important; min-width:0 !important; }}
 
@@ -1666,51 +1659,69 @@ def safe_num(value: Any) -> float:
 
 
 # ------------------------- PRIMARY NAVIGATION ---------------------------------
-# Compact, grouped sidebar: six sections with direct links to existing pages.
+# Three top-level tabs only: Markets, Stocks and Watchlist. Secondary page
+# routing lives in one compact selector beneath the tabs.
 def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 if "sv_dashboard_view" not in st.session_state:
     st.session_state.sv_dashboard_view = "Overview"
 
+PAGE_TO_PRIMARY = {
+    "Market Dashboard": "Markets",
+    "News & Sentiment": "Markets",
+    "Explore Stocks": "Stocks",
+    "Technical Analysis": "Stocks",
+    "Fundamental Analysis": "Stocks",
+    "Company Comparison": "Stocks",
+    "AI Forecasting": "Stocks",
+    "Valuation Centre": "Stocks",
+    "Risk Analysis": "Stocks",
+    "Trading Planner": "Stocks",
+    "AI Stock Scanner": "Stocks",
+    "Watchlist & Alerts": "Watchlist",
+    "Settings": "Watchlist",
+}
 
-def _active_navigation_item() -> tuple[str, str]:
-    for section_name, items in NAV_SECTIONS.items():
-        for label, target_page, dashboard_view in items:
-            if st.session_state.sv_page == target_page:
-                if target_page != "Market Dashboard" or st.session_state.sv_dashboard_view == dashboard_view:
-                    return section_name, label
-    return "Dashboard", "Market overview"
+
+def _current_nav_label(primary: str) -> str:
+    for label, target_page, dashboard_view in NAV_TABS[primary]:
+        if st.session_state.sv_page == target_page:
+            if target_page != "Market Dashboard" or st.session_state.sv_dashboard_view == dashboard_view:
+                return label
+    return NAV_TABS[primary][0][0]
 
 
-active_section, active_nav_label = _active_navigation_item()
-with st.sidebar:
-    st.markdown(
-        "<div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
-        "<div class='sv-tagline'>INDIAN EQUITY RESEARCH</div>",
-        unsafe_allow_html=True,
-    )
-    st.markdown("---")
-    st.caption("MAIN MENU")
-    for _section_name, _items in NAV_SECTIONS.items():
-        with st.expander(_section_name, expanded=(_section_name == active_section)):
-            for _label, _target_page, _dashboard_view in _items:
-                _is_active = (
-                    st.session_state.sv_page == _target_page
-                    and (_target_page != "Market Dashboard" or st.session_state.sv_dashboard_view == _dashboard_view)
-                )
-                if st.button(
-                    ("●  " if _is_active else "　 ") + _label,
-                    key=f"sv_sidebar_{_slug(_section_name)}_{_slug(_label)}",
-                    type="primary" if _is_active else "secondary",
-                    width="stretch",
-                ):
-                    st.session_state.sv_page = _target_page
-                    if _dashboard_view is not None:
-                        st.session_state.sv_dashboard_view = _dashboard_view
-                    st.rerun()
-    st.markdown("---")
-    st.caption("PUBLIC DATA MODE · READ-ONLY RESEARCH")
+def _set_primary_tab(primary: str) -> None:
+    st.session_state.sv_primary_tab = primary
+    label, target_page, dashboard_view = NAV_TABS[primary][0]
+    st.session_state.sv_page = target_page
+    if dashboard_view is not None:
+        st.session_state.sv_dashboard_view = dashboard_view
+    st.session_state.sv_subpage_select = label
+
+
+def _apply_subpage_selection() -> None:
+    primary = st.session_state.get("sv_primary_tab", "Markets")
+    selected_label = st.session_state.get("sv_subpage_select")
+    for label, target_page, dashboard_view in NAV_TABS.get(primary, []):
+        if label == selected_label:
+            st.session_state.sv_page = target_page
+            if dashboard_view is not None:
+                st.session_state.sv_dashboard_view = dashboard_view
+            break
+
+
+# Keep the primary tab synchronized with pages opened from global search or
+# internal cross-links elsewhere in the application.
+current_page = st.session_state.get("sv_page", "Market Dashboard")
+primary = PAGE_TO_PRIMARY.get(current_page, "Markets")
+st.session_state.sv_primary_tab = primary
+expected_label = _current_nav_label(primary)
+if st.session_state.get("sv_subpage_select") not in [item[0] for item in NAV_TABS[primary]]:
+    st.session_state.sv_subpage_select = expected_label
+elif st.session_state.get("sv_subpage_select") != expected_label:
+    st.session_state.sv_subpage_select = expected_label
 
 # Main-page product masthead.
 st.markdown(
@@ -1721,7 +1732,40 @@ st.markdown(
     f"<div class='sv-tagline'>{DATA_SOURCE} · v{APP_VERSION}</div></div></div>",
     unsafe_allow_html=True,
 )
-st.caption(f"{active_section}  /  {active_nav_label}")
+st.markdown("<div class='sv-nav-caption'>MAIN NAVIGATION</div>", unsafe_allow_html=True)
+_tab_columns = st.columns(3, gap="small")
+for _column, _tab_name in zip(_tab_columns, ["Markets", "Stocks", "Watchlist"]):
+    with _column:
+        if st.button(
+            _tab_name,
+            key=f"sv_main_tab_{_slug(_tab_name)}",
+            type="primary" if st.session_state.sv_primary_tab == _tab_name else "secondary",
+            width="stretch",
+            help={
+                "Markets": "Market overview, indices, heatmap and news",
+                "Stocks": "Stock research, comparison, analysis and AI tools",
+                "Watchlist": "Saved stocks, alerts, research notes and settings",
+            }[_tab_name],
+        ):
+            _set_primary_tab(_tab_name)
+            st.rerun()
+
+_subpage_options = [item[0] for item in NAV_TABS[st.session_state.sv_primary_tab]]
+_subpage_col, _context_col = st.columns([2.2, 3.8], gap="medium")
+with _subpage_col:
+    st.selectbox(
+        "Open section",
+        _subpage_options,
+        key="sv_subpage_select",
+        on_change=_apply_subpage_selection,
+        label_visibility="collapsed",
+    )
+with _context_col:
+    st.caption({
+        "Markets": "Indices · sector performance · heatmap · market news",
+        "Stocks": "Company research · technicals · fundamentals · AI & trading tools",
+        "Watchlist": "Saved stocks · price alerts · research notes · app settings",
+    }[st.session_state.sv_primary_tab])
 
 st.markdown("---")
 
