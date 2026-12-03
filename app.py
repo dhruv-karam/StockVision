@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.12.0"
+APP_VERSION = "4.13.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -363,6 +363,10 @@ if "sv_page" not in st.session_state:
     st.session_state.sv_page = "Market Dashboard"
 if "sv_global_symbol" not in st.session_state:
     st.session_state.sv_global_symbol = "RELIANCE"
+if st.session_state.get("sv_explore_exchange") not in (None, "NSE", "BSE"):
+    st.session_state.sv_explore_exchange = "NSE"
+if st.session_state.get("sv_global_exchange") not in (None, "NSE", "BSE"):
+    st.session_state.sv_global_exchange = "NSE"
 
 DARK = st.session_state.sv_theme == "Dark"
 C = {
@@ -458,8 +462,14 @@ div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radio
 div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label {{ border-radius:0!important; padding:8px 12px!important; margin:0!important; border-bottom:2px solid transparent; background:transparent!important; }}
 div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label > div:first-child {{ display:none!important; }}
 div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) {{ border-bottom-color:#159ed2!important; color:#43b8eb!important; }}
-[data-testid="stPlotlyChart"] {{ width:100% !important; min-width:0 !important; contain:layout paint; }}
-[data-testid="stPlotlyChart"] > div {{ width:100% !important; min-width:0 !important; }}
+[data-testid="stPlotlyChart"] {{
+ display:block !important; width:100% !important; min-width:0 !important;
+ position:relative !important; top:auto !important; bottom:auto !important;
+ inset:auto !important; transform:none !important; flex:0 0 auto !important;
+ margin:0 0 12px !important; scroll-margin-block:14px;
+}}
+[data-testid="stPlotlyChart"] > div {{ width:100% !important; min-width:0 !important; position:relative !important; }}
+[data-testid="stPlotlyChart"] iframe {{ display:block !important; width:100% !important; max-width:100% !important; border:0 !important; }}
 
 footer {{ visibility:hidden; }}
 #MainMenu {{ visibility:hidden; }}
@@ -840,18 +850,16 @@ def normalize_symbol(raw: Any) -> str:
     """Normalize a Yahoo Finance symbol while respecting explicit exchange prefixes."""
     value = str(raw or "").strip().upper().replace(" ", "")
     if not value:
-        raise ValueError("Enter a ticker symbol, for example RELIANCE, RELIANCE.BO or an MCX symbol.")
-    if not re.fullmatch(r"[A-Z0-9&_.^=:-]{1,48}", value):
+        raise ValueError("Enter an NSE or BSE ticker symbol, for example RELIANCE or RELIANCE.BO.")
+    if value.startswith("MCX:") or value.endswith(".MCX"):
+        raise ValueError("Enter an NSE or BSE equity ticker.")
+    if not re.fullmatch(r"[A-Z0-9&_.^=-]{1,48}", value):
         raise ValueError("Ticker contains unsupported characters.")
     if value.startswith("NSE:"):
         return value.split(":", 1)[1] + ".NS"
     if value.startswith("BSE:"):
         return value.split(":", 1)[1] + ".BO"
-    if value.startswith("MCX:"):
-        # Preserve the explicit exchange namespace so MCX contracts never flow
-        # through the NSE/BSE Yahoo ticker path.
-        return value
-    if value.startswith("^") or value.endswith((".NS", ".BO", ".MCX")) or "=" in value or "." in value:
+    if value.startswith("^") or value.endswith((".NS", ".BO")) or "=" in value or "." in value:
         return value
     return f"{value}.NS"
 
@@ -912,80 +920,6 @@ def partner_company_records(symbol: str) -> dict[str, Any]:
         }:
             return item
     return candidates[0] if candidates else {}
-
-
-def mcx_latest_contracts(commodity: str) -> list[dict[str, Any]]:
-    data = partner_api_get("market/mcx/eod/latest")
-    items = data.get("items", []) if isinstance(data, dict) else []
-    matches = [item for item in items if isinstance(item, dict)
-               and str(item.get("commodity", "")).upper() == str(commodity).upper()]
-    # Latest endpoint returns one row per commodity; history can expose more
-    # contract months if the provider has recent rows for the commodity.
-    if not matches:
-        today = datetime.now().date()
-        start = (today - pd.Timedelta(days=60)).isoformat()
-        history = partner_api_get("market/mcx/eod/history", json.dumps({
-            "commodity": commodity, "from": start, "to": today.isoformat(), "limit": 1000
-        }))
-        matches = history.get("items", []) if isinstance(history, dict) else []
-    by_month: dict[str, dict[str, Any]] = {}
-    for item in matches:
-        if not isinstance(item, dict):
-            continue
-        month = str(item.get("contractMonth", "")).strip()
-        if month:
-            prior = by_month.get(month)
-            if prior is None or str(item.get("tradeDate", "")) > str(prior.get("tradeDate", "")):
-                by_month[month] = item
-    return sorted(by_month.values(), key=lambda item: str(item.get("expiryDate", "9999-12-31")))
-
-
-def mcx_history(symbol: str, period: str = "1y") -> pd.DataFrame:
-    parts = str(symbol).split(":")
-    if len(parts) < 2:
-        return pd.DataFrame()
-    commodity = parts[1].upper()
-    selected_month = parts[2] if len(parts) > 2 else ""
-    days_map = {"1d": 5, "5d": 10, "1mo": 45, "3mo": 110, "6mo": 220,
-                "1y": 380, "2y": 760, "3y": 1000, "5y": 1800, "10y": 3000}
-    today = datetime.now().date()
-    start = (today - pd.Timedelta(days=days_map.get(period, 380))).isoformat()
-    data = partner_api_get("market/mcx/eod/history", json.dumps({
-        "commodity": commodity, "from": start, "to": today.isoformat(), "limit": 1000
-    }))
-    items = data.get("items", []) if isinstance(data, dict) else []
-    rows = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
-    if selected_month:
-        rows = [row for row in rows if str(row.get("contractMonth", "")) == selected_month]
-    else:
-        # A continuous front-month series rolls to the nearest active expiry;
-        # it is not represented as a single listed futures contract.
-        per_day: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            trade_date = str(row.get("tradeDate", ""))
-            previous = per_day.get(trade_date)
-            expiry = str(row.get("expiryDate", "9999-12-31"))
-            if previous is None or expiry < str(previous.get("expiryDate", "9999-12-31")):
-                per_day[trade_date] = row
-        rows = list(per_day.values())
-    records = []
-    for row in rows:
-        try:
-            records.append({
-                "Date": pd.to_datetime(row.get("tradeDate")),
-                "Open": float(row.get("openPrice")), "High": float(row.get("highPrice")),
-                "Low": float(row.get("lowPrice")), "Close": float(row.get("closePrice")),
-                "Volume": float(row.get("volume") or 0),
-            })
-        except (TypeError, ValueError):
-            continue
-    if not records:
-        return pd.DataFrame()
-    frame = pd.DataFrame(records).dropna(subset=["Date"]).set_index("Date").sort_index()
-    frame = frame[~frame.index.duplicated(keep="last")]
-    frame.attrs["data_source"] = "Partner API · MCX EOD"
-    frame.attrs["contract_month"] = selected_month or "Front month · nearest active expiry per session"
-    return frame
 
 
 def partner_equity_history(symbol: str, period: str = "1y") -> pd.DataFrame:
@@ -1073,12 +1007,6 @@ def partner_board_meetings(symbol: str) -> list[dict[str, Any]]:
 def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
     if not symbol or not str(symbol).strip():
         return pd.DataFrame()
-    if str(symbol).upper().startswith("MCX:"):
-        # MCX endpoint currently supplies EOD bars only. Do not present those
-        # daily observations as 5-minute or hourly candles.
-        if interval not in {"1d", "1wk", "1mo"}:
-            return pd.DataFrame()
-        return mcx_history(str(symbol), period)
     if get_partner_api_key() and interval == "1d":
         partner_frame = partner_equity_history(str(symbol), period)
         if not partner_frame.empty:
@@ -1181,13 +1109,12 @@ def partner_fundamentals(symbol: str) -> dict[str, Any]:
 @st.cache_data(ttl=1800, show_spinner=False)
 def get_company_info(symbol: str) -> dict[str, Any]:
     result: dict[str, Any] = {}
-    if not str(symbol).upper().startswith("MCX:"):
-        try:
-            candidate = yf.Ticker(symbol).info
-            result = candidate if isinstance(candidate, dict) else {}
-        except Exception:
-            result = {}
-    if get_partner_api_key() and not str(symbol).upper().startswith("MCX:"):
+    try:
+        candidate = yf.Ticker(symbol).info
+        result = candidate if isinstance(candidate, dict) else {}
+    except Exception:
+        result = {}
+    if get_partner_api_key():
         partner = partner_fundamentals(symbol)
         # Yahoo values take precedence; partner fields fill gaps.
         for key, value in partner.items():
@@ -1257,7 +1184,7 @@ def get_statements(symbol: str, frequency: str = "annual", reporting_basis: str 
     """Fetch authenticated partner statements when available, otherwise Yahoo."""
     quarterly = str(frequency).lower().startswith("q")
     output: dict[str, pd.DataFrame] = {}
-    if get_partner_api_key() and not str(symbol).upper().startswith("MCX:"):
+    if get_partner_api_key():
         for label in ("Income statement", "Balance sheet", "Cash flow"):
             partner_frame = partner_financial_statement(symbol, label, frequency, reporting_basis)
             if not partner_frame.empty:
@@ -1484,8 +1411,8 @@ def symbol_input(key: str, default: str = "RELIANCE") -> str:
         "Exchange ticker",
         value=default,
         key=key,
-        placeholder="RELIANCE.NS, RELIANCE.BO, or a resolved MCX contract",
-        help="Use Yahoo Finance symbols: .NS for NSE, .BO for BSE. MCX contracts must be resolved from search results.",
+        placeholder="RELIANCE.NS or RELIANCE.BO",
+        help="Search or enter an NSE (.NS) or BSE (.BO) equity ticker.",
     )
     try:
         return normalize_symbol(raw)
@@ -1554,56 +1481,6 @@ def find_yahoo_equity_symbols(query: str) -> list[tuple[str, str]]:
     return list(dict.fromkeys(matches))[:20]
 
 
-MCX_COMMODITY_NAMES = {
-    "GOLD": "Gold", "GOLDM": "Gold Mini", "SILVER": "Silver", "SILVERM": "Silver Mini",
-    "CRUDEOIL": "Crude Oil", "NATURALGAS": "Natural Gas", "COPPER": "Copper", "ZINC": "Zinc",
-    "LEAD": "Lead", "NICKEL": "Nickel", "ALUMINIUM": "Aluminium", "COTTON": "Cotton",
-    "CARDAMOM": "Cardamom", "MENTHAOIL": "Mentha Oil", "CRUDEPALMOIL": "Crude Palm Oil",
-}
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def find_yahoo_mcx_symbols(query: str) -> list[tuple[str, str]]:
-    """Find MCX contracts only from an explicitly identified MCX instrument source."""
-    q = str(query or "").strip().lower()
-    if get_partner_api_key():
-        data = partner_api_get("market/mcx/eod/latest")
-        items = data.get("items", []) if isinstance(data, dict) else []
-        matches = []
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict):
-                continue
-            commodity = str(item.get("commodity", "")).upper()
-            label = MCX_COMMODITY_NAMES.get(commodity, commodity)
-            searchable = f"{commodity} {label}".lower()
-            if q and q not in searchable and q not in {"mcx", "commodity"}:
-                continue
-            month = str(item.get("contractMonth", "")).strip()
-            month_label = f" · {month}" if month else ""
-            matches.append((f"{label}{month_label} (MCX)", f"MCX:{commodity}:{month}" if month else f"MCX:{commodity}"))
-        if matches:
-            return list(dict.fromkeys(matches))[:12]
-    # Yahoo fallback only accepts a result when Yahoo explicitly labels it as
-    # a futures contract on MCX; ordinary USD commodity futures are not MCX.
-    try:
-        search_class = getattr(yf, "Search", None)
-        if search_class is None:
-            return []
-        response = search_class(f"{query} MCX India", max_results=20)
-        quotes = getattr(response, "quotes", []) or []
-        matches = []
-        for quote in quotes:
-            symbol = str(quote.get("symbol", "")).upper()
-            qtype = str(quote.get("quoteType", "")).upper()
-            exchange = str(quote.get("exchange") or quote.get("exchangeName") or "").upper()
-            if qtype in {"FUTURE", "FUTURES"} and "MCX" in exchange and symbol:
-                name = str(quote.get("shortname") or quote.get("longname") or symbol)
-                matches.append((f"{name} (MCX)", symbol))
-        return matches[:8]
-    except Exception:
-        return []
-
-
 _CHART_RENDER_INDEX = 0
 
 def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
@@ -1635,7 +1512,7 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
     current_uirevision = getattr(fig.layout, "uirevision", None)
     fig.update_layout(
         height=int(height),
-        autosize=True,
+        autosize=False,
         uirevision=current_uirevision or (title.strip() or chart_key),
         margin=dict(l=48, r=24, t=58 if title else 22, b=48),
     )
@@ -2805,8 +2682,7 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
 
     q = str(query or "").strip()
     if len(q) >= 2:
-        # Enrich local instant matches with remote NSE/BSE and confirmed MCX results.
-        # Results are cached; no exchange suffix is guessed for BSE-only listings.
+        # Enrich local instant matches with remote NSE/BSE results.
         try:
             for name, symbol in find_yahoo_equity_symbols(q):
                 key = ("company", symbol)
@@ -2821,18 +2697,6 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
                 })
         except Exception:
             pass
-        try:
-            for name, symbol in find_yahoo_mcx_symbols(q):
-                key = ("company", symbol)
-                if key in seen:
-                    continue
-                seen.add(key)
-                options.insert(0, {
-                    "label": f"{name} (MCX)", "subtitle": f"MCX futures · {symbol}",
-                    "value": symbol, "symbol": symbol, "kind": "MCX contract", "type": "company", "exchange": "MCX",
-                })
-        except Exception:
-            pass
     return options
 
 
@@ -2842,7 +2706,9 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         symbol = str(item.get("symbol") or item.get("value") or "")
         if symbol:
             st.session_state.sv_global_symbol = symbol
-            exchange_value = str(item.get("exchange") or ("BSE" if symbol.endswith(".BO") else "NSE" if symbol.endswith(".NS") else "MCX" if item.get("kind") == "MCX contract" else "NSE"))
+            exchange_value = str(item.get("exchange") or ("BSE" if symbol.endswith(".BO") else "NSE"))
+            if exchange_value not in {"NSE", "BSE"}:
+                exchange_value = "NSE"
             st.session_state.sv_global_exchange = exchange_value
             # Keep the Explore Stocks widget in sync when a search result is selected.
             st.session_state["explore_symbol"] = symbol
@@ -3237,20 +3103,18 @@ elif page == "Explore Stocks":
     # available from the Stocks navigation menu.
     raw_symbol = symbol_input("explore_symbol", DEFAULT_SYMBOL)
     if raw_symbol:
-        is_mcx_symbol = str(raw_symbol).upper().startswith("MCX:") or (not raw_symbol.endswith((".NS", ".BO")) and ("=F" in raw_symbol or raw_symbol.endswith(".MCX") or st.session_state.get("sv_global_exchange") == "MCX"))
         base_symbol = raw_symbol.rsplit(".", 1)[0] if raw_symbol.endswith((".NS", ".BO")) else raw_symbol
-        default_exchange = "MCX" if is_mcx_symbol else "BSE" if raw_symbol.endswith(".BO") else "NSE"
+        default_exchange = "BSE" if raw_symbol.endswith(".BO") else "NSE"
         last_explore_symbol = st.session_state.get("sv_explore_last_symbol")
         if last_explore_symbol != raw_symbol:
             st.session_state.sv_explore_exchange = default_exchange
             st.session_state.sv_explore_last_symbol = raw_symbol
-        elif st.session_state.get("sv_explore_exchange") not in {"NSE", "BSE", "MCX"}:
+        elif st.session_state.get("sv_explore_exchange") not in {"NSE", "BSE"}:
             st.session_state.sv_explore_exchange = default_exchange
         header_left, header_mid, header_right = st.columns([4.1, 2.1, 2.4], gap="medium")
         with header_left:
-            info = {} if is_mcx_symbol else get_company_info(raw_symbol)
-            mcx_commodity = raw_symbol.split(":")[1].upper() if str(raw_symbol).startswith("MCX:") else ""
-            company_name = (MCX_COMMODITY_NAMES.get(mcx_commodity, mcx_commodity) + " · MCX") if is_mcx_symbol else (info.get("longName") or info.get("shortName") or base_symbol)
+            info = get_company_info(raw_symbol)
+            company_name = info.get("longName") or info.get("shortName") or base_symbol
             back_col, company_col = st.columns([0.35, 5.0], vertical_alignment="center")
             if back_col.button("←", key="sv_stock_back_to_markets", help="Back to Markets"):
                 st.session_state.sv_page = "Market Dashboard"
@@ -3258,27 +3122,14 @@ elif page == "Explore Stocks":
                 st.rerun()
             company_col.markdown(f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>", unsafe_allow_html=True)
         with header_mid:
-            st.radio("Exchange", ["NSE", "BSE", "MCX"], horizontal=True, key="sv_explore_exchange", label_visibility="collapsed")
+            st.radio("Exchange", ["NSE", "BSE"], horizontal=True, key="sv_explore_exchange", label_visibility="collapsed")
         selected_exchange = st.session_state.sv_explore_exchange
-        if selected_exchange == "MCX":
-            exchange_symbol = raw_symbol if ("=F" in raw_symbol or raw_symbol.endswith(".MCX") or is_mcx_symbol) else raw_symbol
-            if not is_mcx_symbol:
-                st.warning("Select an MCX contract from global search before using the MCX exchange view. The app will not reuse an NSE/BSE ticker as an MCX instrument.")
-                st.stop()
-        else:
-            exchange_symbol = f"{base_symbol}.NS" if selected_exchange == "NSE" else f"{base_symbol}.BO"
-        info = get_company_info(exchange_symbol) or (info if selected_exchange != "MCX" else {})
-        ticker_obj = yf.Ticker(exchange_symbol) if selected_exchange != "MCX" else None
+        exchange_symbol = f"{base_symbol}.NS" if selected_exchange == "NSE" else f"{base_symbol}.BO"
+        info = get_company_info(exchange_symbol) or info
+        ticker_obj = yf.Ticker(exchange_symbol)
         header_frame = get_history(exchange_symbol, "5d")
         header_price = float(header_frame.Close.iloc[-1]) if not header_frame.empty else safe_num(info.get("regularMarketPrice"))
         header_prev = float(header_frame.Close.iloc[-2]) if len(header_frame) > 1 else safe_num(info.get("regularMarketPreviousClose"))
-        if selected_exchange == "MCX" and header_frame.empty and not np.isfinite(header_price):
-            if not get_partner_api_key():
-                st.warning("MCX history requires an optional MFAPIS API key. Configure MFAPIS_API_KEY to enable authenticated MCX data; no NSE/BSE or overseas commodity price is substituted.")
-            else:
-                st.warning("No MCX EOD observations were returned for this commodity/contract. No other exchange price is substituted.")
-        if selected_exchange == "MCX" and not header_frame.empty:
-            st.caption(f"MCX series: {header_frame.attrs.get('contract_month', 'Selected contract')} · EOD data; not a live tick feed.")
         header_change = (header_price / header_prev - 1) if np.isfinite(header_price) and np.isfinite(header_prev) and header_prev else np.nan
         with header_right:
             if st.button("＋ Watchlist", key="sv_stock_watch_shortcut", width="content"):
@@ -3293,7 +3144,7 @@ elif page == "Explore Stocks":
             unsafe_allow_html=True,
         )
 
-        stock_sections = ["Overview", "Research", "Technicals", "Financials", "Shareholding", "News", "Events"]
+        stock_sections = ["Overview", "Chart", "Research", "Technicals", "Financials", "Shareholding", "News", "Events"]
         if st.session_state.get("sv_stock_detail_tab") not in stock_sections:
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
@@ -3335,7 +3186,8 @@ elif page == "Explore Stocks":
                 render_chart(chart_layout(price_fig, 310, False), width="stretch", config={"displayModeBar": False})
                 chart_actions = st.columns([1, 2.5])
                 if chart_actions[0].button("Detailed chart", key="sv_stock_detailed_chart", width="stretch"):
-                    st.session_state.sv_page = "Technical Analysis"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
+                    st.session_state.sv_stock_detail_tab = "Chart"
+                    st.rerun()
                 chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
@@ -3400,6 +3252,54 @@ elif page == "Explore Stocks":
                 for i in range(0,len(fields),2):
                     a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
             st.caption("Yahoo Finance via yfinance; delayed/provider data. Average traded price is an approximate 5-minute-bar VWAP. Last bar quantity is not exchange-reported last-trade quantity.")
+
+        elif detail_tab == "Chart":
+            st.markdown("### Detailed price chart")
+            st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
+            chart_period_options = {"1D": ("1d", "5m"), "1W": ("5d", "5m"), "1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"), "3Y": ("3y", "1d"), "5Y": ("5y", "1wk")}
+            chart_toolbar, back_col = st.columns([4.5, 1.0], gap="small")
+            with chart_toolbar:
+                detailed_period = st.radio("Detailed chart period", list(chart_period_options), index=4, horizontal=True, key=f"sv_detailed_chart_period_{_slug(exchange_symbol)}", label_visibility="collapsed")
+            with back_col:
+                if st.button("← Overview", key="sv_detailed_chart_back", width="stretch"):
+                    st.session_state.sv_stock_detail_tab = "Overview"
+                    st.rerun()
+            history_period, history_interval = chart_period_options[detailed_period]
+            detailed_frame = get_history(exchange_symbol, history_period, history_interval)
+            if not detailed_frame.empty:
+                if detailed_period == "1W":
+                    detailed_frame = add_intraday_gap_breaks(detailed_frame.tail(5 * 75), max_gap_minutes=45)
+                chart_type = st.radio("Chart type", ["Candlestick", "Line"], horizontal=True, key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}", label_visibility="collapsed")
+                if chart_type == "Candlestick":
+                    detailed_fig = go.Figure(go.Candlestick(
+                        x=detailed_frame.index, open=detailed_frame.Open, high=detailed_frame.High,
+                        low=detailed_frame.Low, close=detailed_frame.Close, name=company_name,
+                        increasing_line_color=C["green"], decreasing_line_color=C["red"],
+                        increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
+                    ))
+                    overlay_col, _ = st.columns([1, 3])
+                    show_mas = overlay_col.multiselect("Moving averages", ["SMA 20", "SMA 50", "SMA 200"], default=["SMA 20", "SMA 50"], key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}")
+                    chart_data = add_indicators(detailed_frame)
+                    ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 200": C["accent"]}
+                    for ma_name in show_mas:
+                        column_name = ma_name.replace(" ", "")
+                        if column_name in chart_data and chart_data[column_name].notna().any():
+                            detailed_fig.add_trace(go.Scatter(x=chart_data.index, y=chart_data[column_name], name=ma_name, mode="lines", line=dict(width=1.5, color=ma_colors[ma_name])))
+                    detailed_fig.update_layout(xaxis_rangeslider_visible=False, title=None, hovermode="x unified")
+                    chart_values = pd.concat([detailed_frame.Low, detailed_frame.High] + [chart_data[name.replace(" ", "")] for name in show_mas if name.replace(" ", "") in chart_data], axis=0)
+                else:
+                    line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
+                    detailed_fig = go.Figure(go.Scatter(x=detailed_frame.index, y=detailed_frame.Close, mode="lines", name="Close", line=dict(color=line_color, width=2.2), connectgaps=False, fill="tozeroy", fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)"))
+                    detailed_fig.update_layout(title=None, hovermode="x unified")
+                    chart_values = detailed_frame.Close
+                chart_range = _dynamic_price_range(chart_values)
+                if chart_range:
+                    detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
+                detailed_fig.update_layout(height=650, margin=dict(l=56, r=28, t=22, b=48), xaxis_rangeslider_visible=False, showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False))
+                render_chart(chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas)), width="stretch", key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}")
+                st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
+            else:
+                st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
 
         elif detail_tab == "Research":
             # Research combines the recommendation, forecasting, valuation and risk modules inline.
@@ -3522,7 +3422,7 @@ elif page == "Explore Stocks":
                     volume_fig = go.Figure(go.Bar(x=["Latest day", "Week", "Month"], y=[daily_volume, weekly_volume, monthly_volume], marker_color="#159ed2", text=[short_count(x) for x in [daily_volume, weekly_volume, monthly_volume]], textposition="outside"))
                     volume_fig.update_layout(height=230, title="Traded volume · not delivery volume", showlegend=False, margin=dict(l=10,r=10,t=42,b=22))
                     render_chart(chart_layout(volume_fig, 230, False), width="stretch", config={"displayModeBar": False})
-                    delivery = partner_latest_ohlcv(exchange_symbol) if not str(exchange_symbol).upper().startswith("MCX:") else {}
+                    delivery = partner_latest_ohlcv(exchange_symbol)
                     delivery_qty = safe_num(delivery.get("delivQty"))
                     delivery_pct = safe_num(delivery.get("delivPct"))
                     if np.isfinite(delivery_qty) or np.isfinite(delivery_pct):
@@ -3589,7 +3489,7 @@ elif page == "Explore Stocks":
                         vals = ratios[metric_name].dropna().sort_index()
                         mini = go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index], y=vals.values, text=[f"{v:.2f}" for v in vals.values], textposition="outside"))
                         mini.update_layout(title=metric_name, height=225, showlegend=False, margin=dict(l=4,r=4,t=34,b=18))
-                        col.plotly_chart(chart_layout(mini, 225, False), width="stretch", config={"displayModeBar": False})
+                        render_chart(chart_layout(mini, 225, False), width="stretch", config={"displayModeBar": False})
             else:
                 frequency = "quarterly" if statement_choice == "Quarterly P&L" else "annual"
                 statements = get_statements(exchange_symbol, frequency, reporting_basis.lower())
@@ -3629,7 +3529,7 @@ elif page == "Explore Stocks":
                         values = display[metric_name].dropna().sort_index()
                         mini = go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in values.index], y=values.values, text=[f"{v:,.2f}" for v in values.values], textposition="outside"))
                         mini.update_layout(title=metric_name, height=225, showlegend=False, margin=dict(l=4,r=4,t=34,b=18))
-                        col.plotly_chart(chart_layout(mini, 225, False), width="stretch", config={"displayModeBar": False})
+                        render_chart(chart_layout(mini, 225, False), width="stretch", config={"displayModeBar": False})
                 with st.expander("Raw provider statement"):
                     if statement.empty: st.info("No raw statement returned.")
                     else: st.dataframe(statement, width="stretch")
@@ -3637,7 +3537,7 @@ elif page == "Explore Stocks":
 
         elif detail_tab == "Shareholding":
             st.markdown("### Shareholding summary")
-            partner_latest, partner_history, partner_isin = partner_shareholding(exchange_symbol) if selected_exchange != "MCX" else ({}, pd.DataFrame(), "")
+            partner_latest, partner_history, partner_isin = partner_shareholding(exchange_symbol)
             insider = safe_num(info.get("heldPercentInsiders"))
             institutions = safe_num(info.get("heldPercentInstitutions"))
             ownership_parts = []
@@ -3736,7 +3636,7 @@ elif page == "Explore Stocks":
             event_type = st.radio("Event category", ["Dividend", "Bonus", "Rights", "Board Meetings"], horizontal=True, key=f"sv_events_category_{_slug(exchange_symbol)}", label_visibility="collapsed")
             action_map = {"Dividend": "DIVIDEND", "Bonus": "BONUS", "Rights": "RIGHTS"}
             if event_type in action_map:
-                event_rows = partner_corporate_actions(exchange_symbol, action_map[event_type]) if selected_exchange != "MCX" else []
+                event_rows = partner_corporate_actions(exchange_symbol, action_map[event_type])
                 if event_rows:
                     rows = []
                     for item in event_rows:
@@ -3771,7 +3671,7 @@ elif page == "Explore Stocks":
                 else:
                     st.info(f"{event_type} records are unavailable. Configure MFAPIS_API_KEY for exchange corporate-action data.")
             else:
-                meetings = partner_board_meetings(exchange_symbol) if selected_exchange != "MCX" else []
+                meetings = partner_board_meetings(exchange_symbol)
                 if meetings:
                     table_rows = [{"Meeting Date": item.get("meetingDate") or "—", "Purpose": item.get("purpose") or "—", "Agenda": item.get("description") or "—", "Source": item.get("source", "—").upper()} for item in meetings]
                     st.dataframe(pd.DataFrame(table_rows), width="stretch", hide_index=True)
@@ -4001,7 +3901,7 @@ elif page == "Fundamental Analysis":
                     for col,metric in zip(cols,selected):
                         fig=go.Figure(go.Bar(x=display.index,y=display[metric],text=[f"{v:.2f}" for v in display[metric]],textposition="outside"))
                         fig.update_layout(title=metric,height=280,showlegend=False)
-                        col.plotly_chart(chart_layout(fig,280,False),width="stretch")
+                        render_chart(chart_layout(fig,280,False),width="stretch")
                 st.caption("Historical ratios are calculated only from rows exposed by the provider. Missing metrics are omitted; ratios may differ from exchange filings.")
         else:
             frequency="quarterly" if period_choice=="Quarterly P&L" else "annual"
@@ -4036,7 +3936,7 @@ elif page == "Fundamental Analysis":
                         vals=display[name].dropna().sort_index()
                         fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index],y=vals.values))
                         fig.update_layout(title=name,height=240,showlegend=False)
-                        col.plotly_chart(chart_layout(fig,240,False),width="stretch")
+                        render_chart(chart_layout(fig,240,False),width="stretch")
             with st.expander("Raw provider statement"):
                 if statement.empty: st.info("No raw statement returned.")
                 else: st.dataframe(statement,width="stretch")
@@ -4797,9 +4697,9 @@ elif page == "Settings":
         "Yahoo Finance through yfinance is an unofficial access route. Quotes and fundamentals may be delayed, incomplete, rate-limited or unavailable. It is not represented as a guaranteed live NSE/BSE feed. Intraday history may be limited."
     )
     if get_partner_api_key():
-        st.success("Optional authenticated India-market provider is configured. BSE OHLCV, MCX EOD, quarterly shareholding, financials and corporate-action endpoints are enabled where the provider has records.")
+        st.success("Optional authenticated India-market provider is configured. BSE OHLCV, quarterly shareholding, financials and corporate-action endpoints are enabled where the provider has records.")
     else:
-        st.info("Optional exchange-data integration is not configured. To enable BSE-only symbol master search, richer BSE history, MCX EOD contracts, exchange shareholding history, reporting-basis selection and full corporate actions, set MFAPIS_API_KEY as an environment variable or Streamlit secret. No API key is embedded in this application.")
+        st.info("Optional exchange-data integration is not configured. To enable BSE-only symbol master search, richer BSE history, exchange shareholding history, reporting-basis selection and full corporate actions, set MFAPIS_API_KEY as an environment variable or Streamlit secret. No API key is embedded in this application.")
     if st.button("Check provider connectivity", type="primary"):
         diagnostics = {}
         for name, ticker in INDEXES.items():
