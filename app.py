@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.15.2"
+APP_VERSION = "4.16.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2762,11 +2762,61 @@ PRIMARY_DEFAULTS = {
 
 
 def _set_primary_tab(primary: str) -> None:
+    """Switch the primary area and reset it to that area's default workspace."""
     target_page, dashboard_view = PRIMARY_DEFAULTS[primary]
     st.session_state.sv_primary_tab = primary
     st.session_state.sv_page = target_page
     if dashboard_view is not None:
         st.session_state.sv_dashboard_view = dashboard_view
+
+
+def _apply_secondary_navigation(primary: str) -> None:
+    """Route the selected workspace to its existing page implementation."""
+    widget_key = f"sv_workspace_{_slug(primary)}"
+    selected_label = st.session_state.get(widget_key)
+    selected_item = next(
+        (item for item in NAV_TABS.get(primary, []) if item[0] == selected_label),
+        None,
+    )
+    if selected_item is None:
+        return
+    _, target_page, dashboard_view = selected_item
+    st.session_state.sv_primary_tab = primary
+    st.session_state.sv_page = target_page
+    if dashboard_view is not None:
+        st.session_state.sv_dashboard_view = dashboard_view
+
+
+def _render_secondary_navigation(primary: str) -> None:
+    """Show a compact page selector wherever a primary area has sub-pages."""
+    if primary == "Markets":
+        # The Markets page already has a dedicated horizontal view selector.
+        return
+
+    nav_items = NAV_TABS.get(primary, [])
+    if not nav_items:
+        return
+
+    widget_key = f"sv_workspace_{_slug(primary)}"
+    current_page = st.session_state.get("sv_page", PRIMARY_DEFAULTS[primary][0])
+    current_item = next(
+        (item for item in nav_items if item[1] == current_page),
+        nav_items[0],
+    )
+    labels = [item[0] for item in nav_items]
+
+    # Sync the selector when a page is opened from global search, a company link,
+    # or the primary navigation buttons. This assignment happens before widget
+    # creation, so Streamlit's session-state rules are respected.
+    st.session_state[widget_key] = current_item[0]
+    st.selectbox(
+        "Workspace",
+        options=labels,
+        key=widget_key,
+        on_change=_apply_secondary_navigation,
+        args=(primary,),
+        help="Open any research page in this section.",
+    )
 
 
 # Keep the selected top-level tab synchronized with global search and company links.
@@ -2965,15 +3015,10 @@ for _column, _tab_name in zip(_tab_columns, ["Markets", "Stocks", "Watchlist"]):
             _set_primary_tab(_tab_name)
             st.rerun()
 
-# No secondary page dropdowns: each primary tab opens its main workspace.
-# Feature pages remain implemented but are not exposed in the navigation until
-# the user decides to reintroduce a dedicated in-page company research menu.
-_settings_spacer, settings_col = st.columns([7, 1])
-with settings_col:
-    if st.button("⚙ Settings", key="sv_header_settings", help="Application settings", width="stretch"):
-        st.session_state.sv_page = "Settings"
-        st.session_state.sv_primary_tab = "Watchlist"
-        st.rerun()
+# Secondary navigation restores access to every implemented research page.
+# Markets keeps its existing Overview / Index performance / Heatmap selector;
+# Stocks and Watchlist expose their workspaces here.
+_render_secondary_navigation(st.session_state.sv_primary_tab)
 
 st.markdown("---")
 
@@ -4752,25 +4797,51 @@ elif page == "Watchlist & Alerts":
             elif direction == "Oldest first":
                 stock_rows.reverse()
 
-            # Compact quote rows: name/exchange on the left, price/change on the right.
-            for row in stock_rows:
-                left, right = st.columns([3.2, 1.0], vertical_alignment="center")
-                with left:
-                    st.markdown(f"<div class='sv-watch-symbol'>{row['label']}</div><div class='sv-watch-exchange'>{row['exchange']}</div>", unsafe_allow_html=True)
-                with right:
-                    color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["red"]
-                    st.markdown(f"<div class='sv-watch-price'>{inr(row['last'])}</div><div class='sv-watch-change' style='color:{color}'>{inr(row['delta'])} ({pct(row['change'])})</div>", unsafe_allow_html=True)
-                action_cols = st.columns([6, 1])
-                with action_cols[1]:
-                    if edit_mode and st.button("Remove", key="sv_watch_remove_" + _slug(row["symbol"])):
-                        db_remove_watch(row["symbol"], selected_name)
-                        st.rerun()
-                    elif not edit_mode and st.button("Open", key="sv_watch_open_" + _slug(row["symbol"])):
-                        st.session_state.sv_global_symbol = row["symbol"].replace(".NS", "").replace(".BO", "")
-                        st.session_state.sv_page = "Explore Stocks"
-                        st.session_state.sv_primary_tab = "Stocks"
-                        st.rerun()
-                st.markdown("<div style='border-bottom:1px solid #2c394b;margin:2px 0'></div>", unsafe_allow_html=True)
+            if not stock_rows:
+                empty_state("No stocks match the current exchange filter. Change the filter to see this watchlist.")
+            else:
+                # Export exactly the currently filtered and sorted watchlist view.
+                export_rows = [
+                    {
+                        "Symbol": row["symbol"],
+                        "Company": row["label"],
+                        "Exchange": row["exchange"],
+                        "Last price (INR)": row["last"],
+                        "Change (INR)": row["delta"],
+                        "Change (%)": row["change"] * 100 if np.isfinite(row["change"]) else np.nan,
+                        "Added at": row["added_at"],
+                    }
+                    for row in stock_rows
+                ]
+                safe_list_name = re.sub(r"[^A-Za-z0-9_-]+", "_", selected_name).strip("_") or "watchlist"
+                st.download_button(
+                    "↓ Download watchlist CSV",
+                    data=pd.DataFrame(export_rows).to_csv(index=False).encode("utf-8-sig"),
+                    file_name=f"{safe_list_name}.csv",
+                    mime="text/csv",
+                    key="sv_watchlist_download_csv",
+                    help="Export the currently filtered and sorted quotes, including the provider's latest available prices.",
+                )
+
+                # Compact quote rows: name/exchange on the left, price/change on the right.
+                for row in stock_rows:
+                    left, right = st.columns([3.2, 1.0], vertical_alignment="center")
+                    with left:
+                        st.markdown(f"<div class='sv-watch-symbol'>{row['label']}</div><div class='sv-watch-exchange'>{row['exchange']}</div>", unsafe_allow_html=True)
+                    with right:
+                        color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["red"]
+                        st.markdown(f"<div class='sv-watch-price'>{inr(row['last'])}</div><div class='sv-watch-change' style='color:{color}'>{inr(row['delta'])} ({pct(row['change'])})</div>", unsafe_allow_html=True)
+                    action_cols = st.columns([6, 1])
+                    with action_cols[1]:
+                        if edit_mode and st.button("Remove", key="sv_watch_remove_" + _slug(row["symbol"])):
+                            db_remove_watch(row["symbol"], selected_name)
+                            st.rerun()
+                        elif not edit_mode and st.button("Open", key="sv_watch_open_" + _slug(row["symbol"])):
+                            st.session_state.sv_global_symbol = row["symbol"].replace(".NS", "").replace(".BO", "")
+                            st.session_state.sv_page = "Explore Stocks"
+                            st.session_state.sv_primary_tab = "Stocks"
+                            st.rerun()
+                    st.markdown("<div style='border-bottom:1px solid #2c394b;margin:2px 0'></div>", unsafe_allow_html=True)
 
     with alert_tab:
         section("Create a threshold alert", "Alerts are evaluated when you open or refresh this page.")
@@ -4801,15 +4872,17 @@ elif page == "Watchlist & Alerts":
                 if not history.empty and len(history) >= 20:
                     latest = add_indicators(history).iloc[-1]
                     rsi = float(latest.RSI) if pd.notna(latest.RSI) else None
+                is_active = bool(alert.active)
                 triggered = evaluate_alert(alert, price, rsi)
+                alert_status = "INACTIVE" if not is_active else "TRIGGERED" if triggered else "NOT TRIGGERED"
                 with st.container(border=True):
                     col_one, col_two, col_three = st.columns([3, 2, 1])
                     with col_one:
                         st.markdown(f"**{symbol}** · {alert.alert_type.upper()} {alert.operator} {nfmt(alert.threshold)}")
                         st.caption(f"Current close: {inr(price)} · Created {str(alert.created_at)[:10]}")
                     with col_two:
-                        st.markdown("<span class='sv-pill'>TRIGGERED</span>" if triggered else "<span class='sv-pill'>NOT TRIGGERED</span>", unsafe_allow_html=True)
-                        st.caption("Active" if bool(alert.active) else "Inactive")
+                        st.markdown(f"<span class='sv-pill'>{alert_status}</span>", unsafe_allow_html=True)
+                        st.caption("Threshold checks run when this page is opened or refreshed." if is_active else "Disabled — threshold is not being evaluated.")
                     with col_three:
                         if st.button("Delete", key=f"delete_alert_{int(alert.id)}"):
                             db_delete_alert(int(alert.id))
