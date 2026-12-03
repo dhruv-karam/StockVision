@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.21.0"
+APP_VERSION = "4.22.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -552,6 +552,21 @@ p,label {{ color:var(--sv-text); }}
 .sv-compare-card [data-baseweb="select"] > div {{background:var(--sv-surface2);border-color:var(--sv-border);border-radius:9px}}
 [data-testid="stVerticalBlockBorderWrapper"]:has(div[class*="st-key-sv_index_compare_slot_"]) {{background:var(--sv-surface)!important;border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:10px 12px!important;}}
 .sv-market-ticker-fixed {{position:fixed!important;top:0!important;left:0!important;right:0!important;width:100vw!important;height:36px!important;z-index:999999!important;overflow:hidden!important;border-radius:0!important;border-left:0!important;border-right:0!important;background:#111a26!important;opacity:1!important;filter:none!important;backdrop-filter:none!important;}}
+/* Persistent, compact bottom navigation */
+.st-key-sv_bottom_navigation {{position:fixed!important;left:50%!important;bottom:12px!important;transform:translateX(-50%)!important;width:min(620px,calc(100vw - 24px))!important;z-index:999990!important;background:rgba(17,26,38,.98)!important;border:1px solid var(--sv-border)!important;border-radius:16px!important;padding:7px 9px!important;box-shadow:0 12px 36px rgba(0,0,0,.42)!important;}}
+.st-key-sv_bottom_navigation [data-testid="stHorizontalBlock"] {{gap:7px!important;}}
+.st-key-sv_bottom_navigation .stButton>button {{min-height:44px!important;border-radius:11px!important;border:1px solid transparent!important;background:transparent!important;color:var(--sv-muted)!important;font-weight:750!important;}}
+.st-key-sv_bottom_navigation .stButton>button[kind="primary"] {{background:var(--sv-accent)!important;color:#06140f!important;border-color:var(--sv-accent)!important;}}
+.st-key-sv_bottom_navigation .stButton>button:hover {{border-color:var(--sv-accent)!important;color:var(--sv-text)!important;}}
+/* Cleaner, roomy moving-average multi-select */
+div[class*="st-key-sv_detailed_chart_mas_"] [data-testid="stMultiSelect"] {{width:100%!important;}}
+div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="select"] > div {{min-height:48px!important;background:var(--sv-surface)!important;border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:5px 8px!important;box-shadow:none!important;}}
+div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="tag"] {{background:#263548!important;border:1px solid #40536b!important;border-radius:8px!important;color:#e9eff7!important;padding:3px 7px!important;margin:3px!important;}}
+div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="tag"] span {{color:#e9eff7!important;font-weight:700!important;}}
+div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="tag"] button {{color:#b9c7d8!important;}}
+div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="tag"] button:hover {{background:#3b4d63!important;color:#fff!important;}}
+div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="select"] input {{min-width:90px!important;}}
+
 div[class*="st-key-sv_home_edit_indices_tile"] button {{
  width:100%!important;min-height:106px!important;height:106px!important;box-sizing:border-box!important;
  display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;
@@ -2354,6 +2369,7 @@ def add_indicators(frame: pd.DataFrame) -> pd.DataFrame:
 
     data["SMA20"] = close.rolling(20, min_periods=20).mean()
     data["SMA50"] = close.rolling(50, min_periods=50).mean()
+    data["SMA100"] = close.rolling(100, min_periods=100).mean()
     data["SMA200"] = close.rolling(200, min_periods=200).mean()
     data["EMA20"] = close.ewm(span=20, adjust=False).mean()
     data["EMA50"] = close.ewm(span=50, adjust=False).mean()
@@ -3465,23 +3481,7 @@ st.markdown(
     f"<div class='sv-tagline'>{DATA_SOURCE} · v{APP_VERSION}</div></div></div>",
     unsafe_allow_html=True,
 )
-st.markdown("<div class='sv-nav-caption'>MAIN NAVIGATION</div>", unsafe_allow_html=True)
-_tab_columns = st.columns(3, gap="small")
-for _column, _tab_name in zip(_tab_columns, ["Markets", "Stocks", "Watchlist"]):
-    with _column:
-        if st.button(
-            _tab_name,
-            key=f"sv_main_tab_{_slug(_tab_name)}",
-            type="primary" if st.session_state.sv_primary_tab == _tab_name else "secondary",
-            width="stretch",
-            help={
-                "Markets": "Market overview, indices and heatmap",
-                "Stocks": "Stock research, comparison, analysis and AI tools",
-                "Watchlist": "Saved stocks, alerts, research notes and settings",
-            }[_tab_name],
-        ):
-            _set_primary_tab(_tab_name)
-            st.rerun()
+# Main navigation is provided by the persistent bottom ribbon at the end of the page.
 
 # The secondary Workspace selector has been removed from the visible UI.
 # Existing research page implementations remain in the application code.
@@ -3568,153 +3568,156 @@ if page == "Market Dashboard":
                         unsafe_allow_html=True,
                     )
     elif dashboard_view == "Index performance":
-        # Reference-style Market indices screen: region tabs, search, category
-        # chips, quote rows and one-tap dashboard pinning.
-        _head_back, _head_title, _head_pin = st.columns([0.09, 0.61, 0.30], vertical_alignment="center")
-        with _head_back:
-            if st.button("←", key="sv_market_index_back", help="Back to market overview"):
-                st.session_state.sv_force_index_explorer = False
-                st.session_state.sv_dashboard_view = "Overview"
-                st.rerun()
-        with _head_title:
-            st.markdown("<div class='sv-market-index-title'>Market indices</div>", unsafe_allow_html=True)
-        with _head_pin:
-            with st.popover("Pin indices", use_container_width=True, icon=":material/push_pin:"):
-                _pins = get_dashboard_index_preferences()
-                st.caption(f"Pinned on dashboard · {len(_pins)} / {DASHBOARD_INDEX_LIMIT}")
-                _pin_event = sv_index_order_component(
-                    items=_pins, key="sv_dashboard_pin_order_component",
-                    height=min(520, max(90, 54 + len(_pins) * 52)),
-                )
-                if process_dashboard_pin_order_event(_pin_event, _pins):
-                    st.rerun()
-
-
-        _region = st.session_state.get("sv_market_index_region", "Indian indices")
-        _region_cols = st.columns(2, gap="small")
-        with _region_cols[0]:
-            if st.button("Indian indices", key="sv_market_region_indian", type="primary" if _region == "Indian indices" else "secondary"):
-                st.session_state.sv_market_index_region = "Indian indices"
-                st.rerun()
-        with _region_cols[1]:
-            if st.button("Global indices", key="sv_market_region_global", type="primary" if _region == "Global indices" else "secondary"):
-                st.session_state.sv_market_index_region = "Global indices"
-                st.rerun()
-
-        _search_col, _search_spacer = st.columns([0.94, 0.06])
-        with _search_col:
-            _index_query = st.text_input(
-                "Search index", placeholder="⌕  Search index", key="sv_market_index_search",
-                label_visibility="collapsed",
-            ).strip().casefold()
-
-        _filter = st.session_state.get("sv_market_index_filter", "All")
-        _filter_cols = st.columns([0.18, 0.31, 0.40], gap="small")
-        for _col, _name, _key in zip(
-            _filter_cols,
-            ["All", "Key indices", "Sector-based indices"],
-            ["all", "key", "sector"],
-        ):
-            with _col:
-                if st.button(
-                    _name, key=f"sv_market_filter_{_key}",
-                    type="primary" if _filter == _name else "secondary",
-                ):
-                    st.session_state.sv_market_index_filter = _name
-                    st.rerun()
-
-        _catalogue = INDIAN_INDEX_EXPLORER if _region == "Indian indices" else GLOBAL_INDEX_EXPLORER
-        _visible_indexes = [
-            item for item in _catalogue
-            if (_filter == "All" or (_filter == "Key indices" and item["group"] == "key")
-                or (_filter == "Sector-based indices" and item["group"] == "sector"))
-            and (not _index_query or _index_query in item["label"].casefold() or _index_query in item["name"].casefold())
-        ]
-        _pinned_now = get_dashboard_index_preferences()
-
-        def _render_market_index_group(_items: list[dict[str, str]], _group_title: str) -> None:
-            if not _items:
-                return
-            st.markdown(f"<div class='sv-market-index-heading'>{_group_title}</div>", unsafe_allow_html=True)
-            _quotes: dict[str, dict[str, float | None]] = {}
-            with ThreadPoolExecutor(max_workers=8) as _quote_pool:
-                _quote_jobs = {
-                    _quote_pool.submit(get_history, _item["symbol"], "5d"): _item
-                    for _item in _items
-                }
-                for _job in as_completed(_quote_jobs):
-                    _item = _quote_jobs[_job]
-                    try:
-                        _frame = _job.result()
-                        if _frame is None or _frame.empty:
-                            _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
-                            continue
-                        _close = pd.to_numeric(_frame["Close"], errors="coerce").dropna()
-                        if _close.empty:
-                            _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
-                            continue
-                        _last_value = float(_close.iloc[-1])
-                        if len(_close) > 1 and float(_close.iloc[-2]) != 0:
-                            _difference = _last_value - float(_close.iloc[-2])
-                            _percentage = _difference / float(_close.iloc[-2]) * 100.0
-                        else:
-                            _difference = None
-                            _percentage = None
-                        _quotes[_item["name"]] = {"last": _last_value, "change": _difference, "percent": _percentage}
-                    except Exception:
-                        _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
-
-            for _row_no, _item in enumerate(_items):
-                _row = st.columns([0.61, 0.09, 0.30], vertical_alignment="center")
-                with _row[0]:
-                    st.markdown(f"<div class='sv-index-name'>{_item['label']}</div>", unsafe_allow_html=True)
-                with _row[1]:
-                    _is_pinned = _item["name"] in _pinned_now
-                    if st.button(
-                        " ", icon=":material/push_pin:",
-                        type="primary" if _is_pinned else "secondary",
-                        key=f"sv_market_pin_row_{_region}_{_item['name']}",
-                        help="Unpin from dashboard" if _is_pinned else "Pin to dashboard",
-                    ):
-                        _ok, _message = toggle_dashboard_index_pin(_item["name"])
-                        if _ok:
-                            st.rerun()
-                        else:
-                            st.warning(_message)
-                with _row[2]:
-                    _quote = _quotes.get(_item["name"], {})
-                    _last_value = _quote.get("last")
-                    _difference = _quote.get("change")
-                    _percentage = _quote.get("percent")
-                    if _last_value is None:
-                        st.markdown("<div class='sv-index-quote'>—</div><div class='sv-index-change neutral'>Quote unavailable</div>", unsafe_allow_html=True)
-                    else:
-                        st.markdown(f"<div class='sv-index-quote'>{_last_value:.2f}</div>", unsafe_allow_html=True)
-                        if _difference is None or _percentage is None:
-                            st.markdown("<div class='sv-index-change neutral'>Change unavailable</div>", unsafe_allow_html=True)
-                        else:
-                            _direction = "positive" if _difference >= 0 else "negative"
-                            st.markdown(
-                                f"<div class='sv-index-change {_direction}'>{_difference:+.2f} ({_percentage:+.2f}%)</div>",
-                                unsafe_allow_html=True,
-                            )
-                st.markdown("<div class='sv-index-divider'></div>", unsafe_allow_html=True)
-
-        if not _visible_indexes:
-            st.info("No indices match this search and filter.")
-        elif _filter == "All":
-            _key_items = [item for item in _visible_indexes if item["group"] == "key"]
-            _sector_items = [item for item in _visible_indexes if item["group"] == "sector"]
-            _render_market_index_group(_key_items, "Key indices")
-            _render_market_index_group(_sector_items, "Sector-based indices")
-        elif _filter == "Key indices":
-            _render_market_index_group(_visible_indexes, "Key indices")
-        else:
-            _render_market_index_group(_visible_indexes, "Sector-based indices")
-
-        st.markdown("---")
+        page_header(
+            "MARKET INTELLIGENCE / INDICES",
+            "Index performance",
+            "Compare selected indices across time. Use the index browser below to discover and pin benchmarks.",
+        )
         render_market_performance_comparison()
+        with st.expander("Browse indices and manage dashboard pins", expanded=False):
+            # Reference-style Market indices screen: region tabs, search, category
+            # chips, quote rows and one-tap dashboard pinning.
+            _head_back, _head_title, _head_pin = st.columns([0.09, 0.61, 0.30], vertical_alignment="center")
+            with _head_back:
+                if st.button("←", key="sv_market_index_back", help="Back to market overview"):
+                    st.session_state.sv_force_index_explorer = False
+                    st.session_state.sv_dashboard_view = "Overview"
+                    st.rerun()
+            with _head_title:
+                st.markdown("<div class='sv-market-index-title'>Market indices</div>", unsafe_allow_html=True)
+            with _head_pin:
+                with st.popover("Pin indices", use_container_width=True, icon=":material/push_pin:"):
+                    _pins = get_dashboard_index_preferences()
+                    st.caption(f"Pinned on dashboard · {len(_pins)} / {DASHBOARD_INDEX_LIMIT}")
+                    _pin_event = sv_index_order_component(
+                        items=_pins, key="sv_dashboard_pin_order_component",
+                        height=min(520, max(90, 54 + len(_pins) * 52)),
+                    )
+                    if process_dashboard_pin_order_event(_pin_event, _pins):
+                        st.rerun()
 
+
+            _region = st.session_state.get("sv_market_index_region", "Indian indices")
+            _region_cols = st.columns(2, gap="small")
+            with _region_cols[0]:
+                if st.button("Indian indices", key="sv_market_region_indian", type="primary" if _region == "Indian indices" else "secondary"):
+                    st.session_state.sv_market_index_region = "Indian indices"
+                    st.rerun()
+            with _region_cols[1]:
+                if st.button("Global indices", key="sv_market_region_global", type="primary" if _region == "Global indices" else "secondary"):
+                    st.session_state.sv_market_index_region = "Global indices"
+                    st.rerun()
+
+            _search_col, _search_spacer = st.columns([0.94, 0.06])
+            with _search_col:
+                _index_query = st.text_input(
+                    "Search index", placeholder="⌕  Search index", key="sv_market_index_search",
+                    label_visibility="collapsed",
+                ).strip().casefold()
+
+            _filter = st.session_state.get("sv_market_index_filter", "All")
+            _filter_cols = st.columns([0.18, 0.31, 0.40], gap="small")
+            for _col, _name, _key in zip(
+                _filter_cols,
+                ["All", "Key indices", "Sector-based indices"],
+                ["all", "key", "sector"],
+            ):
+                with _col:
+                    if st.button(
+                        _name, key=f"sv_market_filter_{_key}",
+                        type="primary" if _filter == _name else "secondary",
+                    ):
+                        st.session_state.sv_market_index_filter = _name
+                        st.rerun()
+
+            _catalogue = INDIAN_INDEX_EXPLORER if _region == "Indian indices" else GLOBAL_INDEX_EXPLORER
+            _visible_indexes = [
+                item for item in _catalogue
+                if (_filter == "All" or (_filter == "Key indices" and item["group"] == "key")
+                    or (_filter == "Sector-based indices" and item["group"] == "sector"))
+                and (not _index_query or _index_query in item["label"].casefold() or _index_query in item["name"].casefold())
+            ]
+            _pinned_now = get_dashboard_index_preferences()
+
+            def _render_market_index_group(_items: list[dict[str, str]], _group_title: str) -> None:
+                if not _items:
+                    return
+                st.markdown(f"<div class='sv-market-index-heading'>{_group_title}</div>", unsafe_allow_html=True)
+                _quotes: dict[str, dict[str, float | None]] = {}
+                with ThreadPoolExecutor(max_workers=8) as _quote_pool:
+                    _quote_jobs = {
+                        _quote_pool.submit(get_history, _item["symbol"], "5d"): _item
+                        for _item in _items
+                    }
+                    for _job in as_completed(_quote_jobs):
+                        _item = _quote_jobs[_job]
+                        try:
+                            _frame = _job.result()
+                            if _frame is None or _frame.empty:
+                                _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
+                                continue
+                            _close = pd.to_numeric(_frame["Close"], errors="coerce").dropna()
+                            if _close.empty:
+                                _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
+                                continue
+                            _last_value = float(_close.iloc[-1])
+                            if len(_close) > 1 and float(_close.iloc[-2]) != 0:
+                                _difference = _last_value - float(_close.iloc[-2])
+                                _percentage = _difference / float(_close.iloc[-2]) * 100.0
+                            else:
+                                _difference = None
+                                _percentage = None
+                            _quotes[_item["name"]] = {"last": _last_value, "change": _difference, "percent": _percentage}
+                        except Exception:
+                            _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
+
+                for _row_no, _item in enumerate(_items):
+                    _row = st.columns([0.61, 0.09, 0.30], vertical_alignment="center")
+                    with _row[0]:
+                        st.markdown(f"<div class='sv-index-name'>{_item['label']}</div>", unsafe_allow_html=True)
+                    with _row[1]:
+                        _is_pinned = _item["name"] in _pinned_now
+                        if st.button(
+                            " ", icon=":material/push_pin:",
+                            type="primary" if _is_pinned else "secondary",
+                            key=f"sv_market_pin_row_{_region}_{_item['name']}",
+                            help="Unpin from dashboard" if _is_pinned else "Pin to dashboard",
+                        ):
+                            _ok, _message = toggle_dashboard_index_pin(_item["name"])
+                            if _ok:
+                                st.rerun()
+                            else:
+                                st.warning(_message)
+                    with _row[2]:
+                        _quote = _quotes.get(_item["name"], {})
+                        _last_value = _quote.get("last")
+                        _difference = _quote.get("change")
+                        _percentage = _quote.get("percent")
+                        if _last_value is None:
+                            st.markdown("<div class='sv-index-quote'>—</div><div class='sv-index-change neutral'>Quote unavailable</div>", unsafe_allow_html=True)
+                        else:
+                            st.markdown(f"<div class='sv-index-quote'>{_last_value:.2f}</div>", unsafe_allow_html=True)
+                            if _difference is None or _percentage is None:
+                                st.markdown("<div class='sv-index-change neutral'>Change unavailable</div>", unsafe_allow_html=True)
+                            else:
+                                _direction = "positive" if _difference >= 0 else "negative"
+                                st.markdown(
+                                    f"<div class='sv-index-change {_direction}'>{_difference:+.2f} ({_percentage:+.2f}%)</div>",
+                                    unsafe_allow_html=True,
+                                )
+                    st.markdown("<div class='sv-index-divider'></div>", unsafe_allow_html=True)
+
+            if not _visible_indexes:
+                st.info("No indices match this search and filter.")
+            elif _filter == "All":
+                _key_items = [item for item in _visible_indexes if item["group"] == "key"]
+                _sector_items = [item for item in _visible_indexes if item["group"] == "sector"]
+                _render_market_index_group(_key_items, "Key indices")
+                _render_market_index_group(_sector_items, "Sector-based indices")
+            elif _filter == "Key indices":
+                _render_market_index_group(_visible_indexes, "Key indices")
+            else:
+                _render_market_index_group(_visible_indexes, "Sector-based indices")
         with st.expander("Additional historical index details", expanded=False):
             panel("Index performance explorer", "Compare historical returns across supported indices.")
             category_options_list = ["All categories"] + list(INDEX_CATALOG.keys())
@@ -4142,9 +4145,16 @@ elif page == "Explore Stocks":
                         increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
                         whiskerwidth=0.5, uid="stockvision-detailed-ohlc-v4170",
                     ))
-                    overlay_col, _ = st.columns([1, 3])
-                    show_mas = overlay_col.multiselect("Moving averages", ["SMA 20", "SMA 50", "SMA 200"], default=["SMA 20", "SMA 50"], key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}")
-                    ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 200": C["accent"]}
+                    st.markdown("<div class='sv-compare-heading' style='margin:10px 0 6px'>Moving averages · Select overlays</div>", unsafe_allow_html=True)
+                    show_mas = st.multiselect(
+                        "Moving averages",
+                        ["SMA 20", "SMA 50", "SMA 100", "SMA 200"],
+                        default=["SMA 20", "SMA 50"],
+                        key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}",
+                        placeholder="Choose one or more moving averages…",
+                        label_visibility="collapsed",
+                    )
+                    ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 100": C["purple"], "SMA 200": C["accent"]}
                     for ma_name in show_mas:
                         column_name = ma_name.replace(" ", "")
                         if column_name in chart_data and chart_data[column_name].notna().any():
@@ -5669,3 +5679,28 @@ elif page == "Settings":
 
 
 # Global footer removed as requested.
+
+
+# Persistent app-wide bottom navigation ribbon.
+with st.container(key="sv_bottom_navigation"):
+    _bottom_cols = st.columns(3, gap="small")
+    for _bottom_col, _bottom_name, _bottom_icon in zip(
+        _bottom_cols, ["Markets", "Stocks", "Watchlist"],
+        [":material/candlestick_chart:", ":material/analytics:", ":material/bookmark:"]
+    ):
+        with _bottom_col:
+            if st.button(
+                _bottom_name, key=f"sv_bottom_tab_{_slug(_bottom_name)}",
+                type="primary" if st.session_state.get("sv_primary_tab") == _bottom_name else "secondary",
+                icon=_bottom_icon, width="stretch",
+                help={
+                    "Markets": "Market overview and index performance",
+                    "Stocks": "Stock research and analysis",
+                    "Watchlist": "Watchlists, alerts and settings",
+                }[_bottom_name],
+            ):
+                _set_primary_tab(_bottom_name)
+                st.rerun()
+
+# Keep content clear of the fixed bottom navigation on desktop and mobile.
+st.markdown("<div style='height:78px'></div>", unsafe_allow_html=True)
