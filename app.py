@@ -1529,10 +1529,12 @@ def _chart_identity(fig: go.Figure) -> str:
 
 
 def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
-    """Render charts responsively with a stable key and no scroll-wheel zoom.
+    """Render a stable chart without pan mode or scroll-wheel navigation.
 
-    The chart remains in normal document flow. Page scrolling does not zoom it;
-    deliberate zoom/pan remains available from Plotly's mode bar.
+    Charts stay in normal document flow. The Pan tool is removed because an
+    accidental drag can move the visible date/price range away from the data,
+    making a correctly populated chart look empty. Zoom and reset remain
+    available; normal page scrolling never changes the chart viewport.
     """
     global _CHART_RENDER_INDEX
     _CHART_RENDER_INDEX += 1
@@ -1545,14 +1547,26 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
         "displaylogo": False,
         "doubleClick": "reset",
     })
+    # Explicitly remove Plotly's Pan, box-select and lasso tools. A Pan drag
+    # can shift both axes into an empty region and leave the plot apparently blank.
+    removed = list(config.get("modeBarButtonsToRemove", []) or [])
+    for button_name in ("pan2d", "select2d", "lasso2d"):
+        if button_name not in removed:
+            removed.append(button_name)
+    config["modeBarButtonsToRemove"] = removed
     if config.get("displayModeBar", True):
-        config.setdefault("modeBarButtonsToAdd", ["resetScale2d"])
+        added = list(config.get("modeBarButtonsToAdd", []) or [])
+        if "resetScale2d" not in added:
+            added.append("resetScale2d")
+        config["modeBarButtonsToAdd"] = added
     height = getattr(fig.layout, "height", None) or 420
-    current_uirevision = getattr(fig.layout, "uirevision", None)
+    # Force zoom (not pan) as the drag interaction. This also clears an old
+    # browser-side Pan selection when users upgrade from the prior version.
     fig.update_layout(
         height=int(height),
         autosize=True,
-        uirevision=chart_key if current_uirevision is None else current_uirevision,
+        dragmode="zoom",
+        uirevision=f"{chart_key}_pan_disabled_v1",
     )
     kwargs.setdefault("width", "stretch")
     return st.plotly_chart(fig, *args, key=chart_key, config=config, **kwargs)
