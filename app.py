@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.13.3"
+APP_VERSION = "4.15.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -106,6 +106,9 @@ button.search:hover { filter:brightness(1.06); }
   let lastQuerySent = null;
   let currentArgsQuery = '';
   let focused = false;
+  // Keep a selected result collapsed through Streamlit component rerenders.
+  // Suggestions reopen only after the user changes the input text.
+  let dismissedQuery = '';
 
   function sendValue(value) {
     window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setComponentValue', value:value, dataType:'json'}, '*');
@@ -138,10 +141,17 @@ button.search:hover { filter:brightness(1.06); }
     window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setFrameHeight', height:h}, '*');
   }
   function render() {
-    const matches = filtered();
+    const currentText = input.value.trim();
     box.innerHTML = '';
     selectedIndex = -1;
-    if (!input.value.trim()) { box.classList.remove('open'); requestAnimationFrame(updateHeight); return; }
+    // A selection leaves the chosen company in the search field, but must not
+    // cause its matching suggestions to reopen on the next Streamlit rerun.
+    if (!currentText || (dismissedQuery && currentText === dismissedQuery)) {
+      box.classList.remove('open');
+      requestAnimationFrame(updateHeight);
+      return;
+    }
+    const matches = filtered();
     if (!matches.length) {
       const empty = document.createElement('div');
       empty.className = 'empty';
@@ -166,7 +176,10 @@ button.search:hover { filter:brightness(1.06); }
   }
   function choose(item) {
     input.value = item.label || item.value || '';
+    dismissedQuery = input.value.trim();
+    focused = false;
     box.classList.remove('open');
+    box.innerHTML = '';
     updateHeight();
     sendValue({action:'select', item:item, query:input.value});
   }
@@ -179,6 +192,9 @@ button.search:hover { filter:brightness(1.06); }
     }
   }
   input.addEventListener('input', function () {
+    const typedText = input.value.trim();
+    // Typing a new query explicitly re-enables autocomplete.
+    if (dismissedQuery && typedText !== dismissedQuery) dismissedQuery = '';
     render();
     clearTimeout(queryTimer);
     queryTimer = setTimeout(sendQuery, 300);
@@ -201,8 +217,14 @@ button.search:hover { filter:brightness(1.06); }
     const args = data.args || {};
     options = Array.isArray(args.options) ? args.options : [];
     const requestedQuery = args.query || '';
+    const requestedDismissedQuery = args.dismissed_query || '';
     currentArgsQuery = requestedQuery;
     if (!focused && input.value !== requestedQuery && input.value === '') input.value = requestedQuery;
+    if (requestedDismissedQuery && requestedQuery.trim() === String(requestedDismissedQuery).trim()) {
+      dismissedQuery = String(requestedDismissedQuery).trim();
+    } else if (dismissedQuery && requestedQuery.trim() !== dismissedQuery) {
+      dismissedQuery = '';
+    }
     render();
   });
   if (window.ResizeObserver && wrap) {
@@ -2855,6 +2877,7 @@ with control_cols[0]:
     live_search_event = sv_live_search_component(
         options=search_options,
         query=search_query,
+        dismissed_query=st.session_state.get("sv_live_search_dismissed_query", ""),
         key="sv_live_search_component",
         default=None,
     )
@@ -2864,6 +2887,8 @@ with control_cols[0]:
         event_query = str(live_search_event.get("query", "")).strip()
         if action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
             st.session_state["sv_live_search_query"] = event_query
+            if event_query != st.session_state.get("sv_live_search_dismissed_query", ""):
+                st.session_state["sv_live_search_dismissed_query"] = ""
             st.rerun()
         elif action in {"select", "submit"}:
             event_key = (action, event_query, str((live_search_event.get("item") or {}).get("value", "")))
@@ -2871,7 +2896,9 @@ with control_cols[0]:
                 st.session_state["sv_live_search_processed"] = event_key
                 if action == "select" and isinstance(live_search_event.get("item"), dict):
                     item = live_search_event["item"]
-                    st.session_state["sv_live_search_query"] = str(item.get("label") or event_query)
+                    selected_label = str(item.get("label") or event_query).strip()
+                    st.session_state["sv_live_search_query"] = selected_label
+                    st.session_state["sv_live_search_dismissed_query"] = selected_label
                     route_live_search_selection(item)
                     st.rerun()
                 elif event_query:
@@ -2879,10 +2906,12 @@ with control_cols[0]:
                     if resolved and resolved[0] == "company":
                         route_live_search_selection({"type": "company", "symbol": resolved[1], "value": resolved[1], "label": event_query})
                         st.session_state["sv_live_search_query"] = event_query
+                        st.session_state["sv_live_search_dismissed_query"] = event_query
                         st.rerun()
                     elif resolved and resolved[0] == "index":
                         route_live_search_selection({"type": "index", "value": resolved[1], "label": event_query})
                         st.session_state["sv_live_search_query"] = event_query
+                        st.session_state["sv_live_search_dismissed_query"] = event_query
                         st.rerun()
                     else:
                         compact = event_query.upper().replace(" ", "")
