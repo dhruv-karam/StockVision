@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.11.0"
+APP_VERSION = "4.12.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -450,7 +450,10 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-mono {{ font-family:'DM Mono',monospace; }}
 
 .sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:8px 0 7px; }}
-div[class*="st-key-sv_main_tab_"] button {{ min-height:2.8rem; border-radius:10px; font-size:.9rem; font-weight:850; letter-spacing:.02em; }}
+div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem; border-radius:10px; font-size:.92rem; font-weight:850; letter-spacing:.025em; border:1px solid #26384c !important; transition:background .15s ease,border-color .15s ease,color .15s ease; }}
+div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:#079fe3 !important; border-color:#079fe3 !important; color:#ffffff !important; box-shadow:0 3px 12px rgba(7,159,227,.22); }}
+div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:#111a26 !important; border-color:#26384c !important; color:#aebdce !important; }}
+div[class*="st-key-sv_main_tab_"] button[kind="secondary"]:hover {{ background:#17283a !important; border-color:#078dca !important; color:#e7f5ff !important; }}
 div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] {{ gap:0!important; border-bottom:1px solid var(--sv-border); align-items:stretch; }}
 div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label {{ border-radius:0!important; padding:8px 12px!important; margin:0!important; border-bottom:2px solid transparent; background:transparent!important; }}
 div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label > div:first-child {{ display:none!important; }}
@@ -2445,39 +2448,59 @@ def render_research_forecasting(symbol: str) -> None:
     st.caption("The application selects the strongest candidate using chronological holdout tests. No manual estimator or entry price is required.")
 
     horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
-    forecast_key = f"{symbol}|research-inline-auto-v4.11"
-    if daily is not None and st.button("Run complete AI forecast", type="primary", key=f"run_research_forecast_{_slug(symbol)}"):
+    latest_daily_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
+    forecast_key = f"{symbol}|{latest_daily_stamp}|research-inline-auto-v4.12"
+
+    # Automatic, session-cached forecast: run when a stock/data snapshot is first
+    # opened, not on every Streamlit rerun. Keep results for previously viewed
+    # symbols so switching tabs and returning does not repeatedly fit models.
+    forecast_cache = st.session_state.setdefault("sv_ai_forecast_research_cache", {})
+    saved = forecast_cache.get(forecast_key)
+    if daily is not None and not daily.empty and saved is None:
         try:
             results: dict[str, Any] = {}
             warnings_list: list[str] = []
-            with st.spinner("Testing forecast models against historical holdout data…"):
+            with st.spinner("Automatically calculating AI forecasts for this stock…"):
                 if not intraday.empty and len(intraday) >= 350:
                     try:
                         results["Intraday"] = choose_best_forecast(intraday, 12)
                     except Exception as exc:
-                        warnings_list.append(f"Intraday: {exc}")
+                        warnings_list.append(f"Intraday forecast unavailable: {exc}")
                         results["Intraday"] = None
                 else:
                     results["Intraday"] = None
+                    warnings_list.append("Intraday forecast unavailable: not enough recent 5-minute candles.")
                 for label, horizon in horizons.items():
-                    results[label] = choose_best_forecast(daily, horizon)
-            st.session_state["sv_ai_forecast_research_inline"] = {"key": forecast_key, "results": results, "warnings": warnings_list}
-            st.toast("Forecast calculations completed", icon="✅")
+                    try:
+                        results[label] = choose_best_forecast(daily, horizon)
+                    except Exception as exc:
+                        results[label] = None
+                        warnings_list.append(f"{label} forecast unavailable: {exc}")
+            saved = {"key": forecast_key, "results": results, "warnings": warnings_list}
         except Exception as exc:
-            st.session_state.pop("sv_ai_forecast_research_inline", None)
-            st.error(f"Forecast could not be completed: {exc}")
+            saved = {"key": forecast_key, "error": str(exc), "results": {}, "warnings": []}
+        forecast_cache[forecast_key] = saved
+        # Bound the per-session cache so very long research sessions don't grow
+        # without limit. The newest 12 stock/data snapshots are retained.
+        if len(forecast_cache) > 12:
+            for stale_key in list(forecast_cache.keys())[:-12]:
+                forecast_cache.pop(stale_key, None)
 
-    saved = st.session_state.get("sv_ai_forecast_research_inline")
-    if saved and saved.get("key") == forecast_key and daily is not None and np.isfinite(entry_price):
-        results = saved["results"]
+    st.session_state["sv_ai_forecast_research_inline"] = saved
+    if saved and saved.get("error"):
+        st.warning(f"Automatic forecast could not be completed: {saved['error']}")
+    elif daily is None or daily.empty:
+        st.info("AI forecasts will appear automatically when sufficient historical data are available.")
+    if saved and saved.get("key") == forecast_key and not saved.get("error") and daily is not None and np.isfinite(entry_price):
+        results = saved.get("results", {})
         info = get_company_info(symbol)
         verdicts = {
             label: forecast_verdict(result, band)
             for label, result, band in [
                 ("Intraday", results.get("Intraday"), .0015),
-                ("1 Month", results["1 Month"], .01),
-                ("3 Months", results["3 Months"], .02),
-                ("6 Months", results["6 Months"], .03),
+                ("1 Month", results.get("1 Month"), .01),
+                ("3 Months", results.get("3 Months"), .02),
+                ("6 Months", results.get("6 Months"), .03),
             ] if result
         }
         st.markdown("---")
@@ -2519,15 +2542,19 @@ def render_research_forecasting(symbol: str) -> None:
         st.markdown("### Mid-term price targets")
         mid_cols = st.columns(3)
         for col, label in zip(mid_cols, ["1 Month", "3 Months", "6 Months"]):
-            result = results[label]
-            view = verdicts[label]
+            result = results.get(label)
+            view = verdicts.get(label)
+            with col:
+                st.markdown(f"**{label.upper()}**")
+                if not result or not view:
+                    st.caption("Forecast unavailable with current provider history")
+                    continue
             raw = view["raw_tilt"]
             target_price = safe_num(result.get("estimate"))
             return_vs_entry = target_price / entry_price - 1 if entry_price > 0 else np.nan
             color = C["green"] if return_vs_entry >= 0 else C["red"]
             display_verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "Not validated"
             with col:
-                st.markdown(f"**{label.upper()}**")
                 st.markdown(f"<div style='font-size:26px;font-weight:800;color:{C['text']}'>{inr(target_price)}</div>", unsafe_allow_html=True)
                 st.markdown(f"<span style='color:{color};font-weight:750'>{pct(return_vs_entry)} vs AI entry</span>", unsafe_allow_html=True)
                 st.caption(f"{display_verdict} · Range {inr(result.get('empirical_low'))} – {inr(result.get('empirical_high'))}")
@@ -2553,7 +2580,7 @@ def render_research_forecasting(symbol: str) -> None:
             st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
         with st.expander("Forecast validation details"):
             all_items = [("Intraday", intraday_result)] if intraday_result is not None else []
-            all_items += [(label, results[label]) for label in horizons]
+            all_items += [(label, results[label]) for label in horizons if results.get(label)]
             for label, result in all_items:
                 st.markdown(f"**{label} · automatically selected model diagnostics**")
                 cols = st.columns(4)
@@ -2561,6 +2588,10 @@ def render_research_forecasting(symbol: str) -> None:
                 cols[1].metric("Baseline MAE", pct(result["baseline_mae"], False))
                 cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
                 cols[3].metric("Holdout observations", f"{result['test_count']:,}")
+        if saved.get("warnings"):
+            with st.expander("Forecast data availability"):
+                for warning_text in saved["warnings"]:
+                    st.write("• " + warning_text)
         st.warning("Forecasts are statistical estimates from historical price data. The long-term cases are heuristic scenarios based on provider-reported fundamentals and price history, not guaranteed returns or personalized investment advice.")
     elif saved and saved.get("key") != forecast_key:
         st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
@@ -2643,14 +2674,9 @@ def render_research_risk(symbol: str) -> None:
     )
     frame = fetch_or_warn(symbol, period) if symbol else None
     if frame is not None:
-        benchmark_name = st.selectbox(
-            "Benchmark",
-            list(INDEXES.keys()),
-            index=0,
-            key=f"sv_research_risk_benchmark_{_slug(symbol)}",
-        )
-        benchmark = get_history(INDEXES[benchmark_name], period)
-        stats = compute_risk(frame, benchmark)
+        # Stock-only risk statistics. Benchmark selection is intentionally hidden
+        # from the Research UI; the volatility, drawdown and return metrics remain.
+        stats = compute_risk(frame, None)
         if not stats:
             empty_state("Not enough valid observations to calculate risk statistics.")
         else:
@@ -2686,8 +2712,8 @@ def render_research_risk(symbol: str) -> None:
 
 
 # ------------------------- PRIMARY NAVIGATION ---------------------------------
-# Three top-level tabs only: Markets, Stocks and Watchlist. Secondary page
-# routing lives in one compact selector beneath the tabs.
+# Three top-level tabs only. Secondary feature dropdowns are intentionally hidden;
+# their underlying page/component code remains in this file for later reintroduction.
 def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
@@ -2710,45 +2736,24 @@ PAGE_TO_PRIMARY = {
     "Settings": "Watchlist",
 }
 
-
-def _current_nav_label(primary: str) -> str:
-    for label, target_page, dashboard_view in NAV_TABS[primary]:
-        if st.session_state.sv_page == target_page:
-            if target_page != "Market Dashboard" or st.session_state.sv_dashboard_view == dashboard_view:
-                return label
-    return NAV_TABS[primary][0][0]
+PRIMARY_DEFAULTS = {
+    "Markets": ("Market Dashboard", "Overview"),
+    "Stocks": ("Explore Stocks", None),
+    "Watchlist": ("Watchlist & Alerts", None),
+}
 
 
 def _set_primary_tab(primary: str) -> None:
+    target_page, dashboard_view = PRIMARY_DEFAULTS[primary]
     st.session_state.sv_primary_tab = primary
-    label, target_page, dashboard_view = NAV_TABS[primary][0]
     st.session_state.sv_page = target_page
     if dashboard_view is not None:
         st.session_state.sv_dashboard_view = dashboard_view
-    st.session_state.sv_subpage_select = label
 
 
-def _apply_subpage_selection() -> None:
-    primary = st.session_state.get("sv_primary_tab", "Markets")
-    selected_label = st.session_state.get("sv_subpage_select")
-    for label, target_page, dashboard_view in NAV_TABS.get(primary, []):
-        if label == selected_label:
-            st.session_state.sv_page = target_page
-            if dashboard_view is not None:
-                st.session_state.sv_dashboard_view = dashboard_view
-            break
-
-
-# Keep the primary tab synchronized with pages opened from global search or
-# internal cross-links elsewhere in the application.
+# Keep the selected top-level tab synchronized with global search and company links.
 current_page = st.session_state.get("sv_page", "Market Dashboard")
-primary = PAGE_TO_PRIMARY.get(current_page, "Markets")
-st.session_state.sv_primary_tab = primary
-expected_label = _current_nav_label(primary)
-if st.session_state.get("sv_subpage_select") not in [item[0] for item in NAV_TABS[primary]]:
-    st.session_state.sv_subpage_select = expected_label
-elif st.session_state.get("sv_subpage_select") != expected_label:
-    st.session_state.sv_subpage_select = expected_label
+st.session_state.sv_primary_tab = PAGE_TO_PRIMARY.get(current_page, "Markets")
 
 # GLOBAL SEARCH · rendered before navigation for app-wide access.
 # Google-style live search with instant suggestions and debounced provider enrichment.
@@ -2947,22 +2952,15 @@ for _column, _tab_name in zip(_tab_columns, ["Markets", "Stocks", "Watchlist"]):
             _set_primary_tab(_tab_name)
             st.rerun()
 
-_subpage_options = [item[0] for item in NAV_TABS[st.session_state.sv_primary_tab]]
-_subpage_col, _context_col = st.columns([2.2, 3.8], gap="medium")
-with _subpage_col:
-    st.selectbox(
-        "Open section",
-        _subpage_options,
-        key="sv_subpage_select",
-        on_change=_apply_subpage_selection,
-        label_visibility="collapsed",
-    )
-with _context_col:
-    st.caption({
-        "Markets": "Indices · sector performance · market heatmap",
-        "Stocks": "Company research · technicals · fundamentals · AI & trading tools",
-        "Watchlist": "Saved stocks · price alerts · research notes · app settings",
-    }[st.session_state.sv_primary_tab])
+# No secondary page dropdowns: each primary tab opens its main workspace.
+# Feature pages remain implemented but are not exposed in the navigation until
+# the user decides to reintroduce a dedicated in-page company research menu.
+_settings_spacer, settings_col = st.columns([7, 1])
+with settings_col:
+    if st.button("⚙ Settings", key="sv_header_settings", help="Application settings", width="stretch"):
+        st.session_state.sv_page = "Settings"
+        st.session_state.sv_primary_tab = "Watchlist"
+        st.rerun()
 
 st.markdown("---")
 
