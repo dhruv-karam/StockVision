@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.13.2"
+APP_VERSION = "4.13.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2797,8 +2797,7 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
             if exchange_value not in {"NSE", "BSE"}:
                 exchange_value = "NSE"
             st.session_state.sv_global_exchange = exchange_value
-            # Keep the Explore Stocks widget in sync when a search result is selected.
-            st.session_state["explore_symbol"] = symbol
+            # The Explore Stocks page reads this global symbol directly.
             st.session_state["sv_explore_exchange"] = exchange_value
             st.session_state["sv_explore_last_symbol"] = symbol
             st.session_state.sv_page = "Explore Stocks"
@@ -3188,7 +3187,12 @@ elif page == "Explore Stocks":
     # company-specific tabs, main price chart/actions, market depth, then the
     # two-column market snapshot and fundamentals. Other app pages remain
     # available from the Stocks navigation menu.
-    raw_symbol = symbol_input("explore_symbol", DEFAULT_SYMBOL)
+    # The global search at the top of the application is the single stock
+    # selector. Do not render a second, redundant "Exchange ticker" input here.
+    try:
+        raw_symbol = normalize_symbol(DEFAULT_SYMBOL)
+    except ValueError:
+        raw_symbol = ""
     if raw_symbol:
         base_symbol = raw_symbol.rsplit(".", 1)[0] if raw_symbol.endswith((".NS", ".BO")) else raw_symbol
         default_exchange = "BSE" if raw_symbol.endswith(".BO") else "NSE"
