@@ -5,12 +5,13 @@ import os
 import re
 import sqlite3
 import warnings
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.request import Request, urlopen
 
-import feedparser
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -383,6 +384,39 @@ def pct(value: Any, signed: bool = True) -> str:
         return f"{number:+.2%}" if signed else f"{number:.2%}"
     except (TypeError, ValueError):
         return "—"
+
+
+def fetch_rss_entries(feed_url: str, limit: int = 20) -> list[dict[str, str]]:
+    """Fetch and parse a standard RSS 2.0 feed using Python's standard library.
+
+    This uses Python standard-library XML parsing, keeping the news page
+    independent of an additional RSS package. Only the feed URL constructed by this application is used.
+    """
+    request = Request(
+        feed_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; STOCKVISION-AI/2.0; +https://streamlit.io)"
+        },
+    )
+    with urlopen(request, timeout=15) as response:
+        payload = response.read(3_000_000)
+
+    root = ET.fromstring(payload)
+    channel = root.find("channel")
+    if channel is None:
+        return []
+
+    entries: list[dict[str, str]] = []
+    for item in channel.findall("item")[: max(0, int(limit))]:
+        source_node = item.find("source")
+        entries.append({
+            "title": (item.findtext("title") or "Untitled headline").strip(),
+            "link": (item.findtext("link") or "").strip(),
+            "published": (item.findtext("pubDate") or "Publication date unavailable").strip(),
+            "source": (source_node.text or "Publisher unavailable").strip()
+                if source_node is not None else "Publisher unavailable",
+        })
+    return entries
 
 
 def short_num(value: Any) -> str:
@@ -1702,8 +1736,7 @@ elif page == "News & Sentiment":
         negative_terms = {"loss", "falls", "drop", "decline", "fraud", "probe", "weak", "downgrade", "crash", "debt", "cuts"}
         try:
             with st.spinner("Fetching publisher headlines…"):
-                feed = feedparser.parse(feed_url)
-            entries = feed.entries[:limit]
+                entries = fetch_rss_entries(feed_url, limit)
             if not entries:
                 st.info("No RSS entries were returned for this query.")
             for entry in entries:
@@ -1712,7 +1745,7 @@ elif page == "News & Sentiment":
                 positive_count = len(words & positive_terms)
                 negative_count = len(words & negative_terms)
                 sentiment = "Positive" if positive_count > negative_count else "Negative" if negative_count > positive_count else "Neutral"
-                source = entry.get("source", {}).get("title", "Publisher unavailable")
+                source = entry.get("source", "Publisher unavailable")
                 with st.container(border=True):
                     left, right = st.columns([5, 1])
                     with left:
