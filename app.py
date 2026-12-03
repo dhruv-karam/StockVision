@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.15.1"
+APP_VERSION = "4.15.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -1551,36 +1551,38 @@ def _chart_identity(fig: go.Figure) -> str:
 
 
 def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
-    """Render a stable chart and discard stale browser-side axis ranges.
+    """Render a stable, non-selectable chart across the entire application.
 
-    Streamlit/Plotly preserve zoom and pan state while a chart keeps the same
-    widget key and ``uirevision``. An old saved x-range can therefore survive a
-    data/timeframe change and leave the actual candles outside the viewport
-    (for example, data from 2024-2026 displayed on a 2000 date axis). Tie both
-    the widget key and UI revision to the actual trace date extent and point
-    count. This remounts only when the chart's underlying data window changes;
-    ordinary reruns retain the user's deliberate zoom.
+    Box/lasso selection and drag-zoom can leave grey selection overlays or a
+    confusing zoom rectangle when users are trying to scroll the page. Disable
+    all drag gestures globally, clear any persisted Plotly selections, and bump
+    the widget/UI revision so charts mounted by earlier versions cannot retain
+    an old interaction state. Hover and the camera/reset controls remain usable.
     """
     global _CHART_RENDER_INDEX
     _CHART_RENDER_INDEX += 1
     explicit_key = kwargs.pop("key", None)
     data_identity = _chart_identity(fig)
+    versioned_identity = f"v4152_{data_identity}"
     if explicit_key:
-        # Include the trace identity in Streamlit's component key so stale
-        # Plotly relayout state from an earlier data window cannot be reused.
-        chart_key = f"{explicit_key}_{data_identity}"
+        # Versioned key remounts charts created before the interaction fix.
+        chart_key = f"{explicit_key}_{versioned_identity}"
     else:
-        chart_key = f"sv_chart_{data_identity}_{_CHART_RENDER_INDEX}"
+        chart_key = f"sv_chart_{versioned_identity}_{_CHART_RENDER_INDEX}"
 
     config = dict(kwargs.pop("config", {}) or {})
     config.update({
         "scrollZoom": False,
         "responsive": True,
         "displaylogo": False,
-        "doubleClick": "reset",
+        "doubleClick": False,
     })
     removed = list(config.get("modeBarButtonsToRemove", []) or [])
-    for button_name in ("pan2d", "select2d", "lasso2d"):
+    # Remove every mode-bar tool that activates a drag-selection or pan/zoom
+    # gesture. Keep camera download, hover, and reset/autoscale controls.
+    for button_name in (
+        "pan2d", "select2d", "lasso2d", "zoom2d", "zoomIn2d", "zoomOut2d",
+    ):
         if button_name not in removed:
             removed.append(button_name)
     config["modeBarButtonsToRemove"] = removed
@@ -1591,25 +1593,21 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
         config["modeBarButtonsToAdd"] = added
 
     height = getattr(fig.layout, "height", None) or 420
-    # Bump the UI revision and make date axes autorange. If the underlying
-    # series changes, the new key/revision guarantees a fresh viewport. If it
-    # does not change, the same key preserves intentional zoom across reruns.
+    # No drag-mode: pointer drags cannot create selection rectangles, pan the
+    # plot, or zoom into a box. Normal browser/page scrolling is unaffected.
     fig.update_layout(
         height=int(height),
         autosize=True,
-        dragmode="zoom",
-        uirevision=f"sv_chart_data_v4_{data_identity}",
+        dragmode=False,
+        selections=[],
+        selectionrevision=f"sv_no_selection_{versioned_identity}",
+        uirevision=f"sv_chart_stable_v4_15_2_{versioned_identity}",
     )
     for axis_name in list(fig.layout):
         if re.fullmatch(r"xaxis\d*", str(axis_name)):
             axis = fig.layout[axis_name]
-            if axis.type == "date":
-                # Keep a range explicitly calculated from current chart data.
-                # Only use autorange when the figure did not provide one.
-                if axis.range is None:
-                    axis.autorange = True
-                else:
-                    axis.autorange = False
+            if axis.type == "date" and axis.range is None:
+                axis.autorange = True
     kwargs.setdefault("width", "stretch")
     return st.plotly_chart(fig, *args, key=chart_key, config=config, **kwargs)
 
