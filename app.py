@@ -4,6 +4,7 @@ import math
 import json
 import os
 import hashlib
+import html as html_lib
 import re
 import sqlite3
 import warnings
@@ -46,7 +47,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.13.8"
+APP_VERSION = "4.14.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -106,6 +107,7 @@ button.search:hover { filter:brightness(1.06); }
   let lastQuerySent = null;
   let currentArgsQuery = '';
   let focused = false;
+  let selectionCollapsed = false;
 
   function sendValue(value) {
     window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setComponentValue', value:value, dataType:'json'}, '*');
@@ -138,6 +140,13 @@ button.search:hover { filter:brightness(1.06); }
     window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setFrameHeight', height:h}, '*');
   }
   function render() {
+    // A selected result stays collapsed across Streamlit component rerenders.
+    // Typing in the input clears this flag and reopens live suggestions.
+    if (selectionCollapsed) {
+      box.classList.remove('open');
+      requestAnimationFrame(updateHeight);
+      return;
+    }
     const matches = filtered();
     box.innerHTML = '';
     selectedIndex = -1;
@@ -166,6 +175,10 @@ button.search:hover { filter:brightness(1.06); }
   }
   function choose(item) {
     input.value = item.label || item.value || '';
+    clearTimeout(queryTimer);
+    lastQuerySent = input.value.trim();
+    selectionCollapsed = true;
+    focused = false;
     box.classList.remove('open');
     updateHeight();
     sendValue({action:'select', item:item, query:input.value});
@@ -174,16 +187,19 @@ button.search:hover { filter:brightness(1.06); }
     const matches = filtered();
     if (matches.length) choose(matches[0]);
     else {
+      clearTimeout(queryTimer);
+      selectionCollapsed = true;
       box.classList.remove('open');
       sendValue({action:'submit', query:input.value.trim()});
     }
   }
   input.addEventListener('input', function () {
+    selectionCollapsed = false;
     render();
     clearTimeout(queryTimer);
     queryTimer = setTimeout(sendQuery, 300);
   });
-  input.addEventListener('focus', function () { focused = true; render(); });
+  input.addEventListener('focus', function () { focused = true; if (!selectionCollapsed) render(); });
   input.addEventListener('blur', function () { focused = false; setTimeout(() => { box.classList.remove('open'); updateHeight(); }, 160); });
   document.addEventListener('mousedown', function(e) { if (!e.target.closest('.wrap')) { box.classList.remove('open'); updateHeight(); } });
   input.addEventListener('keydown', function (e) {
@@ -191,7 +207,7 @@ button.search:hover { filter:brightness(1.06); }
     if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); selectedIndex = Math.min(selectedIndex+1, rows.length-1); rows.forEach((r,i)=>r.classList.toggle('active',i===selectedIndex)); }
     else if (e.key === 'ArrowUp' && rows.length) { e.preventDefault(); selectedIndex = Math.max(selectedIndex-1,0); rows.forEach((r,i)=>r.classList.toggle('active',i===selectedIndex)); }
     else if (e.key === 'Enter') { e.preventDefault(); if (selectedIndex >= 0 && rows[selectedIndex]) rows[selectedIndex].dispatchEvent(new MouseEvent('mousedown',{bubbles:true})); else submit(); }
-    else if (e.key === 'Escape') box.classList.remove('open');
+    else if (e.key === 'Escape') { selectionCollapsed = true; box.classList.remove('open'); updateHeight(); }
   });
   button.addEventListener('click', submit);
 
@@ -199,6 +215,7 @@ button.search:hover { filter:brightness(1.06); }
     const data = event.data || {};
     if (data.type !== 'streamlit:render') return;
     const args = data.args || {};
+    selectionCollapsed = Boolean(args.collapsed);
     options = Array.isArray(args.options) ? args.options : [];
     const requestedQuery = args.query || '';
     currentArgsQuery = requestedQuery;
@@ -437,6 +454,20 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-watch-price {{font-family:'DM Mono',monospace;font-weight:700;text-align:right;font-size:13px;}}
 .sv-watch-change {{font-family:'DM Mono',monospace;text-align:right;font-size:11px;margin-top:3px;}}
 .sv-search-top {{margin-bottom:12px;}}
+.sv-index-card {{
+ background:linear-gradient(145deg,#172231 0%,#111a26 100%);
+ border:1px solid #2b3a4d; border-left:3px solid var(--sv-index-accent,#3b9ed8);
+ border-radius:13px; padding:13px 15px 12px; min-height:112px;
+ box-shadow:0 5px 16px rgba(0,0,0,.14); transition:border-color .15s ease,transform .15s ease;
+}}
+.sv-index-card:hover {{border-color:#47708d; transform:translateY(-1px);}}
+.sv-index-card-name {{color:#9aadc1;font-size:10px;font-weight:850;letter-spacing:.095em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
+.sv-index-card-value {{color:#f0f5fb;font-family:'DM Mono',monospace;font-weight:650;font-size:1.45rem;line-height:1.25;margin-top:8px;white-space:nowrap;}}
+.sv-index-card-change {{display:inline-flex;align-items:center;gap:4px;border-radius:20px;padding:3px 8px;margin-top:7px;font-family:'DM Mono',monospace;font-size:11px;font-weight:700;}}
+.sv-index-card-change.positive {{color:#55d6a5;background:rgba(53,174,126,.14);}}
+.sv-index-card-change.negative {{color:#e99aa1;background:rgba(196,96,111,.14);}}
+.sv-index-card-change.neutral {{color:#b3c0ce;background:rgba(135,151,170,.14);}}
+.sv-index-card-note {{color:#8293a7;font-size:10px;margin-top:6px;}}
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
 .sv-brand span {{ color:var(--sv-accent); }}
@@ -841,6 +872,21 @@ def save_display_unit(value: str) -> None:
     unit = value if value in {"Cr", "Mn", "Bn"} else "Cr"
     with db_connection() as con:
         con.execute("INSERT INTO app_settings(setting_key,setting_value) VALUES('display_unit',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (unit,))
+
+
+def get_app_setting(setting_key: str, default: str = "") -> str:
+    with db_connection() as con:
+        row = con.execute("SELECT setting_value FROM app_settings WHERE setting_key=?", (str(setting_key),)).fetchone()
+    return str(row[0]) if row else default
+
+
+def save_app_setting(setting_key: str, value: str) -> None:
+    with db_connection() as con:
+        con.execute(
+            "INSERT INTO app_settings(setting_key,setting_value) VALUES(?,?) "
+            "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+            (str(setting_key), str(value)),
+        )
 
 if "sv_display_unit" not in st.session_state:
     st.session_state.sv_display_unit = get_display_unit()
@@ -2856,6 +2902,7 @@ with control_cols[0]:
     live_search_event = sv_live_search_component(
         options=search_options,
         query=search_query,
+        collapsed=bool(st.session_state.get("sv_live_search_collapsed", False)),
         key="sv_live_search_component",
         default=None,
     )
@@ -2863,19 +2910,23 @@ with control_cols[0]:
     if isinstance(live_search_event, dict):
         action = live_search_event.get("action")
         event_query = str(live_search_event.get("query", "")).strip()
-        if action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
-            st.session_state["sv_live_search_query"] = event_query
-            st.rerun()
+        if action == "query":
+            st.session_state["sv_live_search_collapsed"] = False
+            if event_query != st.session_state.get("sv_live_search_query", ""):
+                st.session_state["sv_live_search_query"] = event_query
+                st.rerun()
         elif action in {"select", "submit"}:
             event_key = (action, event_query, str((live_search_event.get("item") or {}).get("value", "")))
             if st.session_state.get("sv_live_search_processed") != event_key:
                 st.session_state["sv_live_search_processed"] = event_key
                 if action == "select" and isinstance(live_search_event.get("item"), dict):
+                    st.session_state["sv_live_search_collapsed"] = True
                     item = live_search_event["item"]
                     st.session_state["sv_live_search_query"] = str(item.get("label") or event_query)
                     route_live_search_selection(item)
                     st.rerun()
                 elif event_query:
+                    st.session_state["sv_live_search_collapsed"] = True
                     resolved = resolve_company_or_index(event_query)
                     if resolved and resolved[0] == "company":
                         route_live_search_selection({"type": "company", "symbol": resolved[1], "value": resolved[1], "label": event_query})
@@ -2972,25 +3023,102 @@ if page == "Market Dashboard":
         unsafe_allow_html=True,
     )
 
-    snapshot_names = ["NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX"]
-    index_results: list[tuple[str, pd.DataFrame]] = []
-    for index_name in snapshot_names:
+    # Customisable benchmark cards: choose up to eight and persist their order.
+    default_index_cards = [
+        "NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX",
+        "NIFTY NEXT 50", "NIFTY AUTO", "NIFTY PHARMA", "NIFTY FMCG",
+    ]
+    index_card_options = [
+        name for group in INDEX_CATALOG.values() for name, symbol in group.items()
+        if symbol and "OFFICIAL INDEX" not in name.upper()
+    ]
+    saved_cards_setting = get_app_setting("market_index_cards_v1", "")
+    if saved_cards_setting:
+        try:
+            saved_cards_raw = json.loads(saved_cards_setting)
+            saved_cards = [name for name in saved_cards_raw if name in index_card_options][:8]
+        except Exception:
+            saved_cards = [name for name in default_index_cards if name in index_card_options][:8]
+    else:
+        saved_cards = [name for name in default_index_cards if name in index_card_options][:8]
+    if "sv_market_index_card_selection" not in st.session_state:
+        st.session_state["sv_market_index_card_selection"] = saved_cards
+
+    section("Market indices", "Choose up to eight indices and arrange their cards in your preferred order. Green shows gains, coral shows losses, and grey shows neutral or unavailable quotes.")
+    with st.expander("＋ Customize index cards", expanded=False):
+        selected_card_names = st.multiselect(
+            "Select indices (maximum 8)",
+            options=index_card_options,
+            max_selections=8,
+            key="sv_market_index_card_selection",
+            help="Choose up to eight broad-market, sectoral or thematic indices.",
+        )
+        selected_card_names = [name for name in selected_card_names if name in index_card_options][:8]
+        # Preserve the existing order, append newly selected indices, and remove deselected ones.
+        ordered_cards = [name for name in saved_cards if name in selected_card_names]
+        ordered_cards.extend(name for name in selected_card_names if name not in ordered_cards)
+        if ordered_cards != saved_cards:
+            save_app_setting("market_index_cards_v1", json.dumps(ordered_cards))
+            saved_cards = ordered_cards
+        if len(ordered_cards) > 1:
+            st.caption("Move cards up or down to change their dashboard position.")
+            for pos, name in enumerate(list(ordered_cards)):
+                move_cols = st.columns([5, 0.65, 0.65], vertical_alignment="center")
+                move_cols[0].markdown(f"**{pos + 1}. {name}**")
+                if move_cols[1].button("↑", key=f"sv_idx_up_{_slug(name)}", disabled=(pos == 0), help="Move up"):
+                    new_order = list(ordered_cards)
+                    new_order[pos - 1], new_order[pos] = new_order[pos], new_order[pos - 1]
+                    save_app_setting("market_index_cards_v1", json.dumps(new_order))
+                    st.rerun()
+                if move_cols[2].button("↓", key=f"sv_idx_down_{_slug(name)}", disabled=(pos == len(ordered_cards) - 1), help="Move down"):
+                    new_order = list(ordered_cards)
+                    new_order[pos + 1], new_order[pos] = new_order[pos], new_order[pos + 1]
+                    save_app_setting("market_index_cards_v1", json.dumps(new_order))
+                    st.rerun()
+        if not ordered_cards:
+            st.caption("Select at least one index to show dashboard cards.")
+
+    # Use persisted order after any selection update. A selected index remains visible
+    # even when its quote is temporarily unavailable; its card shows an explicit status.
+    try:
+        current_cards = json.loads(get_app_setting("market_index_cards_v1", json.dumps(saved_cards)))
+        current_cards = [name for name in current_cards if name in index_card_options][:8]
+    except Exception:
+        current_cards = saved_cards
+    if not current_cards:
+        current_cards = selected_card_names if "selected_card_names" in locals() else saved_cards
+
+    accent_palette = ["#38b8dc", "#3fc39b", "#8d83e8", "#d6a64f", "#4d9bd8", "#c17cc8", "#50b5b0", "#91a3b8"]
+    card_cols = st.columns(4, gap="small")
+    for idx, index_name in enumerate(current_cards):
         ticker = INDEXES.get(index_name)
         frame = get_history(ticker, "5d") if ticker else pd.DataFrame()
-        if not frame.empty:
-            index_results.append((index_name, frame))
-
-    section("Benchmark snapshot", "Latest available provider observations; timestamps can differ by instrument.")
-    if index_results:
-        columns = st.columns(min(4, len(index_results)))
-        for column, (name, frame) in zip(columns, index_results):
-            last = float(frame.Close.iloc[-1])
-            prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
-            change = last / prior - 1 if prior else np.nan
-            with column:
-                column.metric(name, nfmt(last), pct(change))
-    else:
-        empty_state("Benchmark observations are unavailable from the current provider.")
+        if frame is not None and not frame.empty and len(frame) > 0:
+            last = safe_num(frame.Close.iloc[-1])
+            prior = safe_num(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
+            change = last / prior - 1 if np.isfinite(last) and np.isfinite(prior) and prior > 0 else np.nan
+        else:
+            last, change = np.nan, np.nan
+        if np.isfinite(change) and change > 0:
+            change_class, arrow = "positive", "↑"
+            change_label = f"{arrow} {change * 100:+.2f}%"
+        elif np.isfinite(change) and change < 0:
+            change_class, arrow = "negative", "↓"
+            change_label = f"{arrow} {change * 100:.2f}%"
+        elif np.isfinite(change):
+            change_class, change_label = "neutral", "— 0.00%"
+        else:
+            change_class, change_label = "neutral", "Quote unavailable"
+        accent = accent_palette[idx % len(accent_palette)]
+        card_html = (
+            f"<div class='sv-index-card' style='--sv-index-accent:{accent}'>"
+            f"<div class='sv-index-card-name'>{html_lib.escape(index_name)}</div>"
+            f"<div class='sv-index-card-value'>{nfmt(last) if np.isfinite(last) else '—'}</div>"
+            f"<span class='sv-index-card-change {change_class}'>{change_label}</span>"
+            f"</div>"
+        )
+        with card_cols[idx % 4]:
+            st.markdown(card_html, unsafe_allow_html=True)
 
     dashboard_view = st.radio(
         "Dashboard section",
@@ -3000,7 +3128,7 @@ if page == "Market Dashboard":
         label_visibility="collapsed",
     )
     if dashboard_view == "Overview":
-        panel("Market performance", "Select the indices to compare. Each selected series is normalized to 100 at the start of the period.")
+        panel("Market performance", "Compare percentage gains and losses from the first available observation in the selected period.")
         all_comparable = [
             name for group in INDEX_CATALOG.values() for name, symbol in group.items()
             if symbol and "OFFICIAL INDEX" not in name.upper()
@@ -3019,25 +3147,44 @@ if page == "Market Dashboard":
         )
         overview_period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y"}
         overview_series: dict[str, pd.Series] = {}
+        latest_rows = []
         for index_name in selected_overview_indexes:
             index_ticker = INDEXES.get(index_name)
             if not index_ticker:
                 continue
             index_history = get_history(index_ticker, overview_period_map[overview_period])
-            if not index_history.empty and len(index_history) > 1:
-                overview_series[index_name] = index_history.Close / float(index_history.Close.iloc[0]) * 100
+            if index_history is None or index_history.empty or len(index_history) < 2:
+                continue
+            closes = pd.to_numeric(index_history["Close"], errors="coerce")
+            closes = closes.replace([np.inf, -np.inf], np.nan).dropna()
+            closes = closes[closes > 0]
+            if len(closes) < 2:
+                continue
+            base_close = float(closes.iloc[0])
+            period_change = ((closes / base_close) - 1.0) * 100.0
+            period_change.name = index_name
+            overview_series[index_name] = period_change
+            latest_rows.append({
+                "Index": index_name,
+                "Period change": float(period_change.iloc[-1]),
+                "Latest close": float(closes.iloc[-1]),
+                "First observation": pd.Timestamp(closes.index[0]).strftime("%d %b %Y"),
+            })
         if overview_series:
-            render_chart(
-                line_chart(overview_series, f"Index comparison · {overview_period} · start = 100", "Indexed performance"),
-                width="stretch",
+            comparison_fig = line_chart(
+                overview_series,
+                f"Index comparison · {overview_period} · percentage change",
+                "Change (%)",
             )
-            latest_rows = []
-            for index_name, values in overview_series.items():
-                latest_rows.append({"Index": index_name, "Period return": float(values.iloc[-1] / 100 - 1), "Latest indexed value": float(values.iloc[-1])})
-            latest_summary = pd.DataFrame(latest_rows).sort_values("Period return", ascending=False)
+            comparison_fig.update_yaxes(ticksuffix="%", zeroline=True, zerolinecolor=C["border"])
+            for trace in comparison_fig.data:
+                trace_label = html_lib.escape(str(trace.name or "Index"))
+                trace.hovertemplate = f"%{{x|%d %b %Y}}<br>{trace_label}: %{{y:+.2f}}%<extra></extra>"
+            render_chart(comparison_fig, width="stretch")
+            latest_summary = pd.DataFrame(latest_rows).sort_values("Period change", ascending=False)
             st.dataframe(latest_summary, width="stretch", hide_index=True, column_config={
-                "Period return": st.column_config.NumberColumn(format="%.2f%%"),
-                "Latest indexed value": st.column_config.NumberColumn(format="%.2f"),
+                "Period change": st.column_config.NumberColumn(format="%.2f%%"),
+                "Latest close": st.column_config.NumberColumn(format="%.2f"),
             })
         elif selected_overview_indexes:
             st.info("No price history was returned for the selected indices and period.")
