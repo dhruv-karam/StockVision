@@ -175,6 +175,24 @@ footer {{ visibility:hidden; }}
     unsafe_allow_html=True,
 )
 
+# The product has no sidebar: hide the sidebar rail and its expand/collapse
+# controls as well as removing all sidebar widgets from the Python layout.
+st.markdown(
+    """<style>
+    [data-testid="stSidebar"],
+    [data-testid="stSidebarCollapsedControl"],
+    [data-testid="collapsedControl"] {
+        display: none !important;
+        width: 0 !important;
+        min-width: 0 !important;
+    }
+    [data-testid="stAppViewContainer"] > .main {
+        margin-left: 0 !important;
+    }
+    </style>""",
+    unsafe_allow_html=True,
+)
+
 
 # ------------------------------- DATABASE ------------------------------------
 @contextmanager
@@ -786,7 +804,7 @@ if "sv_nav_group" not in st.session_state:
         "MARKET",
     )
 
-if "sv_nav_group" not in NAV_GROUPS:
+if st.session_state.sv_nav_group not in NAV_GROUPS:
     st.session_state.sv_nav_group = "MARKET"
 
 # Remember the most recently opened page in each workspace.
@@ -860,45 +878,46 @@ for _start in range(0, len(selected_pages), 4):
 st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
 st.markdown("---")
 
-# Sidebar contains only utility preferences; all navigation stays above.
-with st.sidebar:
-    st.markdown(
-        "<div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
-        "<div class='sv-tagline'>APP PREFERENCES</div>",
-        unsafe_allow_html=True,
-    )
-    st.markdown("---")
-    st.caption("QUICK TICKER")
-    quick_ticker = st.text_input(
-        "Ticker",
-        value=st.session_state.sv_global_symbol,
-        key="sv_quick_ticker",
-        label_visibility="collapsed",
-        placeholder="NSE ticker",
-    )
-    if st.button("Apply ticker", width="stretch"):
-        try:
-            st.session_state.sv_global_symbol = normalize_symbol(quick_ticker).replace(".NS", "")
-            st.success("Quick ticker updated.")
-            st.rerun()
-        except ValueError as exc:
-            st.error(str(exc))
+# Global utility controls live in the main page. There is no sidebar.
+control_cols = st.columns([2.1, 1.2, 1.0], gap="medium")
+with control_cols[0]:
+    ticker_input_col, ticker_button_col = st.columns([3.0, 1.0], gap="small")
+    with ticker_input_col:
+        quick_ticker = st.text_input(
+            "Research ticker",
+            value=st.session_state.sv_global_symbol,
+            key="sv_global_ticker_input",
+            placeholder="NSE ticker",
+        )
+    with ticker_button_col:
+        st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
+        if st.button("Apply", key="sv_apply_global_ticker", width="stretch"):
+            try:
+                st.session_state.sv_global_symbol = normalize_symbol(quick_ticker).replace(".NS", "")
+                st.toast("Research ticker updated", icon="✅")
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
 
-    st.markdown("---")
-    st.caption("APPEARANCE")
+with control_cols[1]:
     theme_choice = st.radio(
-        "Theme",
+        "Appearance",
         ["Dark", "Light"],
         index=0 if DARK else 1,
         horizontal=True,
-        label_visibility="collapsed",
         key="sv_theme_radio",
     )
     if theme_choice != st.session_state.sv_theme:
         st.session_state.sv_theme = theme_choice
         st.rerun()
-    st.markdown("---")
-    st.caption("Read-only market research · No broker order placement")
+
+with control_cols[2]:
+    st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
+    st.markdown(
+        "<span class='sv-pill'>READ-ONLY RESEARCH</span>",
+        unsafe_allow_html=True,
+    )
+
 
 page = st.session_state.sv_page
 DEFAULT_SYMBOL = st.session_state.sv_global_symbol
