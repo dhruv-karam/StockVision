@@ -774,21 +774,51 @@ with st.sidebar:
     st.markdown("<span class='sv-pill'>PUBLIC DATA MODE</span>", unsafe_allow_html=True)
     st.caption("Read-only market research · No broker order placement")
 
-    for group_name, group_pages in NAV_GROUPS.items():
-        st.markdown(
-            f"<div class='sv-eyebrow' style='margin:17px 0 6px'>{group_name}</div>",
-            unsafe_allow_html=True,
-        )
-        for item in group_pages:
-            is_active = st.session_state.sv_page == item
-            if st.button(
-                ("▸  " if is_active else "　 ") + item,
-                key=f"nav_{item}",
-                type="primary" if is_active else "secondary",
-                width="stretch",
-            ):
-                st.session_state.sv_page = item
-                st.rerun()
+    # Compact two-level navigation: choose a workspace, then a page.
+    # This replaces 14 stacked navigation buttons with two controls.
+    group_names = list(NAV_GROUPS.keys())
+    active_group = next(
+        (name for name, pages in NAV_GROUPS.items()
+         if st.session_state.sv_page in pages),
+        group_names[0],
+    )
+
+    if "sv_nav_group" not in st.session_state:
+        st.session_state.sv_nav_group = active_group
+
+    st.markdown(
+        "<div class='sv-eyebrow' style='margin:17px 0 6px'>WORKSPACE</div>",
+        unsafe_allow_html=True,
+    )
+    selected_group = st.selectbox(
+        "Workspace",
+        group_names,
+        index=group_names.index(st.session_state.sv_nav_group)
+        if st.session_state.sv_nav_group in group_names else 0,
+        key="sv_nav_group",
+        label_visibility="collapsed",
+    )
+
+    group_pages = NAV_GROUPS[selected_group]
+    if st.session_state.sv_page not in group_pages:
+        st.session_state.sv_page = group_pages[0]
+
+    # Separate page keys preserve each workspace's last selected page.
+    page_key = "sv_nav_page_" + re.sub(r"[^a-z0-9]+", "_", selected_group.lower()).strip("_")
+    if page_key not in st.session_state:
+        st.session_state[page_key] = st.session_state.sv_page
+    if st.session_state[page_key] not in group_pages:
+        st.session_state[page_key] = group_pages[0]
+
+    selected_page = st.selectbox(
+        "Page",
+        group_pages,
+        index=group_pages.index(st.session_state[page_key]),
+        key=page_key,
+        label_visibility="collapsed",
+    )
+    st.session_state.sv_page = selected_page
+    st.caption(f"{len(group_pages)} pages in {selected_group.lower()} workspace")
 
     st.markdown("---")
     st.caption("QUICK TICKER")
