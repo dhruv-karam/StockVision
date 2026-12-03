@@ -39,10 +39,10 @@ st.set_page_config(
     page_title="STOCKVISION AI | Equity Intelligence",
     page_icon="◈",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
-APP_VERSION = "4.2.0"
+APP_VERSION = "4.3.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -322,11 +322,36 @@ PAGES = [
     "AI Stock Scanner", "Watchlist & Alerts", "News & Sentiment", "Settings",
 ]
 
-NAV_GROUPS = {
-    "MARKET": ["Market Dashboard", "Explore Stocks"],
-    "ANALYSIS": ["Technical Analysis", "Fundamental Analysis", "Company Comparison"],
-    "QUANT & DECISIONS": ["AI Forecasting", "Valuation Centre", "Risk Analysis", "Trading Planner", "AI Stock Scanner"],
-    "WORKSPACE": ["Watchlist & Alerts", "News & Sentiment", "Settings"],
+# Six simple navigation groups. Dashboard subviews are routed through the
+# existing Market Dashboard page so the original data/features remain intact.
+NAV_SECTIONS = {
+    "Dashboard": [
+        ("Market overview", "Market Dashboard", "Overview"),
+    ],
+    "Markets": [
+        ("Indices & sectors", "Market Dashboard", "Index performance"),
+        ("Market heatmap", "Market Dashboard", "Market heatmap"),
+    ],
+    "Stocks": [
+        ("Explore stocks", "Explore Stocks", None),
+        ("Company comparison", "Company Comparison", None),
+    ],
+    "Analysis": [
+        ("Technical analysis", "Technical Analysis", None),
+        ("Fundamental analysis", "Fundamental Analysis", None),
+    ],
+    "AI & Trading Tools": [
+        ("AI forecasting", "AI Forecasting", None),
+        ("Valuation centre", "Valuation Centre", None),
+        ("Risk analysis", "Risk Analysis", None),
+        ("Trading planner", "Trading Planner", None),
+        ("AI stock scanner", "AI Stock Scanner", None),
+    ],
+    "Workspace": [
+        ("Watchlist & alerts", "Watchlist & Alerts", None),
+        ("News & sentiment", "News & Sentiment", None),
+        ("Settings", "Settings", None),
+    ],
 }
 
 # ------------------------------- THEME ---------------------------------------
@@ -415,10 +440,13 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-mono {{ font-family:'DM Mono',monospace; }}
 
 .sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:13px 0 8px; }}
-div[class*="st-key-sv_group_tab_"] button {{ min-height:3.1rem; border-radius:10px; font-size:.82rem; letter-spacing:.035em; background:var(--sv-surface); color:var(--sv-text); border:1px solid var(--sv-border); }}
-div[class*="st-key-sv_group_tab_"] button[kind="primary"] {{ background:var(--sv-accent); color:#06140F; border-color:var(--sv-accent); }}
-div[class*="st-key-sv_page_tab_"] button {{ min-height:2.65rem; border-radius:9px; font-size:.75rem; white-space:normal; background:var(--sv-surface2); color:var(--sv-text); border:1px solid var(--sv-border); }}
-div[class*="st-key-sv_page_tab_"] button[kind="primary"] {{ background:var(--sv-accent); color:#06140F; border-color:var(--sv-accent); }}
+[data-testid="stSidebar"] {{ min-width:245px; max-width:285px; }}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap:.35rem; }}
+[data-testid="stSidebar"] .stButton>button {{ min-height:2.25rem; justify-content:flex-start; text-align:left; border-radius:8px; font-size:.82rem; padding:.35rem .65rem; }}
+[data-testid="stSidebar"] [data-testid="stExpander"] {{ background:transparent; border:1px solid var(--sv-border); border-radius:9px; }}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary {{ font-weight:800; letter-spacing:.015em; }}
+[data-testid="stPlotlyChart"] {{ width:100% !important; min-width:0 !important; contain:layout paint; }}
+[data-testid="stPlotlyChart"] > div {{ width:100% !important; min-width:0 !important; }}
 
 footer {{ visibility:hidden; }}
 #MainMenu {{ visibility:hidden; }}
@@ -426,25 +454,6 @@ footer {{ visibility:hidden; }}
 """,
     unsafe_allow_html=True,
 )
-
-# The product has no sidebar: hide the sidebar rail and its expand/collapse
-# controls as well as removing all sidebar widgets from the Python layout.
-st.markdown(
-    """<style>
-    [data-testid="stSidebar"],
-    [data-testid="stSidebarCollapsedControl"],
-    [data-testid="collapsedControl"] {
-        display: none !important;
-        width: 0 !important;
-        min-width: 0 !important;
-    }
-    [data-testid="stAppViewContainer"] > .main {
-        margin-left: 0 !important;
-    }
-    </style>""",
-    unsafe_allow_html=True,
-)
-
 
 # ------------------------------- DATABASE ------------------------------------
 @contextmanager
@@ -882,9 +891,49 @@ def find_yahoo_equity_symbols(query: str) -> list[tuple[str, str]]:
         return []
 
 
+_CHART_RENDER_INDEX = 0
+
+def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
+    """Render Plotly charts with stable sizing and no accidental scroll zoom.
+
+    Scroll remains page scrolling; deliberate zoom/pan is available from the
+    Plotly mode bar. A stable key/uirevision keeps the chart from jumping back
+    to its initial view after ordinary Streamlit reruns.
+    """
+    global _CHART_RENDER_INDEX
+    _CHART_RENDER_INDEX += 1
+    chart_key = kwargs.pop("key", f"sv_stable_chart_{_CHART_RENDER_INDEX}")
+    config = dict(kwargs.pop("config", {}) or {})
+    config.update({
+        "scrollZoom": False,
+        "responsive": True,
+        "displaylogo": False,
+        "doubleClick": "reset",
+    })
+    # Keep an explicit reset control in the Plotly toolbar for Cartesian charts.
+    if config.get("displayModeBar", True):
+        config.setdefault("modeBarButtonsToAdd", ["resetScale2d"])
+    title = ""
+    try:
+        title = str(fig.layout.title.text or "")
+    except Exception:
+        pass
+    height = getattr(fig.layout, "height", None) or 420
+    current_uirevision = getattr(fig.layout, "uirevision", None)
+    fig.update_layout(
+        height=int(height),
+        autosize=False,
+        uirevision=current_uirevision or (title.strip() or chart_key),
+    )
+    kwargs.setdefault("width", "stretch")
+    return st.plotly_chart(fig, *args, key=chart_key, config=config, **kwargs)
+
+
 def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.Figure:
     fig.update_layout(
         height=height,
+        autosize=False,
+        uirevision=str(fig.layout.title.text or "stockvision-chart") if fig.layout.title else "stockvision-chart",
         template=PLOT_TEMPLATE,
         paper_bgcolor=C["surface"],
         plot_bgcolor=C["surface"],
@@ -1616,96 +1665,64 @@ def safe_num(value: Any) -> float:
         return np.nan
 
 
-# ------------------------- MAIN-PAGE NAVIGATION ------------------------------
-# Navigation is deliberately rendered in the main page, not in the sidebar.
-# Workspace buttons act as top-level tabs; page buttons act as the second row.
-# No dropdowns are used for navigation.
-
+# ------------------------- PRIMARY NAVIGATION ---------------------------------
+# Compact, grouped sidebar: six sections with direct links to existing pages.
 def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
+if "sv_dashboard_view" not in st.session_state:
+    st.session_state.sv_dashboard_view = "Overview"
 
-if "sv_nav_group" not in st.session_state:
-    st.session_state.sv_nav_group = next(
-        (group for group, pages in NAV_GROUPS.items()
-         if st.session_state.sv_page in pages),
-        "MARKET",
+
+def _active_navigation_item() -> tuple[str, str]:
+    for section_name, items in NAV_SECTIONS.items():
+        for label, target_page, dashboard_view in items:
+            if st.session_state.sv_page == target_page:
+                if target_page != "Market Dashboard" or st.session_state.sv_dashboard_view == dashboard_view:
+                    return section_name, label
+    return "Dashboard", "Market overview"
+
+
+active_section, active_nav_label = _active_navigation_item()
+with st.sidebar:
+    st.markdown(
+        "<div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
+        "<div class='sv-tagline'>INDIAN EQUITY RESEARCH</div>",
+        unsafe_allow_html=True,
     )
-
-if st.session_state.sv_nav_group not in NAV_GROUPS:
-    st.session_state.sv_nav_group = "MARKET"
-
-# Remember the most recently opened page in each workspace.
-for _group_name, _group_pages in NAV_GROUPS.items():
-    _memory_key = "sv_last_page_" + _slug(_group_name)
-    if st.session_state.get(_memory_key) not in _group_pages:
-        st.session_state[_memory_key] = (
-            st.session_state.sv_page
-            if st.session_state.sv_page in _group_pages
-            else _group_pages[0]
-        )
+    st.markdown("---")
+    st.caption("MAIN MENU")
+    for _section_name, _items in NAV_SECTIONS.items():
+        with st.expander(_section_name, expanded=(_section_name == active_section)):
+            for _label, _target_page, _dashboard_view in _items:
+                _is_active = (
+                    st.session_state.sv_page == _target_page
+                    and (_target_page != "Market Dashboard" or st.session_state.sv_dashboard_view == _dashboard_view)
+                )
+                if st.button(
+                    ("●  " if _is_active else "　 ") + _label,
+                    key=f"sv_sidebar_{_slug(_section_name)}_{_slug(_label)}",
+                    type="primary" if _is_active else "secondary",
+                    width="stretch",
+                ):
+                    st.session_state.sv_page = _target_page
+                    if _dashboard_view is not None:
+                        st.session_state.sv_dashboard_view = _dashboard_view
+                    st.rerun()
+    st.markdown("---")
+    st.caption("PUBLIC DATA MODE · READ-ONLY RESEARCH")
 
 # Main-page product masthead.
 st.markdown(
-    "<div style='display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:18px'>"
+    "<div style='display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
     "<div><div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
     f"<div class='sv-tagline'>{APP_TAGLINE}</div></div>"
     "<div style='text-align:right'><span class='sv-pill'>PUBLIC DATA MODE</span> "
     f"<div class='sv-tagline'>{DATA_SOURCE} · v{APP_VERSION}</div></div></div>",
     unsafe_allow_html=True,
 )
+st.caption(f"{active_section}  /  {active_nav_label}")
 
-# Workspace tabs: large clickable buttons across the top of the main page.
-workspace_names = list(NAV_GROUPS.keys())
-workspace_columns = st.columns(len(workspace_names), gap="small")
-for _column, _workspace in zip(workspace_columns, workspace_names):
-    with _column:
-        _is_active = st.session_state.sv_nav_group == _workspace
-        if st.button(
-            _workspace,
-            key="sv_group_tab_" + _slug(_workspace),
-            type="primary" if _is_active else "secondary",
-            width="stretch",
-        ):
-            st.session_state.sv_nav_group = _workspace
-            st.session_state.sv_page = st.session_state[
-                "sv_last_page_" + _slug(_workspace)
-            ]
-            st.rerun()
-
-selected_group = st.session_state.sv_nav_group
-selected_pages = NAV_GROUPS[selected_group]
-page_memory_key = "sv_last_page_" + _slug(selected_group)
-
-if st.session_state.sv_page not in selected_pages:
-    remembered_page = st.session_state.get(page_memory_key)
-    st.session_state.sv_page = remembered_page if remembered_page in selected_pages else selected_pages[0]
-    st.session_state[page_memory_key] = st.session_state.sv_page
-
-# Individual pages appear as a second horizontal tab strip.
-st.markdown(
-    "<div class='sv-nav-caption'>" + selected_group + " / SELECT A PAGE</div>",
-    unsafe_allow_html=True,
-)
-
-# Use up to four page tabs per row so labels remain readable on smaller screens.
-for _start in range(0, len(selected_pages), 4):
-    _page_chunk = selected_pages[_start:_start + 4]
-    _page_columns = st.columns(len(_page_chunk), gap="small")
-    for _column, _page_name in zip(_page_columns, _page_chunk):
-        with _column:
-            _page_active = st.session_state.sv_page == _page_name
-            if st.button(
-                _page_name,
-                key="sv_page_tab_" + _slug(_page_name),
-                type="primary" if _page_active else "secondary",
-                width="stretch",
-            ):
-                st.session_state.sv_page = _page_name
-                st.session_state[page_memory_key] = _page_name
-                st.rerun()
-
-st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
 st.markdown("---")
 
 # Google-style global search with instant client filtering and debounced Yahoo enrichment.
@@ -1785,23 +1802,18 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         symbol = str(item.get("symbol") or item.get("value") or "")
         if symbol:
             st.session_state.sv_global_symbol = symbol.replace(".NS", "").replace(".BO", "")
-            st.session_state.sv_nav_group = "MARKET"
             st.session_state.sv_page = "Explore Stocks"
-            st.session_state["sv_last_page_market"] = "Explore Stocks"
     elif item_type == "index":
         index_name = str(item.get("value") or item.get("label") or "")
         st.session_state["sv_dashboard_index_pick"] = [index_name]
         st.session_state["sv_dashboard_index_search_name"] = index_name
-        st.session_state.sv_nav_group = "MARKET"
         st.session_state.sv_page = "Market Dashboard"
-        st.session_state["sv_last_page_market"] = "Market Dashboard"
+        st.session_state.sv_dashboard_view = "Index performance"
     else:
         query = str(item.get("value") or item.get("label") or "")
         st.session_state["sv_news_search_query"] = query
         st.session_state["news_query_input"] = query
-        st.session_state.sv_nav_group = "WORKSPACE"
         st.session_state.sv_page = "News & Sentiment"
-        st.session_state["sv_last_page_workspace"] = "News & Sentiment"
 
 
 control_cols = st.columns([3.0, 0.9, 0.8], gap="medium")
@@ -1858,9 +1870,7 @@ with control_cols[0]:
                                 pass
                         st.session_state["sv_news_search_query"] = event_query
                         st.session_state["news_query_input"] = event_query
-                        st.session_state.sv_nav_group = "WORKSPACE"
                         st.session_state.sv_page = "News & Sentiment"
-                        st.session_state["sv_last_page_workspace"] = "News & Sentiment"
                         st.session_state["sv_live_search_query"] = event_query
                         st.rerun()
 
@@ -1910,8 +1920,14 @@ if page == "Market Dashboard":
     else:
         empty_state("Benchmark observations are unavailable from the current provider.")
 
-    tab_overview, tab_performance, tab_heatmap = st.tabs(["Overview", "Index performance", "Market heatmap"])
-    with tab_overview:
+    dashboard_view = st.radio(
+        "Dashboard section",
+        ["Overview", "Index performance", "Market heatmap"],
+        horizontal=True,
+        key="sv_dashboard_view",
+        label_visibility="collapsed",
+    )
+    if dashboard_view == "Overview":
         left, right = st.columns([1.45, 1], gap="large")
         with left:
             panel("Tracked market", "Daily close and percentage change for your saved watchlist or default sample universe.")
@@ -1949,7 +1965,7 @@ if page == "Market Dashboard":
                 if not frame.empty:
                     relative[name] = frame.Close / frame.Close.iloc[0] * 100
             if relative:
-                st.plotly_chart(line_chart(relative, "Benchmark comparison · indexed to 100"), width="stretch")
+                render_chart(line_chart(relative, "Benchmark comparison · indexed to 100"), width="stretch")
             else:
                 empty_state("Benchmark history is currently unavailable.")
         st.markdown("---")
@@ -1975,7 +1991,7 @@ if page == "Market Dashboard":
         else:
             st.info("Market breadth is unavailable because the tracked sample returned no valid observations.")
 
-    with tab_performance:
+    elif dashboard_view == "Index performance":
         panel("Index performance explorer", "Search across broad-market, banking, sectoral and thematic indices.")
         category_options_list = ["All categories"] + list(INDEX_CATALOG.keys())
         category = st.selectbox("Index category", category_options_list, key="dashboard_index_category")
@@ -2022,7 +2038,7 @@ if page == "Market Dashboard":
                     "Data symbol": ticker,
                 })
         if series:
-            st.plotly_chart(line_chart(series, f"Normalized index performance · {period_choice} · first observation = 100", "Index"), width="stretch")
+            render_chart(line_chart(series, f"Normalized index performance · {period_choice} · first observation = 100", "Index"), width="stretch")
             summary = pd.DataFrame(rows).sort_values("Period return", ascending=False)
             st.dataframe(summary, width="stretch", hide_index=True, column_config={
                 "Latest value": st.column_config.NumberColumn(format="localized"),
@@ -2037,7 +2053,7 @@ if page == "Market Dashboard":
         )
 
 
-    with tab_heatmap:
+    elif dashboard_view == "Market heatmap":
         panel("Market heatmap", "Tracked large-cap sample; block size represents market capitalisation and colour represents period return.")
         heat_period_label = st.radio("Heatmap period", ["1D", "1W", "1M", "3M", "6M", "1Y"], index=2, horizontal=True, key="market_heatmap_period")
         heat_period = {"1D": "5d", "1W": "1mo", "1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y"}[heat_period_label]
@@ -2081,7 +2097,7 @@ if page == "Market Dashboard":
                     tiling=dict(packing="squarify", pad=3),
                 ))
                 fig.update_layout(height=570, margin=dict(l=4,r=4,t=12,b=4), paper_bgcolor=C["surface"], plot_bgcolor=C["surface"])
-                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+                render_chart(fig, width="stretch", config={"displayModeBar": False})
                 st.dataframe(heat_df[["Company","Ticker","Sector","Price","Return"]].sort_values("Return", ascending=False), width="stretch", hide_index=True, column_config={"Price":st.column_config.NumberColumn(format="₹%.2f"),"Return":st.column_config.NumberColumn(format="%.2%")})
                 st.caption("Coverage is limited to the app's default tracked universe, not all NSE listings. Heatmap values reflect provider history and can be delayed.")
         else:
@@ -2145,7 +2161,7 @@ elif page == "Explore Stocks":
         st.caption("Source: Yahoo Finance via yfinance. Average traded price is an approximate 5-minute-bar VWAP; last bar quantity is not exchange-reported last-trade quantity. Provider data may be delayed.")
         show_recommendation_panel(frame)
         overlays=["SMA20","SMA50"]
-        st.plotly_chart(technical_chart(frame,f"{symbol} · price structure",overlays,True),width="stretch")
+        render_chart(technical_chart(frame,f"{symbol} · price structure",overlays,True),width="stretch")
         data_note(frame)
         with st.expander("Company profile and classification"):
             a,b=st.columns([1.4,1])
@@ -2184,9 +2200,9 @@ elif page == "Technical Analysis":
             chart=technical_chart(frame,f"{symbol} · candlestick chart",overlays,show_volume)
             chart.add_hline(y=support,row=1,col=1,line_dash="dot",line_color=C["green"],annotation_text="Support",annotation_position="bottom left")
             chart.add_hline(y=resistance,row=1,col=1,line_dash="dot",line_color=C["red"],annotation_text="Resistance",annotation_position="top left")
-            st.plotly_chart(chart,width="stretch",config={"scrollZoom":True,"displaylogo":False})
+            render_chart(chart,width="stretch",config={"scrollZoom":True,"displaylogo":False})
         else:
-            st.plotly_chart(technical_chart(frame,f"{symbol} · candlestick chart",overlays,show_volume),width="stretch",config={"scrollZoom":True,"displaylogo":False})
+            render_chart(technical_chart(frame,f"{symbol} · candlestick chart",overlays,show_volume),width="stretch",config={"scrollZoom":True,"displaylogo":False})
         rsi=float(last.RSI) if pd.notna(last.RSI) else np.nan
         trend="Bullish" if pd.notna(last.SMA50) and pd.notna(last.SMA200) and last.Close>last.SMA50>last.SMA200 else "Bearish" if pd.notna(last.SMA50) and last.Close<last.SMA50 else "Sideways / mixed"
         rsi_text="Overbought" if np.isfinite(rsi) and rsi>=70 else "Oversold" if np.isfinite(rsi) and rsi<=30 else "Neutral"
@@ -2227,7 +2243,7 @@ elif page == "Technical Analysis":
             fig.add_trace(go.Scatter(x=data.index,y=data.MACDSignal,name="Signal",line=dict(color=C["gold"],width=1.4)),row=2,col=1)
             fig.add_trace(go.Bar(x=data.index,y=data.MACDHist,name="Histogram",opacity=.35),row=2,col=1)
             fig.update_yaxes(title_text="RSI",range=[0,100],row=1,col=1); fig.update_yaxes(title_text="MACD",row=2,col=1)
-            st.plotly_chart(chart_layout(fig,470),width="stretch")
+            render_chart(chart_layout(fig,470),width="stretch")
         with st.expander("Indicator guide"):
             st.write("**RSI:** momentum oscillator; readings above 70 are commonly called overbought and below 30 oversold, but neither is a timing guarantee.")
             st.write("**MACD:** compares short- and longer-term exponential averages to describe momentum.")
@@ -2276,7 +2292,7 @@ elif page == "Fundamental Analysis":
                 with l:
                     donut=go.Figure(go.Pie(labels=[x[0] for x in ownership],values=[x[1] for x in ownership],hole=.62,textinfo="label+percent"))
                     donut.update_layout(title="Available ownership split",height=340,margin=dict(l=5,r=5,t=45,b=5))
-                    st.plotly_chart(donut,width="stretch")
+                    render_chart(donut,width="stretch")
                 with r:
                     st.markdown("**Top reported institutional holders**")
                     try:
@@ -2313,7 +2329,7 @@ elif page == "Fundamental Analysis":
                     metric=st.selectbox("Historical ratio",list(ratios.columns),key="fund_ratio_main_metric")
                     fig=go.Figure(go.Bar(x=display.index,y=display[metric],text=[f"{v:.2f}" for v in display[metric]],textposition="outside"))
                     fig.update_layout(title=metric,height=310,showlegend=False)
-                    st.plotly_chart(chart_layout(fig,310,False),width="stretch")
+                    render_chart(chart_layout(fig,310,False),width="stretch")
                 selected=[m for m in ["ROE","Operating profit margin","Debt / equity"] if m in ratios.columns]
                 if selected:
                     cols=st.columns(min(3,len(selected)))
@@ -2347,7 +2363,7 @@ elif page == "Fundamental Analysis":
                     vals=display[chosen].dropna().sort_index()
                     fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index],y=vals.values,text=[f"{v:,.2f}" for v in vals.values],textposition="outside"))
                     fig.update_layout(title=chosen,height=310,showlegend=False)
-                    st.plotly_chart(chart_layout(fig,310,False),width="stretch")
+                    render_chart(chart_layout(fig,310,False),width="stretch")
                 if len(display.columns)>1:
                     other=[x for x in display.columns if x!=chosen][:3]
                     cols=st.columns(min(3,len(other)))
@@ -2412,7 +2428,7 @@ elif page == "Company Comparison":
             fig=go.Figure()
             for name,series in relative.items(): fig.add_trace(go.Scatter(x=series.index,y=series.values,name=name,mode="lines",line=dict(width=2)))
             fig.update_layout(title=f"Relative price performance · {period_choice} · first observation = 100",yaxis_title="Indexed price",hovermode="x unified",legend=dict(orientation="h",y=1.05))
-            st.plotly_chart(chart_layout(fig,480),width="stretch")
+            render_chart(chart_layout(fig,480),width="stretch")
         st.caption("Missing provider values are shown as —. The AI view is a rule-based technical research signal, not a recommendation tailored to your holdings. Peer ratios may not be directly comparable across sectors.")
 
 # =============================================================================
@@ -2659,11 +2675,11 @@ elif page == "Risk Analysis":
                 )
             )
             figure.update_layout(title="Historical drawdown profile", yaxis_tickformat=".0%")
-            st.plotly_chart(chart_layout(figure, 390), width="stretch")
+            render_chart(chart_layout(figure, 390), width="stretch")
 
             histogram = go.Figure(go.Histogram(x=returns, nbinsx=55, name="Daily return"))
             histogram.update_layout(title="Daily return distribution", xaxis_tickformat=".0%")
-            st.plotly_chart(chart_layout(histogram, 330), width="stretch")
+            render_chart(chart_layout(histogram, 330), width="stretch")
             st.caption("Historical risk is backward-looking. VaR/CVaR are sample statistics, not a maximum-loss guarantee.")
 
 
