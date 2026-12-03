@@ -42,7 +42,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "4.0.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -58,8 +58,8 @@ _LIVE_SEARCH_HTML = r"""<!doctype html>
 <style>
 :root { color-scheme: dark; font-family: Manrope, Arial, sans-serif; }
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: transparent; color: #e9eff7; overflow: hidden; }
-.wrap { width: 100%; padding: 0 1px 3px; position: relative; }
+html, body { margin: 0; padding: 0; background: transparent; color: #e9eff7; overflow: visible; }
+.wrap { width: 100%; padding: 0 1px 3px; position: relative; overflow: visible; }
 .label { display:block; color:#e9eff7; font-size:13px; margin:0 0 7px; font-weight:600; }
 .line { display:flex; gap:10px; align-items:center; }
 .input-wrap { flex:1; min-width:0; }
@@ -68,7 +68,7 @@ input:focus { border-color:#3ac8a5; box-shadow:0 0 0 1px #3ac8a5; }
 button.search { flex:0 0 116px; height:41px; border:0; border-radius:9px; background:#3ac8a5; color:#06140f; font-weight:800; font-size:13px; cursor:pointer; }
 button.search:hover { filter:brightness(1.06); }
 .hint { color:#91a0b4; font-size:10px; margin-top:5px; }
-.suggestions { display:none; position:relative; z-index:20; margin-top:5px; width:100%; max-height:160px; overflow-y:auto; background:#171e29; border:1px solid #344154; border-radius:11px; box-shadow:0 12px 28px rgba(0,0,0,.38); }
+.suggestions { display:none; position:relative; z-index:99999; margin-top:5px; width:100%; max-height:260px; overflow-y:auto; background:#171e29; border:1px solid #344154; border-radius:11px; box-shadow:0 12px 28px rgba(0,0,0,.55); }
 .suggestions.open { display:block; }
 .option { width:100%; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 12px; background:transparent; border:0; border-bottom:1px solid #263244; color:#e9eff7; text-align:left; cursor:pointer; font:inherit; }
 .option:last-child { border-bottom:0; }
@@ -125,11 +125,15 @@ button.search:hover { filter:brightness(1.06); }
       return {...o, _score:score};
     }).filter(o => o._score > 0).sort((a,b) => b._score-a._score).slice(0,7);
   }
+  function updateHeight() {
+    const h = Math.max(96, Math.ceil(document.documentElement.scrollHeight + 5));
+    window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setFrameHeight', height:h}, '*');
+  }
   function render() {
     const matches = filtered();
     box.innerHTML = '';
     selectedIndex = -1;
-    if (!input.value.trim()) { box.classList.remove('open'); return; }
+    if (!input.value.trim()) { box.classList.remove('open'); requestAnimationFrame(updateHeight); return; }
     if (!matches.length) {
       const empty = document.createElement('div');
       empty.className = 'empty';
@@ -150,10 +154,12 @@ button.search:hover { filter:brightness(1.06); }
       });
     }
     box.classList.add('open');
+    requestAnimationFrame(updateHeight);
   }
   function choose(item) {
     input.value = item.label || item.value || '';
     box.classList.remove('open');
+    updateHeight();
     sendValue({action:'select', item:item, query:input.value});
   }
   function submit() {
@@ -170,7 +176,8 @@ button.search:hover { filter:brightness(1.06); }
     queryTimer = setTimeout(sendQuery, 300);
   });
   input.addEventListener('focus', function () { focused = true; render(); });
-  input.addEventListener('blur', function () { focused = false; setTimeout(() => box.classList.remove('open'), 120); });
+  input.addEventListener('blur', function () { focused = false; setTimeout(() => { box.classList.remove('open'); updateHeight(); }, 160); });
+  document.addEventListener('mousedown', function(e) { if (!e.target.closest('.wrap')) { box.classList.remove('open'); updateHeight(); } });
   input.addEventListener('keydown', function (e) {
     const rows = Array.from(box.querySelectorAll('.option'));
     if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); selectedIndex = Math.min(selectedIndex+1, rows.length-1); rows.forEach((r,i)=>r.classList.toggle('active',i===selectedIndex)); }
@@ -191,7 +198,7 @@ button.search:hover { filter:brightness(1.06); }
     render();
   });
   window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:componentReady', apiVersion:1}, '*');
-  window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setFrameHeight', height:104}, '*');
+  updateHeight();
 })();
 </script>
 </body>
@@ -636,7 +643,9 @@ def statement_period_frame(frame: pd.DataFrame, names: dict[str, list[str]]) -> 
     result = pd.DataFrame(series_map)
     result.index = pd.to_datetime(result.index, errors="coerce")
     result = result.loc[~result.index.isna()].sort_index(ascending=False)
-    return result / 10_000_000  # Yahoo statement values are typically INR; display in ₹ crore.
+    unit = st.session_state.get("sv_display_unit", "Cr")
+    scale = {"Cr": 10_000_000, "Mn": 1_000_000, "Bn": 1_000_000_000}.get(unit, 10_000_000)
+    return result / scale
 
 
 def statement_bar_chart(frame: pd.DataFrame, metric: str, title: str) -> go.Figure | None:
@@ -645,8 +654,11 @@ def statement_bar_chart(frame: pd.DataFrame, metric: str, title: str) -> go.Figu
         return None
     values = series.dropna().sort_index()
     x_labels = [pd.Timestamp(x).strftime("%b %y") for x in values.index]
-    fig = go.Figure(go.Bar(x=x_labels, y=values.values / 10_000_000, text=[f"{v/10_000_000:,.0f}" for v in values.values], textposition="outside"))
-    fig.update_layout(title=title, yaxis_title="₹ crore", showlegend=False)
+    unit = st.session_state.get("sv_display_unit", "Cr")
+    scale = {"Cr": 10_000_000, "Mn": 1_000_000, "Bn": 1_000_000_000}.get(unit, 10_000_000)
+    scaled = values.values / scale
+    fig = go.Figure(go.Bar(x=x_labels, y=scaled, text=[f"{v:,.2f}" for v in scaled], textposition="outside"))
+    fig.update_layout(title=title, yaxis_title=f"INR {unit}", showlegend=False)
     return chart_layout(fig, 300, legend=False)
 
 
@@ -726,14 +738,30 @@ def fetch_rss_entries(feed_url: str, limit: int = 20) -> list[dict[str, str]]:
 
 
 def short_num(value: Any) -> str:
+    """Format large INR/provider values using the global Cr/Mn/Bn display unit."""
     try:
         number = float(value)
         if not np.isfinite(number):
             return "—"
-        for suffix, scale in [("T", 1e12), ("B", 1e9), ("Cr", 1e7), ("L", 1e5), ("K", 1e3)]:
+        unit = st.session_state.get("sv_display_unit", "Cr")
+        scale = {"Cr": 1e7, "Mn": 1e6, "Bn": 1e9}.get(unit, 1e7)
+        if abs(number) >= 1000 or unit in {"Cr", "Mn", "Bn"}:
+            return f"{number / scale:,.2f} {unit}"
+        return f"{number:,.2f}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def short_count(value: Any) -> str:
+    """Compact share/employee counts independently of the financial amount unit."""
+    try:
+        number = float(value)
+        if not np.isfinite(number):
+            return "—"
+        for suffix, scale in [("B", 1e9), ("M", 1e6), ("K", 1e3)]:
             if abs(number) >= scale:
                 return f"{number / scale:,.2f}{suffix}"
-        return f"{number:,.0f}"
+        return f"{number:,.2f}"
     except (TypeError, ValueError):
         return "—"
 
@@ -910,6 +938,8 @@ def technical_chart(
         "SMA20": ("SMA 20", C["gold"]),
         "SMA50": ("SMA 50", C["blue"]),
         "SMA200": ("SMA 200", C["accent"]),
+        "EMA20": ("EMA 20", C["purple"]),
+        "EMA50": ("EMA 50", C["red"]),
     }
     for column in overlays or []:
         if column in styles and data[column].notna().any():
@@ -1002,7 +1032,25 @@ def add_indicators(frame: pd.DataFrame) -> pd.DataFrame:
     ).max(axis=1)
     data["ATR"] = true_range.rolling(14, min_periods=14).mean()
 
+    # Directional movement / ADX (14) and Money Flow Index (14).
+    up_move = high.diff()
+    down_move = -low.diff()
+    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+    atr_for_adx = true_range.rolling(14, min_periods=14).mean().replace(0, np.nan)
+    plus_di = 100 * plus_dm.rolling(14, min_periods=14).sum() / (atr_for_adx * 14)
+    minus_di = 100 * minus_dm.rolling(14, min_periods=14).sum() / (atr_for_adx * 14)
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    data["ADX"] = dx.rolling(14, min_periods=14).mean()
+
     typical = (high + low + close) / 3
+    raw_money_flow = typical * volume
+    positive_flow = raw_money_flow.where(typical.diff() > 0, 0.0).rolling(14, min_periods=14).sum()
+    negative_flow = raw_money_flow.where(typical.diff() < 0, 0.0).rolling(14, min_periods=14).sum()
+    money_ratio = positive_flow / negative_flow.replace(0, np.nan)
+    data["MFI"] = 100 - (100 / (1 + money_ratio))
+    data.loc[(negative_flow == 0) & (positive_flow > 0), "MFI"] = 100
+
     volume_sum = volume.rolling(20, min_periods=1).sum().replace(0, np.nan)
     data["VWAP20"] = (typical * volume).rolling(20, min_periods=1).sum() / volume_sum
     data["Return"] = close.pct_change()
@@ -1217,6 +1265,193 @@ def position_size(capital: float, risk_percent: float, entry: float, stop: float
     }
 
 
+# ---------------------- RESEARCH / DISPLAY HELPERS ---------------------------
+def choose_best_forecast(frame: pd.DataFrame, horizon: int) -> dict[str, Any]:
+    """Select an estimator internally using chronological holdout MAE, then direction accuracy."""
+    candidates = ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"]
+    tested: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for name in candidates:
+        try:
+            result = run_forecast(frame, horizon, name)
+            result["selected_model"] = name
+            tested.append(result)
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+    if not tested:
+        raise ValueError("No forecasting model could be validated. " + "; ".join(errors[:2]))
+    # A model must beat the no-change benchmark where possible. If none beats it,
+    # keep the lowest-error model but mark its verdict as inconclusive.
+    return min(tested, key=lambda r: (r["mae"] >= r["baseline_mae"], r["mae"], -r["directional_accuracy"]))
+
+
+def estimate_long_term_scenarios(info: dict[str, Any], spot: float, history: pd.DataFrame) -> tuple[dict[int, dict[str, float]], list[str]]:
+    """Derive transparent bear/base/bull CAGR scenarios from available fundamentals and history."""
+    def valid(name: str) -> float | None:
+        try:
+            value = float(info.get(name))
+            return value if np.isfinite(value) else None
+        except (TypeError, ValueError):
+            return None
+
+    earnings = valid("earningsGrowth")
+    revenue = valid("revenueGrowth")
+    roe = valid("returnOnEquity")
+    margin = valid("operatingMargins")
+    debt = valid("debtToEquity")
+    historical = None
+    if history is not None and len(history) >= 252 and float(history.Close.iloc[0]) > 0:
+        years = max((pd.Timestamp(history.index[-1]) - pd.Timestamp(history.index[0])).days / 365.25, 1.0)
+        historical = (float(history.Close.iloc[-1]) / float(history.Close.iloc[0])) ** (1 / years) - 1
+    inputs = []
+    # Growth data dominate the base case; price CAGR and quality metrics temper it.
+    if earnings is not None: inputs.append((float(np.clip(earnings, -.40, .60)), .40, "provider earnings growth"))
+    if revenue is not None: inputs.append((float(np.clip(revenue, -.25, .40)), .25, "provider revenue growth"))
+    if historical is not None: inputs.append((float(np.clip(historical, -.40, .50)), .25, "historical price CAGR"))
+    quality = 0.0
+    if roe is not None: quality += float(np.clip(roe, -.10, .35)) * .35
+    if margin is not None: quality += float(np.clip(margin, -.10, .40)) * .25
+    if debt is not None: quality -= min(max(debt, 0) / 100, 3) * .025
+    if inputs:
+        weight = sum(x[1] for x in inputs)
+        base = sum(x[0] * x[1] for x in inputs) / weight + quality
+    else:
+        base = 0.08 + quality
+    base = float(np.clip(base, -.25, .35))
+    spread = .07 + (max(0, debt or 0) / 100) * .01
+    spread = float(np.clip(spread, .07, .18))
+    scenarios: dict[int, dict[str, float]] = {}
+    for years, damp in [(1, 1.0), (3, .88), (5, .78)]:
+        base_y = float(np.clip(base * damp, -.25, .35))
+        scenarios[years] = {
+            "Bear": float(np.clip(base_y - spread, -.45, .45)),
+            "Base": base_y,
+            "Bull": float(np.clip(base_y + spread, -.35, .55)),
+        }
+    notes = [f"Included {name}" for _, _, name in inputs]
+    if roe is not None: notes.append("ROE used as a quality modifier")
+    if margin is not None: notes.append("Operating margin used as a quality modifier")
+    if debt is not None: notes.append("Debt/equity used as a risk modifier")
+    if not inputs: notes.append("Growth inputs unavailable; conservative fallback used")
+    return scenarios, notes
+
+
+def recommendation_for_stock(frame: pd.DataFrame) -> dict[str, Any]:
+    """Rule-based research stance from trend, momentum and ATR; not an order signal."""
+    if frame is None or len(frame) < 60:
+        return {"action": "UNAVAILABLE", "reason": "Not enough price history to assess trend and momentum."}
+    data = add_indicators(frame)
+    last = data.iloc[-1]
+    spot = float(last.Close)
+    atr = float(last.ATR) if pd.notna(last.ATR) else spot * .03
+    sma50 = float(last.SMA50) if pd.notna(last.SMA50) else np.nan
+    sma200 = float(last.SMA200) if pd.notna(last.SMA200) else np.nan
+    rsi = float(last.RSI) if pd.notna(last.RSI) else 50.0
+    macd_positive = bool(last.MACD > last.MACDSignal) if pd.notna(last.MACD) and pd.notna(last.MACDSignal) else False
+    above50 = np.isfinite(sma50) and spot > sma50
+    above200 = np.isfinite(sma200) and spot > sma200
+    if not above50 and not above200 and not macd_positive:
+        action, reason = "SELL", "Price is below key trend averages and momentum is weak."
+        direction = -1
+    elif not above50 or (not macd_positive and rsi < 45):
+        action, reason = "REDUCE", "Trend or momentum has weakened; consider reducing exposure."
+        direction = -1
+    elif above50 and above200 and macd_positive and 42 <= rsi <= 68:
+        action, reason = "ADD", "Trend and momentum are aligned; existing holders may consider adding in stages."
+        direction = 1
+    else:
+        action, reason = "BUY", "The price structure is constructive, but signals are not fully aligned."
+        direction = 1
+    atr = max(atr, spot * .005)
+    entry = spot
+    target = spot + direction * 2.0 * atr
+    stop = spot - direction * 1.5 * atr
+    return {
+        "action": action, "reason": reason, "spot": spot, "entry": entry,
+        "target": target, "stop": stop, "exit": target,
+        "expected_return": target / entry - 1 if entry else np.nan,
+        "rsi": rsi, "sma50": sma50, "sma200": sma200,
+    }
+
+
+def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation") -> None:
+    rec = recommendation_for_stock(frame)
+    st.markdown(f"<div style='color:#39a9e8;font-weight:700;margin:5px 0 10px'>{title}</div>", unsafe_allow_html=True)
+    if rec.get("action") == "UNAVAILABLE":
+        st.info(rec["reason"])
+        return
+    action = rec["action"]
+    palette = {"BUY": ("#123a35", "#35c99a"), "ADD": ("#102d41", "#38b8ea"), "REDUCE": ("#46371c", "#e6b85f"), "SELL": ("#451f28", "#ef777d")}
+    bg, accent = palette[action]
+    left, right = st.columns([1.1, 1.2], gap="large")
+    with left:
+        st.markdown(
+            f"<div style='background:{bg};border-radius:9px;padding:14px 16px;border-left:4px solid {accent};'>"
+            f"<div style='font-size:11px;color:#aeb9c8'>AI RESEARCH VIEW</div>"
+            f"<div style='font-size:26px;font-weight:800;color:{accent}'>{action}</div>"
+            f"<div style='font-size:12px;color:#d5dce6'>{rec['reason']}</div></div>", unsafe_allow_html=True)
+        st.caption("Rule-based trend/momentum summary; not a personalized recommendation or execution instruction.")
+    with right:
+        a, b, c = st.columns(3)
+        a.metric("Recommended entry", inr(rec["entry"]))
+        b.metric("Target price", inr(rec["target"]))
+        c.metric("Exit / stop level", inr(rec["stop"]))
+        a, b, c = st.columns(3)
+        a.metric("Potential return", pct(rec["expected_return"]))
+        b.metric("Potential profit / share", inr(rec["target"] - rec["entry"]))
+        c.metric("Call date", datetime.now().strftime("%d %b %Y"))
+        st.caption(f"Current market price: {inr(rec['spot'])} · Status: New research view. The app does not yet track historical call outcomes or target-achieved status.")
+        st.caption("Status: New research view · Recalculate after each market session; historical target-achieved status is not tracked by this app.")
+    st.markdown("<hr style='margin:9px 0;border-color:#2c394b'>", unsafe_allow_html=True)
+
+
+def ratio_history_from_statements(income: pd.DataFrame, balance: pd.DataFrame, info: dict[str, Any]) -> pd.DataFrame:
+    """Build a limited historical ratio series only where provider statement rows exist."""
+    candidates = {
+        "Revenue": ["Total Revenue", "Operating Revenue"],
+        "Operating profit": ["Operating Income", "EBIT"],
+        "Net profit": ["Net Income", "Net Income Common Stockholders"],
+        "Total debt": ["Total Debt"],
+        "Equity": ["Stockholders Equity", "Total Equity Gross Minority Interest"],
+        "Assets": ["Total Assets"],
+    }
+    rows: dict[str, pd.Series] = {}
+    for name, names in candidates.items():
+        source = income if name in {"Revenue", "Operating profit", "Net profit"} else balance
+        found = statement_row(source, names)
+        if found is not None:
+            rows[name] = found
+    if not rows:
+        return pd.DataFrame()
+    raw = pd.DataFrame(rows)
+    out = pd.DataFrame(index=raw.index)
+    if {"Operating profit", "Revenue"}.issubset(raw.columns):
+        out["Operating profit margin"] = raw["Operating profit"] / raw["Revenue"].replace(0, np.nan) * 100
+    if {"Net profit", "Equity"}.issubset(raw.columns):
+        out["ROE"] = raw["Net profit"] / raw["Equity"].replace(0, np.nan) * 100
+    if {"Total debt", "Equity"}.issubset(raw.columns):
+        out["Debt / equity"] = raw["Total debt"] / raw["Equity"].replace(0, np.nan)
+    if {"Net profit", "Assets"}.issubset(raw.columns):
+        out["ROA"] = raw["Net profit"] / raw["Assets"].replace(0, np.nan) * 100
+    try:
+        shares = float(info.get("sharesOutstanding"))
+        bv = statement_row(balance, ["Stockholders Equity", "Total Equity Gross Minority Interest"])
+        if bv is not None and shares > 0:
+            out["Book value / share"] = bv / shares
+    except (TypeError, ValueError):
+        pass
+    out.index = pd.to_datetime(out.index, errors="coerce")
+    return out.loc[~out.index.isna()].sort_index().tail(5)
+
+
+def safe_num(value: Any) -> float:
+    try:
+        number = float(value)
+        return number if np.isfinite(number) else np.nan
+    except (TypeError, ValueError):
+        return np.nan
+
+
 # ------------------------- MAIN-PAGE NAVIGATION ------------------------------
 # Navigation is deliberately rendered in the main page, not in the sidebar.
 # Workspace buttons act as top-level tabs; page buttons act as the second row.
@@ -1405,7 +1640,7 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         st.session_state["sv_last_page_workspace"] = "News & Sentiment"
 
 
-control_cols = st.columns([3.2, 1.0], gap="medium")
+control_cols = st.columns([3.0, 0.9, 0.8], gap="medium")
 with control_cols[0]:
     search_query = st.session_state.get("sv_live_search_query", "")
     search_options = build_live_search_options(search_query)
@@ -1466,6 +1701,8 @@ with control_cols[0]:
                         st.rerun()
 
 with control_cols[1]:
+    st.selectbox("Amount units", ["Cr", "Mn", "Bn"], index=0, key="sv_display_unit", format_func=lambda x: {"Cr": "Crore (Cr)", "Mn": "Million (Mn)", "Bn": "Billion (Bn)"}[x], help="All large financial amounts use this unit; share prices stay in rupees. Calculations are unchanged.")
+with control_cols[2]:
     st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
     st.markdown("<span class='sv-pill'>READ-ONLY RESEARCH</span>", unsafe_allow_html=True)
 
@@ -1509,7 +1746,7 @@ if page == "Market Dashboard":
     else:
         empty_state("Benchmark observations are unavailable from the current provider.")
 
-    tab_overview, tab_performance = st.tabs(["Overview", "Index performance"])
+    tab_overview, tab_performance, tab_heatmap = st.tabs(["Overview", "Index performance", "Market heatmap"])
     with tab_overview:
         left, right = st.columns([1.45, 1], gap="large")
         with left:
@@ -1552,8 +1789,27 @@ if page == "Market Dashboard":
             else:
                 empty_state("Benchmark history is currently unavailable.")
         st.markdown("---")
-        panel("Market breadth", "Exchange-wide advances/declines and official breadth are not inferred from a sample universe.")
-        st.info("An official NSE market-breadth feed is not configured. No synthetic advances, declines or gainers/losers are generated.")
+        st.markdown("### Market breadth · tracked universe")
+        if market_rows:
+            breadth = pd.DataFrame(market_rows)
+            advances = int((breadth["Daily change"] > 0).sum())
+            declines = int((breadth["Daily change"] < 0).sum())
+            unchanged = int((breadth["Daily change"] == 0).sum())
+            b1, b2, b3, b4 = st.columns(4)
+            b1.metric("Advancing", advances)
+            b2.metric("Declining", declines)
+            b3.metric("Unchanged", unchanged)
+            b4.metric("Advance / decline", f"{advances / declines:.2f}" if declines else "—")
+            leaders, laggards = st.columns(2)
+            with leaders:
+                st.markdown("**Sample gainers**")
+                st.dataframe(breadth.sort_values("Daily change", ascending=False).head(5)[["Ticker","Daily change"]],width="stretch",hide_index=True,column_config={"Daily change":st.column_config.NumberColumn(format="%.2%")})
+            with laggards:
+                st.markdown("**Sample decliners**")
+                st.dataframe(breadth.sort_values("Daily change").head(5)[["Ticker","Daily change"]],width="stretch",hide_index=True,column_config={"Daily change":st.column_config.NumberColumn(format="%.2%")})
+            st.caption("Calculated only from the selected tracked/default sample above. This is not official exchange-wide market breadth.")
+        else:
+            st.info("Market breadth is unavailable because the tracked sample returned no valid observations.")
 
     with tab_performance:
         panel("Index performance explorer", "Search across broad-market, banking, sectoral and thematic indices.")
@@ -1616,647 +1872,479 @@ if page == "Market Dashboard":
             "not the official index level. Check the source symbol before interpreting proxy performance."
         )
 
+
+    with tab_heatmap:
+        panel("Market heatmap", "Tracked large-cap sample; block size represents market capitalisation and colour represents period return.")
+        heat_period_label = st.radio("Heatmap period", ["1D", "1W", "1M", "3M", "6M", "1Y"], index=2, horizontal=True, key="market_heatmap_period")
+        heat_period = {"1D": "5d", "1W": "1mo", "1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y"}[heat_period_label]
+        heat_rows = []
+        with st.spinner("Loading market heatmap sample…"):
+            for ticker in DEFAULT_UNIVERSE:
+                hist = get_history(ticker, heat_period)
+                if hist.empty or len(hist) < 2:
+                    continue
+                if heat_period_label == "1D":
+                    old = float(hist.Close.iloc[-2]) if len(hist) > 1 else np.nan
+                elif heat_period_label == "1W":
+                    old = float(hist.Close.iloc[-6]) if len(hist) >= 6 else float(hist.Close.iloc[0])
+                else:
+                    old = float(hist.Close.iloc[0])
+                last_price = float(hist.Close.iloc[-1])
+                inf = get_company_info(ticker)
+                if not np.isfinite(old) or old == 0:
+                    continue
+                heat_rows.append({
+                    "Ticker": ticker.replace(".NS", ""),
+                    "Company": inf.get("shortName") or inf.get("longName") or ticker.replace(".NS", ""),
+                    "Sector": inf.get("sector") or "Unclassified",
+                    "Return": (last_price / old - 1) if old else np.nan,
+                    "Market cap": safe_num(inf.get("marketCap")) if safe_num(inf.get("marketCap")) > 0 else 1,
+                    "Price": last_price,
+                })
+        if heat_rows:
+            heat_df = pd.DataFrame(heat_rows).dropna(subset=["Return"])
+            sectors = ["All sectors"] + sorted(heat_df.Sector.dropna().unique().tolist())
+            sector_pick = st.selectbox("Sector filter", sectors, key="market_heatmap_sector")
+            if sector_pick != "All sectors":
+                heat_df = heat_df[heat_df.Sector == sector_pick]
+            if not heat_df.empty:
+                fig = go.Figure(go.Treemap(
+                    labels=heat_df["Ticker"], parents=[""] * len(heat_df), values=heat_df["Market cap"].clip(lower=1),
+                    customdata=[[str(row.Company), str(row.Sector), float(row.Return) * 100, float(row.Price)] for row in heat_df.itertuples()],
+                    marker=dict(colors=heat_df["Return"] * 100, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
+                    texttemplate="<b>%{label}</b><br>%{customdata[2]:+.2f}%",
+                    hovertemplate="<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}<br>Return: %{customdata[2]:+.2f}%<br>Price: ₹%{customdata[3]:,.2f}<extra></extra>",
+                    tiling=dict(packing="squarify", pad=3),
+                ))
+                fig.update_layout(height=570, margin=dict(l=4,r=4,t=12,b=4), paper_bgcolor=C["surface"], plot_bgcolor=C["surface"])
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+                st.dataframe(heat_df[["Company","Ticker","Sector","Price","Return"]].sort_values("Return", ascending=False), width="stretch", hide_index=True, column_config={"Price":st.column_config.NumberColumn(format="₹%.2f"),"Return":st.column_config.NumberColumn(format="%.2%")})
+                st.caption("Coverage is limited to the app's default tracked universe, not all NSE listings. Heatmap values reflect provider history and can be delayed.")
+        else:
+            st.warning("Heatmap data are unavailable from the current quote provider.")
+
 # =============================================================================
 # 2. EXPLORE STOCKS
 # =============================================================================
 elif page == "Explore Stocks":
-    page_header(
-        "COMPANY INTELLIGENCE / SINGLE STOCK",
-        "Explore stocks",
-        "Company profile, market snapshot, price structure and provider-reported fundamentals.",
-    )
+    page_header("COMPANY INTELLIGENCE / SINGLE STOCK", "Explore stocks", "Company profile, market snapshot, price structure and provider-reported fundamentals.")
     col_symbol, col_period = st.columns([1, 2])
     with col_symbol:
         symbol = symbol_input("explore_symbol", DEFAULT_SYMBOL)
     with col_period:
         period = st.selectbox("History window", ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y"], index=4, key="explore_period")
-
     frame = fetch_or_warn(symbol, period) if symbol else None
     if frame is not None:
         info = get_company_info(symbol)
         last = float(frame.Close.iloc[-1])
-        previous = float(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
-        daily_change = last / previous - 1 if previous else np.nan
         one_year = get_history(symbol, "1y")
         intraday = get_history(symbol, "1d", "5m")
         day_frame = intraday if not intraday.empty else frame.tail(1)
         today_high = float(day_frame.High.max()) if not day_frame.empty else np.nan
         today_low = float(day_frame.Low.min()) if not day_frame.empty else np.nan
-        open_price = float(day_frame.Open.iloc[0]) if not day_frame.empty else info.get("regularMarketOpen")
-        prev_close = info.get("regularMarketPreviousClose")
-        if prev_close is None and len(frame) > 1:
-            prev_close = float(frame.Close.iloc[-2])
+        open_price = float(day_frame.Open.iloc[0]) if not day_frame.empty else safe_num(info.get("regularMarketOpen"))
+        prev_close = safe_num(info.get("regularMarketPreviousClose"))
+        if not np.isfinite(prev_close) and len(frame) > 1: prev_close = float(frame.Close.iloc[-2])
         total_volume = float(day_frame.Volume.sum()) if not day_frame.empty else np.nan
         if not intraday.empty and intraday.Volume.sum() > 0:
             typical = (intraday.High + intraday.Low + intraday.Close) / 3
-            average_traded_price = float((typical * intraday.Volume).sum() / intraday.Volume.sum())
+            avg_traded = float((typical * intraday.Volume).sum() / intraday.Volume.sum())
             last_bar_volume = float(intraday.Volume.iloc[-1])
             last_time = pd.Timestamp(intraday.index[-1]).strftime("%d %b %Y · %H:%M")
         else:
-            average_traded_price = np.nan
-            last_bar_volume = np.nan
+            avg_traded, last_bar_volume = np.nan, np.nan
             last_time = pd.Timestamp(frame.index[-1]).strftime("%d %b %Y")
-        traded_value = average_traded_price * total_volume if np.isfinite(average_traded_price) and np.isfinite(total_volume) else np.nan
-        week_high = info.get("fiftyTwoWeekHigh")
-        week_low = info.get("fiftyTwoWeekLow")
-        if not np.isfinite(float(week_high)) if week_high is not None else True:
-            week_high = float(one_year.High.max()) if not one_year.empty else np.nan
-        if not np.isfinite(float(week_low)) if week_low is not None else True:
-            week_low = float(one_year.Low.min()) if not one_year.empty else np.nan
-
-        head_cols = st.columns(3)
-        head_cols[0].metric("Latest close", inr(last), pct(daily_change))
-        head_cols[1].metric("Market capitalization", short_num(info.get("marketCap")))
-        head_cols[2].metric("Trailing P/E", nfmt(info.get("trailingPE")))
-
-        st.markdown("---")
-        market_col, fundamentals_col = st.columns([1.15, 1], gap="large")
-        with market_col:
-            st.markdown("### Live market snapshot")
-            a, b = st.columns(2)
-            a.metric("Today's low", inr(today_low))
-            b.metric("Today's high", inr(today_high))
-            if week_low is not None and week_high is not None and np.isfinite(float(week_low)) and np.isfinite(float(week_high)) and float(week_high) > float(week_low):
-                position = max(0.0, min(1.0, (last - float(week_low)) / (float(week_high) - float(week_low))))
-                st.caption(f"52-week range · {inr(week_low)} to {inr(week_high)}")
-                st.progress(position, text=f"Last close within 52-week range · {position:.0%}")
-            a, b = st.columns(2)
-            a.metric("52-week low", inr(week_low))
-            b.metric("52-week high", inr(week_high))
-            a, b = st.columns(2)
-            a.metric("Open", inr(open_price))
-            b.metric("Previous close", inr(prev_close))
-            a, b = st.columns(2)
-            a.metric("Avg. traded price*", inr(average_traded_price))
-            b.metric("Volume (shares)", short_num(total_volume))
-            a, b = st.columns(2)
-            a.metric("Intraday price range", f"{inr(today_low)} – {inr(today_high)}")
-            b.metric("Approx. traded value*", short_num(traded_value))
-            a, b = st.columns(2)
-            a.metric("Last bar volume", short_num(last_bar_volume))
-            b.metric("Last observation", last_time)
-        with fundamentals_col:
-            st.markdown("### Fundamentals")
-            fundamental_fields = [
-                ("Market cap", short_num(info.get("marketCap"))),
-                ("ROE", pct(info.get("returnOnEquity"), signed=False)),
-                ("P/E ratio", nfmt(info.get("trailingPE"))),
-                ("P/B ratio", nfmt(info.get("priceToBook"))),
-                ("Industry P/E", nfmt(info.get("industryPE"))),
-                ("Dividend yield", pct(info.get("dividendYield"), signed=False)),
-                ("ROA", pct(info.get("returnOnAssets"), signed=False)),
-                ("Net margin", pct(info.get("profitMargins"), signed=False)),
-            ]
-            for idx in range(0, len(fundamental_fields), 2):
-                a, b = st.columns(2)
-                a.metric(fundamental_fields[idx][0], fundamental_fields[idx][1])
-                b.metric(fundamental_fields[idx + 1][0], fundamental_fields[idx + 1][1])
-        st.caption("*Average traded price is an approximate 5-minute-bar volume-weighted typical price; traded value is approximate. Yahoo data may be delayed. Last bar volume is not an exchange-reported last-trade quantity.")
-
-        st.markdown("---")
-        overlay_cols = ["SMA20", "SMA50", "SMA200"]
-        st.plotly_chart(technical_chart(frame, f"{symbol} · price structure", overlay_cols, show_volume=True), width="stretch")
-        data_note(frame)
-
-        left, right = st.columns([1.45, 1], gap="large")
+        traded_value = avg_traded * total_volume if np.isfinite(avg_traded) and np.isfinite(total_volume) else np.nan
+        week_high = safe_num(info.get("fiftyTwoWeekHigh")); week_low = safe_num(info.get("fiftyTwoWeekLow"))
+        if not np.isfinite(week_high) and not one_year.empty: week_high = float(one_year.High.max())
+        if not np.isfinite(week_low) and not one_year.empty: week_low = float(one_year.Low.min())
+        st.markdown(f"### {info.get('longName') or symbol}")
+        left, right = st.columns([1.05, 1], gap="large")
         with left:
-            panel("Company profile")
-            st.markdown(f"**{info.get('longName') or symbol}**")
-            st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
+            st.markdown("<div style='color:#35a9e8;font-weight:700;margin-bottom:14px'>Live market snapshot</div>", unsafe_allow_html=True)
+            a,b=st.columns(2)
+            a.markdown(f"**Today's low**\n\n{inr(today_low)}")
+            b.markdown(f"**Today's high**\n\n{inr(today_high)}")
+            if np.isfinite(today_low) and np.isfinite(today_high) and today_high > today_low:
+                day_pos=float(np.clip((last-today_low)/(today_high-today_low),0,1))
+                st.markdown(f"<div style='margin:9px 0 12px;height:4px;background:#4b515c;border-radius:6px;position:relative'><div style='position:absolute;left:calc({day_pos*100:.2f}% - 6px);top:-6px;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #ef5362'></div></div>",unsafe_allow_html=True)
+            if np.isfinite(week_low) and np.isfinite(week_high) and week_high > week_low:
+                pos=float(np.clip((last-week_low)/(week_high-week_low),0,1))
+                st.markdown(f"<div style='margin:9px 0 3px;height:4px;background:#4b515c;border-radius:6px;position:relative'><div style='position:absolute;left:calc({pos*100:.2f}% - 6px);top:-6px;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #ef5362'></div></div>",unsafe_allow_html=True)
+            a,b=st.columns(2); a.markdown(f"**52 weeks low**\n\n{inr(week_low)}"); b.markdown(f"**52 weeks high**\n\n{inr(week_high)}")
+            a,b=st.columns(2); a.markdown(f"**Open**\n\n{inr(open_price)}"); b.markdown(f"**Prev. close**\n\n{inr(prev_close)}")
+            a,b=st.columns(2); a.markdown(f"**Average traded price***\n\n{inr(avg_traded)}"); b.markdown(f"**Volume (shares)**\n\n{short_count(total_volume)}")
+            a,b=st.columns(2); a.markdown(f"**Price range**\n\n{inr(today_low)} – {inr(today_high)}"); b.markdown(f"**Total traded value***\n\n₹{short_num(traded_value)}")
+            a,b=st.columns(2); a.markdown(f"**Last traded date**\n\n{last_time}"); b.markdown(f"**Last bar quantity**\n\n{short_count(last_bar_volume)}")
         with right:
-            panel("Company classification")
-            st.write(f"**Sector:** {info.get('sector') or '—'}")
-            st.write(f"**Industry:** {info.get('industry') or '—'}")
-            st.write(f"**Exchange:** {info.get('exchange') or '—'}")
-            website = info.get("website")
-            if website:
-                st.markdown(f"**Website:** [{website}]({website})")
-            else:
-                st.write("**Website:** —")
+            st.markdown("<div style='color:#35a9e8;font-weight:700;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
+            fundamental_fields=[("Market cap",short_num(info.get("marketCap"))),("ROE",pct(info.get("returnOnEquity"),False)),("P/E ratio",nfmt(info.get("trailingPE"))),("P/B ratio",nfmt(info.get("priceToBook"))),("Industry P/E",nfmt(info.get("industryPE"))),("Dividend yield",pct(info.get("dividendYield"),False))]
+            for i in range(0,len(fundamental_fields),2):
+                a,b=st.columns(2); a.markdown(f"**{fundamental_fields[i][0]}**\n\n{fundamental_fields[i][1]}"); b.markdown(f"**{fundamental_fields[i+1][0]}**\n\n{fundamental_fields[i+1][1]}")
+        st.caption("Source: Yahoo Finance via yfinance. Average traded price is an approximate 5-minute-bar VWAP; last bar quantity is not exchange-reported last-trade quantity. Provider data may be delayed.")
+        show_recommendation_panel(frame)
+        overlays=["SMA20","SMA50"]
+        st.plotly_chart(technical_chart(frame,f"{symbol} · price structure",overlays,True),width="stretch")
+        data_note(frame)
+        with st.expander("Company profile and classification"):
+            a,b=st.columns([1.4,1])
+            a.write(info.get("longBusinessSummary") or "A company description is unavailable from the provider.")
+            b.write(f"**Sector:** {info.get('sector') or '—'}\n\n**Industry:** {info.get('industry') or '—'}\n\n**Exchange:** {info.get('exchange') or '—'}\n\n**Website:** {info.get('website') or '—'}")
         with st.form("explore_add_watch"):
-            label = st.text_input("Watchlist label (optional)", value=info.get("longName") or "")
-            add = st.form_submit_button("＋ Add to watchlist", type="primary")
-            if add:
-                db_add_watch(symbol, label)
-                st.success(f"{symbol} added to your watchlist.")
+            label=st.text_input("Watchlist label (optional)",value=info.get("longName") or "")
+            if st.form_submit_button("＋ Add to watchlist",type="primary"):
+                db_add_watch(symbol,label); st.success(f"{symbol} added to your watchlist.")
 
 # =============================================================================
 # 3. TECHNICAL ANALYSIS
 # =============================================================================
 elif page == "Technical Analysis":
-    page_header(
-        "QUANT RESEARCH / PRICE STRUCTURE",
-        "Technical analysis",
-        "Trend, momentum, volatility and volume indicators with a cleaner, configurable chart.",
-    )
-    symbol = symbol_input("technical_symbol", DEFAULT_SYMBOL)
-    frame = fetch_or_warn(symbol, "3y") if symbol else None
-    if frame is not None:
-        data = add_indicators(frame)
-        last = data.iloc[-1]
-        control_cols = st.columns(4)
-        show_sma20 = control_cols[0].checkbox("SMA 20", value=True, key="ta_sma20")
-        show_sma50 = control_cols[1].checkbox("SMA 50", value=True, key="ta_sma50")
-        show_sma200 = control_cols[2].checkbox("SMA 200", value=False, key="ta_sma200")
-        show_volume = control_cols[3].checkbox("Volume pane", value=True, key="ta_volume")
-        overlays = [name for name, enabled in [("SMA20", show_sma20), ("SMA50", show_sma50), ("SMA200", show_sma200)] if enabled]
-        st.plotly_chart(technical_chart(frame, f"{symbol} · candlestick and selected moving averages", overlays, show_volume), width="stretch")
-
-        section("Indicator snapshot", "Latest available observation")
-        metrics = st.columns(6)
-        metrics[0].metric("RSI · 14", nfmt(last.RSI))
-        metrics[1].metric("MACD", nfmt(last.MACD))
-        metrics[2].metric("ATR · 14", inr(last.ATR))
-        metrics[3].metric("ADX", "Unavailable")
-        metrics[4].metric("SMA · 50", inr(last.SMA50))
-        metrics[5].metric("SMA · 200", inr(last.SMA200))
-
-        st.markdown("---")
-        section("Momentum and volatility", "Separate panels keep RSI and MACD readable.")
-        figure = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=.08, row_heights=[.5, .5])
-        figure.add_trace(go.Scatter(x=data.index, y=data.RSI, name="RSI 14", line=dict(color=C["purple"], width=1.8)), row=1, col=1)
-        figure.add_hline(y=70, line_dash="dot", line_color=C["red"], row=1, col=1)
-        figure.add_hline(y=30, line_dash="dot", line_color=C["green"], row=1, col=1)
-        figure.add_trace(go.Scatter(x=data.index, y=data.MACD, name="MACD", line=dict(color=C["accent"], width=1.8)), row=2, col=1)
-        figure.add_trace(go.Scatter(x=data.index, y=data.MACDSignal, name="Signal", line=dict(color=C["gold"], width=1.4)), row=2, col=1)
-        figure.add_trace(go.Bar(x=data.index, y=data.MACDHist, name="Histogram", opacity=.35), row=2, col=1)
-        figure.update_yaxes(title_text="RSI", range=[0, 100], row=1, col=1)
-        figure.update_yaxes(title_text="MACD", row=2, col=1)
-        st.plotly_chart(chart_layout(figure, 560), width="stretch")
-
-        section("Technical observations", "Descriptive conditions; not trade instructions")
-        observations = [
-            ("Trend vs SMA 50", "Above" if pd.notna(last.SMA50) and last.Close > last.SMA50 else "Below / unavailable"),
-            ("Trend vs SMA 200", "Above" if pd.notna(last.SMA200) and last.Close > last.SMA200 else "Below / unavailable"),
-            ("RSI condition", "Overbought zone" if last.RSI >= 70 else "Oversold zone" if last.RSI <= 30 else "Neutral zone"),
-            ("MACD condition", "Above signal" if last.MACD > last.MACDSignal else "Below signal"),
-            ("Bollinger position", "Above upper band" if last.Close > last.BBUpper else "Below lower band" if last.Close < last.BBLower else "Within bands"),
-            ("Volume vs 20-day average", "Above average" if last.Volume > last.VolumeSMA20 else "Below average"),
-        ]
-        st.dataframe(pd.DataFrame(observations, columns=["Dimension", "Latest observation"]), width="stretch", hide_index=True)
-        with st.expander("Indicator definitions"):
-            st.write("**SMA / EMA:** rolling and exponentially weighted average prices.")
-            st.write("**RSI:** momentum oscillator scaled from 0 to 100.")
-            st.write("**MACD:** difference between 12- and 26-period exponential averages, with a 9-period signal line.")
-            st.write("**Bollinger Bands:** 20-period mean with bands two standard deviations away.")
-            st.write("**ATR:** 14-period average true range, a measure of historical price movement.")
-            st.write("**VWAP20:** rolling 20-observation volume-weighted typical-price approximation, not exchange tick VWAP.")
+    page_header("CHARTING / TECHNICAL INTELLIGENCE", "Technical analysis", "A focused charting workspace with simple, readable signals.")
+    symbol=symbol_input("technical_symbol",DEFAULT_SYMBOL)
+    tf=st.selectbox("Chart timeframe",["Intraday · 5 min","Intraday · 15 min","1 month · 1 hour","6 months · 1 day","1 year · 1 day","5 years · 1 week"],index=3,key="ta_timeframe")
+    history_args={"Intraday · 5 min":("1d","5m"),"Intraday · 15 min":("5d","15m"),"1 month · 1 hour":("1mo","1h"),"6 months · 1 day":("6mo","1d"),"1 year · 1 day":("1y","1d"),"5 years · 1 week":("5y","1wk")}
+    per,interval=history_args[tf]
+    frame=fetch_or_warn(symbol,per) if symbol else None
+    if frame is not None and interval!="1d":
+        frame=get_history(symbol,per,interval)
+        if frame.empty: st.warning("This chart interval is not available from the current provider. Try a daily timeframe.")
+    if frame is not None and not frame.empty:
+        control_cols=st.columns(6)
+        show_sma20=control_cols[0].checkbox("SMA 20",True,key="ta_sma20")
+        show_sma50=control_cols[1].checkbox("SMA 50",True,key="ta_sma50")
+        show_sma200=control_cols[2].checkbox("SMA 200",False,key="ta_sma200")
+        show_ema20=control_cols[3].checkbox("EMA 20",False,key="ta_ema20")
+        show_ema50=control_cols[4].checkbox("EMA 50",False,key="ta_ema50")
+        show_volume=control_cols[5].checkbox("Volume",True,key="ta_volume")
+        overlays=[name for name,on in [("SMA20",show_sma20),("SMA50",show_sma50),("SMA200",show_sma200),("EMA20",show_ema20),("EMA50",show_ema50)] if on]
+        data=add_indicators(frame); last=data.iloc[-1]
+        if len(frame)>=20:
+            support=float(frame.Low.tail(60).min()); resistance=float(frame.High.tail(60).max())
+            chart=technical_chart(frame,f"{symbol} · candlestick chart",overlays,show_volume)
+            chart.add_hline(y=support,row=1,col=1,line_dash="dot",line_color=C["green"],annotation_text="Support",annotation_position="bottom left")
+            chart.add_hline(y=resistance,row=1,col=1,line_dash="dot",line_color=C["red"],annotation_text="Resistance",annotation_position="top left")
+            st.plotly_chart(chart,width="stretch",config={"scrollZoom":True,"displaylogo":False})
+        else:
+            st.plotly_chart(technical_chart(frame,f"{symbol} · candlestick chart",overlays,show_volume),width="stretch",config={"scrollZoom":True,"displaylogo":False})
+        rsi=float(last.RSI) if pd.notna(last.RSI) else np.nan
+        trend="Bullish" if pd.notna(last.SMA50) and pd.notna(last.SMA200) and last.Close>last.SMA50>last.SMA200 else "Bearish" if pd.notna(last.SMA50) and last.Close<last.SMA50 else "Sideways / mixed"
+        rsi_text="Overbought" if np.isfinite(rsi) and rsi>=70 else "Oversold" if np.isfinite(rsi) and rsi<=30 else "Neutral"
+        macd_text="Bullish momentum" if last.MACD>last.MACDSignal else "Bearish momentum"
+        mfi=float(last.MFI) if pd.notna(last.MFI) else np.nan
+        adx=float(last.ADX) if pd.notna(last.ADX) else np.nan
+        st.markdown(f"**Trend:** {trend}　·　**RSI:** {nfmt(rsi)} ({rsi_text})　·　**MACD:** {macd_text}　·　**MFI:** {nfmt(mfi)}　·　**ADX:** {nfmt(adx)}　·　**ATR:** {inr(last.ATR)}")
+        show_recommendation_panel(frame,"Technical research view")
+        with st.expander("Support / resistance, beta and delivery details"):
+            if len(frame)>=20:
+                hi=float(frame.High.tail(20).max()); lo=float(frame.Low.tail(20).min()); close=float(frame.Close.iloc[-1])
+                pivot=(hi+lo+close)/3
+                levels=[("Pivot",pivot),("R1",2*pivot-lo),("R2",pivot+(hi-lo)),("R3",hi+2*(pivot-lo)),("S1",2*pivot-hi),("S2",pivot-(hi-lo)),("S3",lo-2*(hi-pivot))]
+                st.dataframe(pd.DataFrame({"Level":[x[0] for x in levels],"Indicative price":[x[1] for x in levels]}),width="stretch",hide_index=True,column_config={"Indicative price":st.column_config.NumberColumn(format="₹%.2f")})
+            beta_periods=[]
+            for label,period_name in [("1 Month","1mo"),("3 Months","3mo"),("1 Year","1y"),("3 Years","3y")]:
+                asset=get_history(symbol,period_name); bench=get_history("^NSEI",period_name)
+                stats=compute_risk(asset,bench) if not asset.empty and not bench.empty else {}
+                beta_periods.append({"Period":label,"Beta vs NIFTY 50":stats.get("Beta vs benchmark",np.nan)})
+            st.dataframe(pd.DataFrame(beta_periods),width="stretch",hide_index=True,column_config={"Beta vs NIFTY 50":st.column_config.NumberColumn(format="%.2f")})
+            st.caption("Exchange delivery quantity and delivery percentage are not supplied by the current Yahoo Finance data adapter. Traded volume is not a delivery-volume substitute.")
+        with st.expander("Price change analysis · 1M / 3M / 6M / 1Y"):
+            price_rows=[]
+            for label,period_name in [("1 Month","1mo"),("3 Months","3mo"),("6 Months","6mo"),("1 Year","1y")]:
+                period_frame=get_history(symbol,period_name)
+                if not period_frame.empty and len(period_frame)>1:
+                    base_price=float(period_frame.Close.iloc[0]); current_price=float(period_frame.Close.iloc[-1])
+                    price_rows.append({"Period":label,"Return":current_price/base_price-1 if base_price else np.nan,"Period low":float(period_frame.Low.min()),"Period high":float(period_frame.High.max())})
+            if price_rows:
+                st.dataframe(pd.DataFrame(price_rows),width="stretch",hide_index=True,column_config={"Return":st.column_config.NumberColumn(format="%.2%"),"Period low":st.column_config.NumberColumn(format="₹%.2f"),"Period high":st.column_config.NumberColumn(format="₹%.2f")})
+            else:
+                st.info("Price-change history is unavailable for the selected ticker.")
+        with st.expander("Momentum indicators · RSI and MACD"):
+            fig=make_subplots(rows=2,cols=1,shared_xaxes=True,vertical_spacing=.08,row_heights=[.5,.5])
+            fig.add_trace(go.Scatter(x=data.index,y=data.RSI,name="RSI 14",line=dict(color=C["purple"],width=1.8)),row=1,col=1)
+            fig.add_hline(y=70,line_dash="dot",line_color=C["red"],row=1,col=1); fig.add_hline(y=30,line_dash="dot",line_color=C["green"],row=1,col=1)
+            fig.add_trace(go.Scatter(x=data.index,y=data.MACD,name="MACD",line=dict(color=C["accent"],width=1.8)),row=2,col=1)
+            fig.add_trace(go.Scatter(x=data.index,y=data.MACDSignal,name="Signal",line=dict(color=C["gold"],width=1.4)),row=2,col=1)
+            fig.add_trace(go.Bar(x=data.index,y=data.MACDHist,name="Histogram",opacity=.35),row=2,col=1)
+            fig.update_yaxes(title_text="RSI",range=[0,100],row=1,col=1); fig.update_yaxes(title_text="MACD",row=2,col=1)
+            st.plotly_chart(chart_layout(fig,470),width="stretch")
+        with st.expander("Indicator guide"):
+            st.write("**RSI:** momentum oscillator; readings above 70 are commonly called overbought and below 30 oversold, but neither is a timing guarantee.")
+            st.write("**MACD:** compares short- and longer-term exponential averages to describe momentum.")
+            st.write("**SMA:** average closing price across the selected number of bars.")
+            st.write("**ATR:** average true range, a historical volatility measure rather than a directional forecast.")
+            st.write("**ADX:** trend-strength measure; it does not indicate direction by itself.")
+            st.write("**MFI:** volume-weighted momentum oscillator, similar in scale to RSI.")
         data_note(frame)
 
 # =============================================================================
 # 4. FUNDAMENTAL ANALYSIS
 # =============================================================================
 elif page == "Fundamental Analysis":
-    page_header(
-        "COMPANY INTELLIGENCE / FINANCIAL STATEMENTS",
-        "Fundamental analysis",
-        "Visual statement trends, key ratios and company fundamentals.",
-    )
-    symbol = symbol_input("fund_symbol", DEFAULT_SYMBOL)
-    info = get_company_info(symbol) if symbol else {}
-    if not info:
-        empty_state("Fundamental information was not returned for this ticker. Verify the symbol or retry later.")
+    page_header("COMPANY INTELLIGENCE / FINANCIALS", "Fundamental analysis", "Compact financial overview, statements, ratios and available ownership information.")
+    symbol=symbol_input("fund_symbol",DEFAULT_SYMBOL)
+    info=get_company_info(symbol) if symbol else {}
+    frame=get_history(symbol,"2y") if symbol else pd.DataFrame()
+    if not info: empty_state("Fundamental information was not returned for this ticker. Verify the symbol or retry later.")
     else:
         st.markdown(f"### {info.get('longName') or symbol}")
-        overview_fields = [
-            ("Market cap", short_num(info.get("marketCap"))),
-            ("Trailing P/E", nfmt(info.get("trailingPE"))),
-            ("Forward P/E", nfmt(info.get("forwardPE"))),
-            ("P/B", nfmt(info.get("priceToBook"))),
-            ("EPS · trailing", inr(info.get("trailingEps"))),
-            ("ROE", pct(info.get("returnOnEquity"), signed=False)),
-            ("ROA", pct(info.get("returnOnAssets"), signed=False)),
-            ("Operating margin", pct(info.get("operatingMargins"), signed=False)),
-            ("Net margin", pct(info.get("profitMargins"), signed=False)),
-            ("Gross margin", pct(info.get("grossMargins"), signed=False)),
-            ("Debt / equity", nfmt(info.get("debtToEquity"))),
-            ("Current ratio", nfmt(info.get("currentRatio"))),
-            ("Revenue growth", pct(info.get("revenueGrowth"), signed=False)),
-            ("Earnings growth", pct(info.get("earningsGrowth"), signed=False)),
-            ("Dividend yield", pct(info.get("dividendYield"), signed=False)),
-            ("Free cash flow", short_num(info.get("freeCashflow"))),
-        ]
-        for start in range(0, len(overview_fields), 4):
-            cols = st.columns(4)
-            for col, (label, value) in zip(cols, overview_fields[start:start + 4]):
-                col.metric(label, value)
-
+        overview_groups={
+            "Valuation":[("Market cap",short_num(info.get("marketCap"))),("P/E",nfmt(info.get("trailingPE"))),("Forward P/E",nfmt(info.get("forwardPE"))),("P/B",nfmt(info.get("priceToBook")))],
+            "Profitability":[("ROE",pct(info.get("returnOnEquity"),False)),("ROA",pct(info.get("returnOnAssets"),False)),("Operating margin",pct(info.get("operatingMargins"),False)),("Net margin",pct(info.get("profitMargins"),False))],
+            "Financial health":[("Debt / equity",nfmt(info.get("debtToEquity"))),("Current ratio",nfmt(info.get("currentRatio"))),("Free cash flow",short_num(info.get("freeCashflow")))],
+            "Growth and shareholder returns":[("Revenue growth",pct(info.get("revenueGrowth"),False)),("Earnings growth",pct(info.get("earningsGrowth"),False)),("EPS",inr(info.get("trailingEps"))),("Dividend yield",pct(info.get("dividendYield"),False))],
+        }
+        for group,items in overview_groups.items():
+            st.markdown(f"**{group}**")
+            cols=st.columns(len(items))
+            for col,(label,value) in zip(cols,items):
+                col.markdown(f"<div style='padding:3px 0 8px'><div style='font-size:11px;color:#91a0b4'>{label}</div><div style='font-size:19px;font-weight:700;color:#e9eff7'>{value}</div></div>",unsafe_allow_html=True)
+        if frame is not None and not frame.empty: show_recommendation_panel(frame,"Stock research view")
         st.markdown("---")
-        period_choice = st.radio("Financial statement period", ["Quarterly P&L", "Annual P&L", "Cash Flow", "Balance Sheet", "Ratios"], horizontal=True, key="fund_statement_period")
-        frequency = "quarterly" if period_choice == "Quarterly P&L" else "annual"
-        if period_choice != "Ratios":
-            with st.spinner("Retrieving provider-reported financial statements…"):
-                statements = get_statements(symbol, frequency)
-            if period_choice in {"Quarterly P&L", "Annual P&L"}:
-                statement = statements.get("Income statement", pd.DataFrame())
-                metric_definitions = {
-                    "Revenue": ["Total Revenue", "Operating Revenue", "Total Operating Revenue"],
-                    "Operating expenses": ["Operating Expense", "Total Expenses"],
-                    "Operating profit": ["Operating Income", "EBIT"],
-                    "Depreciation": ["Reconciled Depreciation", "Depreciation And Amortization"],
-                    "Interest": ["Interest Expense", "Interest Expense Non Operating"],
-                    "Tax": ["Tax Provision"],
-                    "Net profit": ["Net Income", "Net Income Common Stockholders"],
-                }
-                display_frame = statement_period_frame(statement, metric_definitions)
-                if display_frame.empty:
-                    st.info("Income statement rows are unavailable from the current provider.")
-                else:
-                    table = display_frame.copy()
-                    table.index = [pd.Timestamp(x).strftime("%b %Y") for x in table.index]
-                    st.dataframe(table, width="stretch", column_config={c: st.column_config.NumberColumn(format="%.0f") for c in table.columns})
-                    chart_specs = [
-                        ("Total Revenue", "Revenue trend"),
-                        ("Operating Income", "Operating profit trend"),
-                        ("Net Income", "Net profit trend"),
-                        ("Operating Expense", "Operating expense trend"),
-                    ]
-                    for start in range(0, len(chart_specs), 2):
-                        cols = st.columns(2)
-                        for col, (metric_name, title) in zip(cols, chart_specs[start:start + 2]):
-                            fig = statement_bar_chart(statement, metric_name, title)
-                            if fig is not None:
-                                col.plotly_chart(fig, width="stretch")
-            elif period_choice == "Cash Flow":
-                statement = statements.get("Cash flow", pd.DataFrame())
-                metric_definitions = {
-                    "Operating cash flow": ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"],
-                    "Investing cash flow": ["Investing Cash Flow", "Cash Flow From Continuing Investing Activities"],
-                    "Financing cash flow": ["Financing Cash Flow", "Cash Flow From Continuing Financing Activities"],
-                    "Free cash flow": ["Free Cash Flow"],
-                }
-                display_frame = statement_period_frame(statement, metric_definitions)
-                if display_frame.empty:
-                    st.info("Cash-flow statement rows are unavailable from the current provider.")
-                else:
-                    table = display_frame.copy(); table.index = [pd.Timestamp(x).strftime("%b %Y") for x in table.index]
-                    st.dataframe(table, width="stretch", column_config={c: st.column_config.NumberColumn(format="%.0f") for c in table.columns})
-                    for label, candidates in metric_definitions.items():
-                        metric_name = candidates[0]
-                        fig = statement_bar_chart(statement, metric_name, label)
-                        if fig is not None:
-                            st.plotly_chart(fig, width="stretch")
+        period_choice=st.radio("Financial statements",["Quarterly P&L","Annual P&L","Cash Flow","Balance Sheet","Ratios","Shareholding"],horizontal=True,key="fund_statement_period_v4")
+        if period_choice=="Shareholding":
+            st.markdown("### Shareholding summary")
+            # Yahoo Finance supports insider/institutional ownership and top institutional holders
+            # for some symbols, but does not consistently provide Indian promoter/FII/DII quarter histories.
+            insider=safe_num(info.get("heldPercentInsiders")); institutions=safe_num(info.get("heldPercentInstitutions"))
+            ownership=[]
+            if np.isfinite(insider): ownership.append(("Insiders / promoters proxy",max(0,insider*100)))
+            if np.isfinite(institutions): ownership.append(("Institutions",max(0,institutions*100)))
+            if np.isfinite(insider) or np.isfinite(institutions):
+                remaining=max(0,100-sum(v for _,v in ownership)); ownership.append(("Other / public float (approx.)",remaining))
+                l,r=st.columns([.8,1.3])
+                with l:
+                    donut=go.Figure(go.Pie(labels=[x[0] for x in ownership],values=[x[1] for x in ownership],hole=.62,textinfo="label+percent"))
+                    donut.update_layout(title="Available ownership split",height=340,margin=dict(l=5,r=5,t=45,b=5))
+                    st.plotly_chart(donut,width="stretch")
+                with r:
+                    st.markdown("**Top reported institutional holders**")
+                    try:
+                        holders=yf.Ticker(symbol).institutional_holders
+                    except Exception: holders=pd.DataFrame()
+                    if isinstance(holders,pd.DataFrame) and not holders.empty:
+                        st.dataframe(holders,width="stretch",hide_index=True)
+                    else: st.info("The provider did not return a named institutional-holder table for this company.")
             else:
-                statement = statements.get("Balance sheet", pd.DataFrame())
-                metric_definitions = {
-                    "Total assets": ["Total Assets"],
-                    "Total debt": ["Total Debt"],
-                    "Net debt": ["Net Debt"],
-                    "Shareholders' equity": ["Stockholders Equity", "Total Equity Gross Minority Interest"],
-                    "Working capital": ["Working Capital"],
-                }
-                display_frame = statement_period_frame(statement, metric_definitions)
-                if display_frame.empty:
-                    st.info("Balance-sheet rows are unavailable from the current provider.")
-                else:
-                    table = display_frame.copy(); table.index = [pd.Timestamp(x).strftime("%b %Y") for x in table.index]
-                    st.dataframe(table, width="stretch", column_config={c: st.column_config.NumberColumn(format="%.0f") for c in table.columns})
-                    chart_specs = [("Total Assets", "Total assets"), ("Total Debt", "Total debt"), ("Net Debt", "Net debt"), ("Working Capital", "Working capital")]
-                    cols = st.columns(2)
-                    for idx, (metric_name, title) in enumerate(chart_specs):
-                        fig = statement_bar_chart(statement, metric_name, title)
-                        if fig is not None:
-                            cols[idx % 2].plotly_chart(fig, width="stretch")
-            with st.expander("Raw provider statement"):
-                selected_key = "Income statement" if period_choice in {"Quarterly P&L", "Annual P&L"} else "Cash flow" if period_choice == "Cash Flow" else "Balance sheet"
-                raw_statement = statements.get(selected_key, pd.DataFrame())
-                if raw_statement.empty:
-                    st.info("No raw statement is available.")
-                else:
-                    st.dataframe(raw_statement, width="stretch")
+                st.info("Ownership percentages are unavailable for this symbol from the current provider.")
+            st.caption("Provider limitation: this feed does not reliably split Indian ownership into promoter, FII, DII and mutual-fund categories or supply quarterly historical holding series. No such figures or trends are invented.")
+            with st.expander("Detailed ownership data"):
+                try:
+                    major=yf.Ticker(symbol).major_holders
+                    if isinstance(major,pd.DataFrame) and not major.empty: st.dataframe(major,width="stretch")
+                    else: st.info("No additional ownership details returned.")
+                except Exception: st.info("No additional ownership details returned.")
+        elif period_choice=="Ratios":
+            with st.spinner("Building available historical ratios from provider statements…"):
+                annual=get_statements(symbol,"annual")
+                income=annual.get("Income statement",pd.DataFrame()); balance=annual.get("Balance sheet",pd.DataFrame())
+                ratios=ratio_history_from_statements(income,balance,info)
+            if ratios.empty:
+                st.info("Historical ratio components are not available. The current provider may expose only latest company ratios.")
+                rows=[("ROE",info.get("returnOnEquity")),("Operating margin",info.get("operatingMargins")),("Debt / equity",info.get("debtToEquity")),("P/E",info.get("trailingPE")),("P/B",info.get("priceToBook"))]
+                st.dataframe(pd.DataFrame({"Indicator":[r[0] for r in rows],"Latest value":[nfmt(r[1]) for r in rows]}),width="stretch",hide_index=True)
+            else:
+                display=ratios.copy(); display.index=[pd.Timestamp(x).strftime("%b '%y") for x in display.index]
+                st.markdown("**INDICATOR**")
+                left,right=st.columns([1.5,1])
+                with left:
+                    st.dataframe(display.T.rename_axis("Indicator"),width="stretch",column_config={c:st.column_config.NumberColumn(format="%.2f") for c in display.index})
+                with right:
+                    metric=st.selectbox("Historical ratio",list(ratios.columns),key="fund_ratio_main_metric")
+                    fig=go.Figure(go.Bar(x=display.index,y=display[metric],text=[f"{v:.2f}" for v in display[metric]],textposition="outside"))
+                    fig.update_layout(title=metric,height=310,showlegend=False)
+                    st.plotly_chart(chart_layout(fig,310,False),width="stretch")
+                selected=[m for m in ["ROE","Operating profit margin","Debt / equity"] if m in ratios.columns]
+                if selected:
+                    cols=st.columns(min(3,len(selected)))
+                    for col,metric in zip(cols,selected):
+                        fig=go.Figure(go.Bar(x=display.index,y=display[metric],text=[f"{v:.2f}" for v in display[metric]],textposition="outside"))
+                        fig.update_layout(title=metric,height=280,showlegend=False)
+                        col.plotly_chart(chart_layout(fig,280,False),width="stretch")
+                st.caption("Historical ratios are calculated only from rows exposed by the provider. Missing metrics are omitted; ratios may differ from exchange filings.")
         else:
-            st.markdown("### Profitability, valuation and balance-sheet ratios")
-            ratio_fields = [
-                ("ROE", "returnOnEquity", "percent"), ("ROA", "returnOnAssets", "percent"),
-                ("Operating margin", "operatingMargins", "percent"), ("Net margin", "profitMargins", "percent"),
-                ("Gross margin", "grossMargins", "percent"), ("Debt / equity", "debtToEquity", "number"),
-                ("Current ratio", "currentRatio", "number"), ("P/E", "trailingPE", "number"),
-                ("Forward P/E", "forwardPE", "number"), ("P/B", "priceToBook", "number"),
-                ("Revenue growth", "revenueGrowth", "percent"), ("Earnings growth", "earningsGrowth", "percent"),
-                ("Dividend yield", "dividendYield", "percent"),
-            ]
-            rows = []
-            for label, key, kind in ratio_fields:
-                value = info.get(key)
-                rows.append({"Ratio": label, "Value": pct(value, signed=False) if kind == "percent" else nfmt(value)})
-            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-
-        st.markdown("---")
-        section("Company profile")
-        left, right = st.columns([1.4, 1])
-        with left:
+            frequency="quarterly" if period_choice=="Quarterly P&L" else "annual"
+            with st.spinner("Retrieving provider-reported statements…"):
+                statements=get_statements(symbol,frequency)
+            if period_choice in {"Quarterly P&L","Annual P&L"}:
+                statement=statements.get("Income statement",pd.DataFrame())
+                defs={"Revenue":["Total Revenue","Operating Revenue","Total Operating Revenue"],"Operating expenses":["Operating Expense","Total Expenses"],"Operating profit":["Operating Income","EBIT"],"Depreciation":["Reconciled Depreciation","Depreciation And Amortization"],"Interest":["Interest Expense","Interest Expense Non Operating"],"Tax":["Tax Provision"],"Net profit":["Net Income","Net Income Common Stockholders"]}
+            elif period_choice=="Cash Flow":
+                statement=statements.get("Cash flow",pd.DataFrame())
+                defs={"Operating cash flow":["Operating Cash Flow","Cash Flow From Continuing Operating Activities"],"Investing cash flow":["Investing Cash Flow","Cash Flow From Continuing Investing Activities"],"Financing cash flow":["Financing Cash Flow","Cash Flow From Continuing Financing Activities"],"Free cash flow":["Free Cash Flow"]}
+            else:
+                statement=statements.get("Balance sheet",pd.DataFrame())
+                defs={"Total assets":["Total Assets"],"Total debt":["Total Debt"],"Net debt":["Net Debt"],"Shareholders' equity":["Stockholders Equity","Total Equity Gross Minority Interest"],"Working capital":["Working Capital"]}
+            display=statement_period_frame(statement,defs)
+            if display.empty: st.info("The selected statement rows are unavailable from the current provider.")
+            else:
+                table=display.T.copy(); table.columns=[pd.Timestamp(x).strftime("%b '%y") for x in table.columns]
+                left,right=st.columns([1.5,1])
+                with left: st.dataframe(table,width="stretch",column_config={c:st.column_config.NumberColumn(format="%.2f") for c in table.columns})
+                with right:
+                    choices=list(display.columns)
+                    chosen=st.selectbox("Trend chart",choices,key=f"fund_statement_chart_{period_choice}")
+                    vals=display[chosen].dropna().sort_index()
+                    fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index],y=vals.values,text=[f"{v:,.2f}" for v in vals.values],textposition="outside"))
+                    fig.update_layout(title=chosen,height=310,showlegend=False)
+                    st.plotly_chart(chart_layout(fig,310,False),width="stretch")
+                if len(display.columns)>1:
+                    other=[x for x in display.columns if x!=chosen][:3]
+                    cols=st.columns(min(3,len(other)))
+                    for col,name in zip(cols,other):
+                        vals=display[name].dropna().sort_index()
+                        fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index],y=vals.values))
+                        fig.update_layout(title=name,height=240,showlegend=False)
+                        col.plotly_chart(chart_layout(fig,240,False),width="stretch")
+            with st.expander("Raw provider statement"):
+                if statement.empty: st.info("No raw statement returned.")
+                else: st.dataframe(statement,width="stretch")
+            st.caption(f"Statement figures are provider-reported and converted to INR {st.session_state.get('sv_display_unit', 'Cr')} for display. The provider does not reliably expose a standalone/consolidated selector; reporting basis must be checked against company filings.")
+        with st.expander("Company profile"):
             st.write(info.get("longBusinessSummary") or "No company description is available from the provider.")
-        with right:
-            st.write(f"**Sector:** {info.get('sector') or '—'}")
-            st.write(f"**Industry:** {info.get('industry') or '—'}")
-            st.write(f"**Employees:** {short_num(info.get('fullTimeEmployees'))}")
-            st.write(f"**Website:** {info.get('website') or '—'}")
-        st.caption("Statement basis: provider-reported. Yahoo Finance through yfinance does not reliably expose a Standalone/Consolidated selector; verify the entity basis against exchange filings. INR statement amounts are displayed in ₹ crore (divide by 10 million).")
+            st.caption(f"Sector: {info.get('sector') or '—'} · Industry: {info.get('industry') or '—'} · Website: {info.get('website') or '—'}")
 
 # =============================================================================
 # 5. COMPANY COMPARISON
 # =============================================================================
 elif page == "Company Comparison":
-    page_header(
-        "RELATIVE ANALYSIS / MULTI-COMPANY",
-        "Company comparison",
-        "Compare company returns, valuation, growth, profitability and balance-sheet strength.",
-    )
-    default_names = ["Reliance Industries", "Tata Consultancy Services", "HDFC Bank", "ICICI Bank"]
-    selected_names = st.multiselect(
-        "Search and select companies", options=list(COMPANY_DIRECTORY.keys()),
-        default=default_names, max_selections=10, key="company_comparison_names",
-    )
-    extra_tickers = st.text_input("Add NSE tickers not listed above (comma-separated)", placeholder="e.g. ZOMATO, TRENT, BEL")
-    symbols = [COMPANY_DIRECTORY[name] for name in selected_names]
-    for token in extra_tickers.split(","):
+    page_header("RELATIVE ANALYSIS / MULTI-COMPANY", "Company comparison", "Compare selected companies side by side with one common relative-performance chart.")
+    default_names=["Reliance Industries","Tata Consultancy Services","HDFC Bank","ICICI Bank"]
+    selected_names=st.multiselect("Search and select companies",options=list(COMPANY_DIRECTORY.keys()),default=default_names,max_selections=10,key="company_comparison_names")
+    extra=st.text_input("Add other NSE tickers (comma-separated)",placeholder="e.g. ZOMATO, TRENT, BEL")
+    symbols=[COMPANY_DIRECTORY[n] for n in selected_names]
+    for token in extra.split(","):
         if token.strip():
-            try:
-                symbols.append(normalize_symbol(token))
-            except ValueError:
-                st.warning(f"Skipped invalid symbol: {token.strip()}")
-    symbols = list(dict.fromkeys(symbols))[:10]
-    if len(symbols) < 2:
-        st.info("Select at least two companies to compare.")
+            try: symbols.append(normalize_symbol(token))
+            except ValueError: st.warning(f"Skipped invalid symbol: {token.strip()}")
+    symbols=list(dict.fromkeys(symbols))[:10]
+    if len(symbols)<2: st.info("Select at least two companies to compare.")
     else:
-        period_choice = st.radio("Price performance period", ["1M", "3M", "6M", "1Y", "3Y", "5Y"], index=3, horizontal=True, key="company_comparison_period")
-        months = {"1M": 1, "3M": 3, "6M": 6, "1Y": 12, "3Y": 36, "5Y": 60}[period_choice]
-        rows, relative = [], {}
-        with st.spinner("Retrieving company market and financial data…"):
-            for symbol in symbols:
-                info = get_company_info(symbol)
-                history = get_history(symbol, "5y")
-                last = float(history.Close.iloc[-1]) if not history.empty else np.nan
-                returns = {}
-                if not history.empty:
-                    cutoff = pd.Timestamp(history.index[-1]) - pd.DateOffset(months=months)
-                    eligible = history.loc[history.index <= cutoff]
-                    if not eligible.empty:
-                        returns[period_choice] = last / float(eligible.Close.iloc[-1]) - 1
-                    else:
-                        returns[period_choice] = np.nan
-                    # Additional standard returns for the comparison table.
-                    for label, month_count in [("1M return", 1), ("3M return", 3), ("6M return", 6), ("1Y return", 12), ("3Y return", 36), ("5Y return", 60)]:
-                        cutoff_i = pd.Timestamp(history.index[-1]) - pd.DateOffset(months=month_count)
-                        eligible_i = history.loc[history.index <= cutoff_i]
-                        returns[label] = last / float(eligible_i.Close.iloc[-1]) - 1 if not eligible_i.empty else np.nan
-                    base = history.loc[history.index >= cutoff]
-                    if base.empty:
-                        base = history.tail(1)
-                    relative[symbol.replace(".NS", "").replace(".BO", "")] = base.Close / base.Close.iloc[0] * 100
-                else:
-                    returns = {k: np.nan for k in ["1M return", "3M return", "6M return", "1Y return", "3Y return", "5Y return"]}
-                rows.append({
-                    "Company": info.get("shortName") or info.get("longName") or symbol.replace(".NS", ""),
-                    "Ticker": symbol.replace(".NS", "").replace(".BO", ""),
-                    "Last close": last,
-                    **returns,
-                    "Market cap": info.get("marketCap"),
-                    "Trailing P/E": info.get("trailingPE"),
-                    "P/B": info.get("priceToBook"),
-                    "ROE": info.get("returnOnEquity"),
-                    "ROCE": info.get("returnOnCapitalEmployed"),
-                    "Revenue growth": info.get("revenueGrowth"),
-                    "Earnings growth": info.get("earningsGrowth"),
-                    "Net margin": info.get("profitMargins"),
-                    "Debt / equity": info.get("debtToEquity"),
-                    "Dividend yield": info.get("dividendYield"),
-                })
-        comparison = pd.DataFrame(rows)
-        st.markdown("### Relative performance snapshot")
-        best_return = comparison.loc[comparison["1Y return"].idxmax()] if comparison["1Y return"].notna().any() else None
-        best_roe = comparison.loc[comparison["ROE"].idxmax()] if comparison["ROE"].notna().any() else None
-        metric_cols = st.columns(3)
-        metric_cols[0].metric("Companies compared", str(len(comparison)))
-        metric_cols[1].metric("Best 1Y return", f"{best_return['Ticker']} · {pct(best_return['1Y return'])}" if best_return is not None else "—")
-        metric_cols[2].metric("Highest reported ROE", f"{best_roe['Ticker']} · {pct(best_roe['ROE'], signed=False)}" if best_roe is not None else "—")
-
-        pct_cols = ["1M return", "3M return", "6M return", "1Y return", "3Y return", "5Y return", "ROE", "ROCE", "Revenue growth", "Earnings growth", "Net margin", "Dividend yield"]
-        table_config = {
-            "Last close": st.column_config.NumberColumn(format="₹%.2f"),
-            "Market cap": st.column_config.NumberColumn(format="localized"),
-            "Trailing P/E": st.column_config.NumberColumn(format="%.2f"),
-            "P/B": st.column_config.NumberColumn(format="%.2f"),
-            "Debt / equity": st.column_config.NumberColumn(format="%.2f"),
-        }
-        for col in pct_cols:
-            table_config[col] = st.column_config.NumberColumn(format="%.2%")
-        st.dataframe(comparison, width="stretch", hide_index=True, column_config=table_config)
+        period_choice=st.radio("Price performance period",["1M","3M","6M","1Y","3Y","5Y"],index=3,horizontal=True,key="company_comparison_period")
+        months={"1M":1,"3M":3,"6M":6,"1Y":12,"3Y":36,"5Y":60}[period_choice]
+        company_cols={}; relative={}; rec_rows=[]
+        with st.spinner("Loading company comparisons…"):
+            for sym in symbols:
+                info=get_company_info(sym); hist=get_history(sym,"5y")
+                ticker=sym.replace(".NS","").replace(".BO","")
+                last=float(hist.Close.iloc[-1]) if not hist.empty else np.nan
+                values={"Share price":inr(last),"Market cap":short_num(info.get("marketCap")),"P/E":nfmt(info.get("trailingPE")),"P/B":nfmt(info.get("priceToBook")),"ROE":pct(info.get("returnOnEquity"),False),"ROCE":pct(info.get("returnOnCapitalEmployed"),False),"Revenue growth":pct(info.get("revenueGrowth"),False),"Earnings growth":pct(info.get("earningsGrowth"),False),"Net margin":pct(info.get("profitMargins"),False),"Debt / equity":nfmt(info.get("debtToEquity")),"Dividend yield":pct(info.get("dividendYield"),False)}
+                if not hist.empty and last>0:
+                    cutoff=pd.Timestamp(hist.index[-1])-pd.DateOffset(months=months); base=hist.loc[hist.index<=cutoff]
+                    if not base.empty:
+                        values[f"{period_choice} return"]=pct(last/float(base.Close.iloc[-1])-1)
+                    rel=hist.loc[hist.index>=cutoff]
+                    if rel.empty: rel=hist.tail(1)
+                    relative[ticker]=rel.Close/rel.Close.iloc[0]*100
+                else: values[f"{period_choice} return"]="—"
+                try: rec=recommendation_for_stock(hist)
+                except Exception: rec={"action":"Unavailable"}
+                values["AI view"]=rec.get("action","—")
+                values["Entry price"]=inr(rec.get("entry")) if rec.get("entry") is not None else "—"
+                values["Target price"]=inr(rec.get("target")) if rec.get("target") is not None else "—"
+                values["Exit / stop"]=inr(rec.get("stop")) if rec.get("stop") is not None else "—"
+                company_cols[f"{info.get('shortName') or info.get('longName') or ticker} ({ticker})"]=values
+        if company_cols:
+            compare_table=pd.DataFrame(company_cols).fillna("—")
+            st.markdown("### Side-by-side fundamentals and performance")
+            st.dataframe(compare_table,width="stretch",column_config={c:st.column_config.TextColumn(c) for c in compare_table.columns})
         if relative:
-            st.plotly_chart(line_chart(relative, f"Relative price performance · {period_choice} · first observation = 100"), width="stretch")
-        # Peer comparison charts for selected financial dimensions.
-        chart_metric = st.selectbox("Compare financial metric", ["ROE", "Net margin", "Revenue growth", "Earnings growth", "Trailing P/E", "Debt / equity", "Market cap"], key="comparison_chart_metric")
-        metric_frame = comparison[["Ticker", chart_metric]].dropna().sort_values(chart_metric, ascending=False)
-        if not metric_frame.empty:
-            bar = go.Figure(go.Bar(x=metric_frame.Ticker, y=metric_frame[chart_metric], text=metric_frame[chart_metric], textposition="outside"))
-            bar.update_layout(title=f"Peer comparison · {chart_metric}", showlegend=False)
-            if chart_metric in pct_cols:
-                bar.update_yaxes(tickformat=".0%")
-            st.plotly_chart(chart_layout(bar, 360, legend=False), width="stretch")
-        export_csv(comparison, "stockvision_company_comparison.csv", "Export comparison CSV")
-        st.caption("Best/worst values are descriptive peer comparisons, not investment recommendations. Ratios can differ by sector and provider definitions; unavailable values remain blank.")
+            fig=go.Figure()
+            for name,series in relative.items(): fig.add_trace(go.Scatter(x=series.index,y=series.values,name=name,mode="lines",line=dict(width=2)))
+            fig.update_layout(title=f"Relative price performance · {period_choice} · first observation = 100",yaxis_title="Indexed price",hovermode="x unified",legend=dict(orientation="h",y=1.05))
+            st.plotly_chart(chart_layout(fig,480),width="stretch")
+        st.caption("Missing provider values are shown as —. The AI view is a rule-based technical research signal, not a recommendation tailored to your holdings. Peer ratios may not be directly comparable across sectors.")
 
 # =============================================================================
 # 6. AI FORECASTING
 # =============================================================================
 elif page == "AI Forecasting":
-    page_header(
-        "QUANT RESEARCH / MACHINE LEARNING",
-        "AI forecasting",
-        "Intraday model outlook, 1/3/6-month targets and 1/3/5-year bear/base/bull CAGR scenarios.",
-    )
-    a, b, c = st.columns([1, 1, 1])
-    with a:
-        symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
+    page_header("QUANT RESEARCH / MACHINE LEARNING", "AI forecasting", "Intraday outlook, 1/3/6-month targets and automatically estimated 1/3/5-year scenarios.")
+    a,b=st.columns([1.2,1])
+    with a: symbol=symbol_input("forecast_symbol",DEFAULT_SYMBOL)
     with b:
-        model_name = st.selectbox("Estimator", ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"], key="forecast_model_name")
-    with c:
-        entry_default_frame = get_history(symbol, "1d", "5m") if symbol else pd.DataFrame()
-        if entry_default_frame.empty and symbol:
-            entry_default_frame = get_history(symbol, "5d")
-        latest_reference = float(entry_default_frame.Close.iloc[-1]) if not entry_default_frame.empty else 1.0
-        entry_price = st.number_input(
-            "Planned entry price (₹)", min_value=0.01, value=max(0.01, round(latest_reference, 2)),
-            step=0.05, format="%.2f", key=f"forecast_entry_price_v3_{symbol}",
-            help="Reference price for calculating potential returns; it does not change model forecasts.",
-        )
-
-    st.caption("Intraday modelling uses 5-minute candles. Mid-term periods use trading-day horizons. Long-term bear/base/bull CAGR values are editable scenario assumptions, not model-generated certainties.")
-    daily_frame = fetch_or_warn(symbol, "10y") if symbol else None
-    intraday_frame = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
-    intraday_horizon = 12  # 12 x 5-minute bars = approximately one trading hour.
-    horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
-    forecast_key = f"{symbol}|{model_name}|v3"
-
-    if daily_frame is not None and st.button("Run complete AI forecast", type="primary", key="run_complete_forecast"):
+        ref=get_history(symbol,"5d") if symbol else pd.DataFrame()
+        ref_price=float(ref.Close.iloc[-1]) if not ref.empty else 1.0
+        entry_price=st.number_input("Planned entry price (₹)",min_value=.01,value=max(.01,round(ref_price,2)),step=.05,format="%.2f",key=f"forecast_entry_{symbol}")
+    st.caption("The app selects its best validated estimator internally. It does not expose model names or require manual CAGR assumptions.")
+    daily=fetch_or_warn(symbol,"10y") if symbol else None
+    intraday=get_history(symbol,"1mo","5m") if symbol else pd.DataFrame()
+    horizons={"1 Month":21,"3 Months":63,"6 Months":126}
+    forecast_key=f"{symbol}|auto-v4"
+    if daily is not None and st.button("Run complete AI forecast",type="primary",key="run_complete_forecast_v4"):
         try:
-            results: dict[str, Any] = {}
-            with st.spinner("Training intraday and mid-term forecasting models…"):
-                if not intraday_frame.empty and len(intraday_frame) >= 350:
-                    results["Intraday"] = run_forecast(intraday_frame, intraday_horizon, model_name)
-                else:
-                    results["Intraday"] = None
-                for label, horizon_bars in horizons.items():
-                    results[label] = run_forecast(daily_frame, horizon_bars, model_name)
-            st.session_state["sv_ai_forecast_v3"] = {"key": forecast_key, "results": results, "model": model_name}
-            st.toast("Forecast models completed", icon="✅")
+            results={}; warnings_list=[]
+            with st.spinner("Testing forecasting approaches against chronological holdout data…"):
+                if not intraday.empty and len(intraday)>=350:
+                    try: results["Intraday"]=choose_best_forecast(intraday,12)
+                    except Exception as exc: warnings_list.append(f"Intraday: {exc}"); results["Intraday"]=None
+                else: results["Intraday"]=None
+                for label,h in horizons.items(): results[label]=choose_best_forecast(daily,h)
+            st.session_state["sv_ai_forecast_v4"]={"key":forecast_key,"results":results,"warnings":warnings_list}
+            st.toast("Forecast calculations completed",icon="✅")
         except Exception as exc:
-            st.session_state.pop("sv_ai_forecast_v3", None)
-            st.error(f"Forecast could not be completed: {exc}")
-
-    saved_forecast = st.session_state.get("sv_ai_forecast_v3")
-    if saved_forecast and saved_forecast.get("key") == forecast_key:
-        results = saved_forecast["results"]
-        spot = float(daily_frame.Close.iloc[-1])
+            st.session_state.pop("sv_ai_forecast_v4",None); st.error(f"Forecast could not be completed: {exc}")
+    saved=st.session_state.get("sv_ai_forecast_v4")
+    if saved and saved.get("key")==forecast_key and daily is not None:
+        results=saved["results"]; spot=float(daily.Close.iloc[-1]); info=get_company_info(symbol)
+        verdicts={label:forecast_verdict(result,band) for label,result,band in [("Intraday",results.get("Intraday"),.0015),("1 Month",results["1 Month"],.01),("3 Months",results["3 Months"],.02),("6 Months",results["6 Months"],.03)] if result}
         st.markdown("---")
-        section("Overall forecast verdict", "Short- and mid-term verdicts are gated by chronological holdout validation.")
-        verdict_cards = st.columns(4)
-        intraday_result = results.get("Intraday")
-        if intraday_result:
-            intraday_view = forecast_verdict(intraday_result, 0.0015)
-            verdict_cards[0].metric("Intraday verdict", intraday_view["verdict"])
-        else:
-            intraday_view = None
-            verdict_cards[0].metric("Intraday verdict", "Unavailable")
-        mid_views = {label: forecast_verdict(results[label], band) for label, band in [("1 Month", .01), ("3 Months", .02), ("6 Months", .03)]}
-        for col, label in zip(verdict_cards[1:], ["1 Month", "3 Months", "6 Months"]):
-            col.metric(label + " verdict", mid_views[label]["verdict"])
-        st.caption(f"Latest daily close: {inr(spot)} · Planned entry: {inr(entry_price)} · Estimator: {model_name}")
-
-        # Intraday block
-        st.markdown("---")
-        section("Short-term · intraday", "5-minute source candles · model horizon approximately the next 60 minutes.")
-        if intraday_result:
-            iv = intraday_view
-            i_cols = st.columns(5)
-            i_cols[0].metric("Intraday verdict", iv["verdict"])
-            i_cols[1].metric("Model target", inr(intraday_result["estimate"]), pct(intraday_result["estimate"] / entry_price - 1))
-            i_cols[2].metric("Downside range", inr(intraday_result["empirical_low"]))
-            i_cols[3].metric("Upside range", inr(intraday_result["empirical_high"]))
-            intraday_data = add_indicators(intraday_frame)
-            atr_value = float(intraday_data.ATR.iloc[-1]) if pd.notna(intraday_data.ATR.iloc[-1]) else np.nan
-            if np.isfinite(atr_value) and atr_value > 0:
-                if iv["raw_tilt"] == "BEARISH":
-                    stop_loss = entry_price + 1.5 * atr_value
-                    reward_target = min(intraday_result["estimate"], intraday_result["empirical_low"])
-                else:
-                    stop_loss = max(0.01, entry_price - 1.5 * atr_value)
-                    reward_target = max(intraday_result["estimate"], intraday_result["empirical_high"])
-                risk_per_share = abs(entry_price - stop_loss)
-                reward_per_share = abs(reward_target - entry_price)
-                rr = reward_per_share / risk_per_share if risk_per_share > 0 else np.nan
+        st.markdown("### Overall forecast verdict")
+        card_labels=["Intraday","1 Month","3 Months","6 Months"]
+        cols=st.columns(4)
+        for col,label in zip(cols,card_labels):
+            result=results.get(label); view=verdicts.get(label)
+            if result and view:
+                raw=view["raw_tilt"]
+                verdict=raw if view["validation_passed"] else ("NEUTRAL" if raw=="NEUTRAL" else f"{raw} · NOT VALIDATED")
+                col.markdown(f"**{label.upper()}**")
+                col.markdown(f"<div style='font-size:21px;font-weight:800;color:{C['green'] if raw=='BULLISH' else C['red'] if raw=='BEARISH' else C['gold']}'>{verdict}</div>",unsafe_allow_html=True)
+                col.caption("Validated" if view["validation_passed"] else "Direction shown; model edge not established")
             else:
-                stop_loss, rr = np.nan, np.nan
-            stop_cols = st.columns(3)
-            stop_cols[0].metric("ATR-based stop-loss", inr(stop_loss))
-            stop_cols[1].metric("Indicative risk / reward", f"{rr:.2f} : 1" if np.isfinite(rr) else "—")
-            stop_cols[2].metric("Holdout directional accuracy", pct(intraday_result["directional_accuracy"], signed=False))
+                col.markdown(f"**{label.upper()}**\n\nUnavailable")
+        # Intraday target and range
+        intraday_result=results.get("Intraday")
+        st.markdown("---")
+        st.markdown("### Intraday · approximately next trading hour")
+        if intraday_result:
+            iv=verdicts["Intraday"]; intraday_data=add_indicators(intraday)
+            atr=safe_num(intraday_data.ATR.iloc[-1]); stop=entry_price-1.5*atr if np.isfinite(atr) else np.nan
+            target=intraday_result["estimate"]
+            a,b,c,d=st.columns(4); a.metric("Model target",inr(target),pct(target/entry_price-1)); b.metric("Lower range",inr(intraday_result["empirical_low"])); c.metric("Upper range",inr(intraday_result["empirical_high"])); d.metric("ATR stop-loss",inr(stop))
             st.caption(iv["validation_note"])
-        else:
-            st.warning("Insufficient 5-minute history for the intraday model. Yahoo's intraday history may be limited or unavailable for this ticker.")
-
-        # Mid-term blocks
+        else: st.info("Intraday forecast unavailable: the provider did not return enough 5-minute observations for validation.")
         st.markdown("---")
-        section("Mid-term price targets", "Independent model forecasts for 1, 3 and 6 months (21, 63 and 126 trading days).")
-        mid_cols = st.columns(3, gap="large")
-        mid_rows = []
-        for col, label in zip(mid_cols, ["1 Month", "3 Months", "6 Months"]):
-            result = results[label]
-            view = mid_views[label]
-            with col:
-                panel(label.upper(), f"{horizons[label]} trading-day horizon")
-                col.metric("Verdict", view["verdict"])
-                col.metric("Target price", inr(result["estimate"]), pct(result["estimate"] / entry_price - 1))
-                col.metric("Lower empirical range", inr(result["empirical_low"]))
-                col.metric("Upper empirical range", inr(result["empirical_high"]))
-                st.caption(view["validation_note"])
-            mid_rows.append({
-                "Horizon": label, "Verdict": view["verdict"], "Target price": result["estimate"],
-                "Target return vs entry": result["estimate"] / entry_price - 1,
-                "Lower range": result["empirical_low"], "Upper range": result["empirical_high"],
-            })
-        mid_table = pd.DataFrame(mid_rows)
-        st.dataframe(mid_table, width="stretch", hide_index=True, column_config={
-            "Target price": st.column_config.NumberColumn(format="₹%.2f"),
-            "Target return vs entry": st.column_config.NumberColumn(format="%.2%"),
-            "Lower range": st.column_config.NumberColumn(format="₹%.2f"),
-            "Upper range": st.column_config.NumberColumn(format="₹%.2f"),
-        })
-
-        # Long-term scenario analysis: CAGR scenarios derive from trailing five-year price CAGR.
+        st.markdown("### Mid-term price targets")
+        target_rows=[]
+        for label in ["1 Month","3 Months","6 Months"]:
+            result=results[label]; view=verdicts[label]
+            raw=view["raw_tilt"]; display_verdict=raw if view["validation_passed"] else ("NEUTRAL" if raw=="NEUTRAL" else f"{raw} · NOT VALIDATED")
+            target_rows.append({"Horizon":label,"Verdict":display_verdict,"Target price":result["estimate"],"Return vs entry":result["estimate"]/entry_price-1,"Lower range":result["empirical_low"],"Upper range":result["empirical_high"],"Validation": "Passed" if view["validation_passed"] else "Not established"})
+        mid_df=pd.DataFrame(target_rows)
+        st.dataframe(mid_df,width="stretch",hide_index=True,column_config={"Target price":st.column_config.NumberColumn(format="₹%.2f"),"Return vs entry":st.column_config.NumberColumn(format="%.2%"),"Lower range":st.column_config.NumberColumn(format="₹%.2f"),"Upper range":st.column_config.NumberColumn(format="₹%.2f")})
+        # Automated long-term CAGR scenarios; no user-editable assumption fields.
         st.markdown("---")
-        section("Long-term · 1, 3 and 5 years", "Bear/base/bull CAGR assumptions are user-adjustable. Implied target prices are scenario maths, not guaranteed forecasts.")
-        history_5y = get_history(symbol, "5y")
-        if len(history_5y) > 252:
-            observed_cagr = (float(history_5y.Close.iloc[-1]) / float(history_5y.Close.iloc[0])) ** (252 / max(1, len(history_5y) - 1)) - 1
-            if not np.isfinite(observed_cagr):
-                observed_cagr = 0.08
-        else:
-            observed_cagr = 0.08
-        base_default = float(np.clip(observed_cagr, -0.30, 0.40))
-        bear_default = float(np.clip(base_default - 0.05, -0.50, 0.60))
-        bull_default = float(np.clip(base_default + 0.05, -0.50, 0.80))
-        scenario_inputs: dict[int, dict[str, float]] = {}
-        scenario_table_rows = []
-        for years in [1, 3, 5]:
-            with st.container(border=True):
-                st.markdown(f"**{years}-year CAGR assumptions**")
-                bears, bases, bulls = st.columns(3)
-                bear_cagr = bears.number_input("Bear CAGR · %", min_value=-50.0, max_value=80.0, value=round(bear_default * 100, 2), step=0.5, key=f"forecast_bear_{symbol}_{years}")
-                base_cagr = bases.number_input("Base CAGR · %", min_value=-50.0, max_value=80.0, value=round(base_default * 100, 2), step=0.5, key=f"forecast_base_{symbol}_{years}")
-                bull_cagr = bulls.number_input("Bull CAGR · %", min_value=-50.0, max_value=80.0, value=round(bull_default * 100, 2), step=0.5, key=f"forecast_bull_{symbol}_{years}")
-                scenario_inputs[years] = {"Bear": bear_cagr / 100, "Base": base_cagr / 100, "Bull": bull_cagr / 100}
-            for case, cagr_value in scenario_inputs[years].items():
-                target = spot * (1 + cagr_value) ** years if (1 + cagr_value) > 0 else np.nan
-                scenario_table_rows.append({
-                    "Horizon": f"{years}Y", "Case": case,
-                    "CAGR": cagr_value, "Projected price": target,
-                    "Total return vs latest close": target / spot - 1 if spot > 0 and np.isfinite(target) else np.nan,
-                })
-        scenario_table = pd.DataFrame(scenario_table_rows)
-        st.dataframe(scenario_table, width="stretch", hide_index=True, column_config={
-            "CAGR": st.column_config.NumberColumn(format="%.2%"),
-            "Projected price": st.column_config.NumberColumn(format="₹%.2f"),
-            "Total return vs latest close": st.column_config.NumberColumn(format="%.2%"),
-        })
-        # Compact long-term view for all horizons.
-        scenario_verdicts = []
-        for years in [1, 3, 5]:
-            cases = scenario_inputs[years]
-            base = cases["Base"]
-            verdict = "POSITIVE BASE CASE" if base > .08 else "NEUTRAL BASE CASE" if base >= 0 else "NEGATIVE BASE CASE"
-            if cases["Bear"] < 0 < cases["Bull"]:
-                verdict += " · wide scenario split"
-            scenario_verdicts.append(f"{years}Y: {verdict}")
-        st.caption("Long-term scenario verdicts · " + " | ".join(scenario_verdicts))
-
-        st.warning(
-            "Model estimates and target ranges are research outputs, not calibrated probabilities or assurances. "
-            "Short/mid-term verdicts require holdout MAE to beat a zero-return baseline and directional accuracy above 50%. "
-            "Long-term CAGR cases are editable assumptions seeded from trailing price CAGR, not an independent analyst forecast. "
-            "The intraday stop uses 1.5 × 5-minute ATR and is illustrative, not an order instruction."
-        )
-
-        with st.expander("Model validation and diagnostic charts"):
-            validation_items = []
-            if intraday_result:
-                validation_items.append(("Intraday", intraday_result, "12 x 5-minute bars"))
-            validation_items.extend([(label, results[label], f"{horizon} trading days") for label, horizon in horizons.items()])
-            for label, result, horizon_label in validation_items:
-                st.markdown(f"**{label} · {horizon_label}**")
-                metrics = st.columns(4)
-                metrics[0].metric("Holdout MAE", pct(result["mae"], signed=False))
-                metrics[1].metric("Baseline MAE", pct(result["baseline_mae"], signed=False))
-                metrics[2].metric("Directional accuracy", pct(result["directional_accuracy"], signed=False))
-                metrics[3].metric("Holdout observations", f"{result['test_count']:,}")
-                fig = go.Figure()
-                fig.add_trace(go.Scatter(x=result["test_index"], y=result["actual"], name="Actual forward return"))
-                fig.add_trace(go.Scatter(x=result["test_index"], y=result["predicted"], name="Predicted forward return"))
-                fig.update_layout(title=f"Chronological holdout · {label}", yaxis_tickformat=".0%")
-                st.plotly_chart(chart_layout(fig, 320), width="stretch")
-        st.caption("For intraday forecasts, 12 bars of 5 minutes are approximately one hour. Mid-term horizons use 21/63/126 trading days. The 1/3/5-year scenarios use CAGR compounding from the latest daily close.")
-    elif saved_forecast and saved_forecast.get("key") != forecast_key:
-        st.info("The selected company or estimator changed. Run the complete forecast again to refresh the results.")
+        st.markdown("### Long-term · 1, 3 and 5 years")
+        history5=get_history(symbol,"5y")
+        scenarios,notes=estimate_long_term_scenarios(info,spot,history5)
+        scenario_rows=[]
+        for years,cases in scenarios.items():
+            for case,cagr_value in cases.items():
+                target=spot*((1+cagr_value)**years)
+                scenario_rows.append({"Horizon":f"{years} years","Case":case,"Estimated CAGR":cagr_value,"Projected price":target,"Total return":target/spot-1})
+        scenario_df=pd.DataFrame(scenario_rows)
+        st.dataframe(scenario_df,width="stretch",hide_index=True,column_config={"Estimated CAGR":st.column_config.NumberColumn(format="%.2%"),"Projected price":st.column_config.NumberColumn(format="₹%.2f"),"Total return":st.column_config.NumberColumn(format="%.2%")})
+        st.caption("Scenario inputs used: " + "; ".join(notes) + ". Bear/base/bull spreads are heuristic risk bands around provider-based growth estimates, not analyst consensus or guaranteed predictions.")
+        show_recommendation_panel(daily,"AI research view")
+        with st.expander("Forecast validation details"):
+            all_items=[("Intraday",intraday_result)] if intraday_result else []
+            all_items += [(label,results[label]) for label in horizons]
+            for label,result in all_items:
+                st.markdown(f"**{label} · selected internally: {result.get('selected_model','automatic selection')}**")
+                c=st.columns(4); c[0].metric("Holdout MAE",pct(result["mae"],False)); c[1].metric("Baseline MAE",pct(result["baseline_mae"],False)); c[2].metric("Directional accuracy",pct(result["directional_accuracy"],False)); c[3].metric("Holdout observations",f"{result['test_count']:,}")
+                st.caption("Model name is shown here only in the optional technical diagnostics, not in the main controls.")
+        st.warning("Forecasts are statistical estimates from historical OHLCV data. CAGR scenarios are heuristics derived from available provider fundamentals/history. None are calibrated probabilities, guarantees or personalized financial advice.")
+    elif saved and saved.get("key")!=forecast_key:
+        st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
 
 # =============================================================================
 # 8. VALUATION CENTRE
@@ -2429,6 +2517,7 @@ elif page == "Trading Planner":
     if frame is not None:
         indicators = add_indicators(frame)
         latest = indicators.iloc[-1]
+        show_recommendation_panel(frame,"Stock research view")
         st.metric("Latest close", inr(latest.Close))
         left, middle, right = st.columns(3)
         entry = left.number_input("Planned entry · ₹", min_value=0.01, value=float(latest.Close), step=1.0)
@@ -2503,8 +2592,13 @@ elif page == "AI Stock Scanner":
                     passes = passes and (not require_positive_macd or latest.MACD > latest.MACDSignal)
                     if passes:
                         one_month = float(latest.Close / history.Close.iloc[-22] - 1) if len(history) > 22 else np.nan
+                        rec_view = recommendation_for_stock(history)
                         results.append({
                             "Ticker": symbol.replace(".NS", ""),
+                            "AI view": rec_view.get("action", "—"),
+                            "Entry": rec_view.get("entry", np.nan),
+                            "Target": rec_view.get("target", np.nan),
+                            "Stop / exit": rec_view.get("stop", np.nan),
                             "Last close": float(latest.Close),
                             "RSI": float(latest.RSI),
                             "Above SMA 50": bool(latest.Close > latest.SMA50),
@@ -2522,7 +2616,10 @@ elif page == "AI Stock Scanner":
                 hide_index=True,
                 column_config={
                     "Last close": st.column_config.NumberColumn(format="₹%.2f"),
-                    "RSI": st.column_config.NumberColumn(format="%.1f"),
+                    "Entry": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Target": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Stop / exit": st.column_config.NumberColumn(format="₹%.2f"),
+                    "RSI": st.column_config.NumberColumn(format="%.2f"),
                     "1M momentum": st.column_config.NumberColumn(format="%.2%"),
                 },
             )
@@ -2568,7 +2665,8 @@ elif page == "Watchlist & Alerts":
                 history = get_history(symbol, "5d")
                 last = float(history.Close.iloc[-1]) if not history.empty else np.nan
                 change = float(last / history.Close.iloc[-2] - 1) if len(history) > 1 and history.Close.iloc[-2] else np.nan
-                rows.append({"Ticker": symbol.replace(".NS", ""), "Label": item.label, "Last close": last, "Daily move": change})
+                rec_view = recommendation_for_stock(get_history(symbol, "1y"))
+                rows.append({"Ticker": symbol.replace(".NS", ""), "Label": item.label, "Last close": last, "Daily move": change, "AI view": rec_view.get("action", "—"), "Entry": rec_view.get("entry", np.nan), "Target": rec_view.get("target", np.nan), "Exit / stop": rec_view.get("stop", np.nan)})
             st.dataframe(
                 pd.DataFrame(rows),
                 width="stretch",
@@ -2576,6 +2674,9 @@ elif page == "Watchlist & Alerts":
                 column_config={
                     "Last close": st.column_config.NumberColumn(format="₹%.2f"),
                     "Daily move": st.column_config.NumberColumn(format="%.2%"),
+                    "Entry": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Target": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Exit / stop": st.column_config.NumberColumn(format="₹%.2f"),
                 },
             )
             removal = st.selectbox("Select a ticker to remove", watch.symbol.tolist(), format_func=lambda value: value.replace(".NS", ""))
