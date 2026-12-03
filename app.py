@@ -38,7 +38,7 @@ st.set_page_config(
     page_title="STOCKVISION AI | Equity Intelligence",
     page_icon="◈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 APP_VERSION = "2.0.0"
@@ -161,6 +161,13 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-kpi-note {{ color:var(--sv-muted); font-size:.68rem; margin-top:5px; }}
 .sv-active {{ border-left:3px solid var(--sv-accent); padding-left:9px; }}
 .sv-mono {{ font-family:'DM Mono',monospace; }}
+
+.sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:13px 0 8px; }}
+div[class*="st-key-sv_group_tab_"] button {{ min-height:3.1rem; border-radius:10px; font-size:.82rem; letter-spacing:.035em; background:var(--sv-surface); color:var(--sv-text); border:1px solid var(--sv-border); }}
+div[class*="st-key-sv_group_tab_"] button[kind="primary"] {{ background:var(--sv-accent); color:#06140F; border-color:var(--sv-accent); }}
+div[class*="st-key-sv_page_tab_"] button {{ min-height:2.65rem; border-radius:9px; font-size:.75rem; white-space:normal; background:var(--sv-surface2); color:var(--sv-text); border:1px solid var(--sv-border); }}
+div[class*="st-key-sv_page_tab_"] button[kind="primary"] {{ background:var(--sv-accent); color:#06140F; border-color:var(--sv-accent); }}
+
 footer {{ visibility:hidden; }}
 #MainMenu {{ visibility:hidden; }}
 </style>
@@ -763,63 +770,103 @@ def position_size(capital: float, risk_percent: float, entry: float, stop: float
     }
 
 
-# ------------------------------- SIDEBAR -------------------------------------
+# ------------------------- MAIN-PAGE NAVIGATION ------------------------------
+# Navigation is deliberately rendered in the main page, not in the sidebar.
+# Workspace buttons act as top-level tabs; page buttons act as the second row.
+# No dropdowns are used for navigation.
+
+def _slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+
+
+if "sv_nav_group" not in st.session_state:
+    st.session_state.sv_nav_group = next(
+        (group for group, pages in NAV_GROUPS.items()
+         if st.session_state.sv_page in pages),
+        "MARKET",
+    )
+
+if "sv_nav_group" not in NAV_GROUPS:
+    st.session_state.sv_nav_group = "MARKET"
+
+# Remember the most recently opened page in each workspace.
+for _group_name, _group_pages in NAV_GROUPS.items():
+    _memory_key = "sv_last_page_" + _slug(_group_name)
+    if _memory_key not in st.session_state:
+        st.session_state[_memory_key] = (
+            st.session_state.sv_page
+            if st.session_state.sv_page in _group_pages
+            else _group_pages[0]
+        )
+
+# Main-page product masthead.
+st.markdown(
+    "<div style='display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:18px'>"
+    "<div><div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
+    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div>"
+    "<div style='text-align:right'><span class='sv-pill'>PUBLIC DATA MODE</span> "
+    f"<div class='sv-tagline'>{DATA_SOURCE} · v{APP_VERSION}</div></div></div>",
+    unsafe_allow_html=True,
+)
+
+# Workspace tabs: large clickable buttons across the top of the main page.
+workspace_names = list(NAV_GROUPS.keys())
+workspace_columns = st.columns(len(workspace_names), gap="small")
+for _column, _workspace in zip(workspace_columns, workspace_names):
+    with _column:
+        _is_active = st.session_state.sv_nav_group == _workspace
+        if st.button(
+            _workspace,
+            key="sv_group_tab_" + _slug(_workspace),
+            type="primary" if _is_active else "secondary",
+            width="stretch",
+        ):
+            st.session_state.sv_nav_group = _workspace
+            st.session_state.sv_page = st.session_state[
+                "sv_last_page_" + _slug(_workspace)
+            ]
+            st.rerun()
+
+selected_group = st.session_state.sv_nav_group
+selected_pages = NAV_GROUPS[selected_group]
+page_memory_key = "sv_last_page_" + _slug(selected_group)
+
+if st.session_state.sv_page not in selected_pages:
+    st.session_state.sv_page = st.session_state[page_memory_key]
+
+# Individual pages appear as a second horizontal tab strip.
+st.markdown(
+    "<div class='sv-nav-caption'>" + selected_group + " / SELECT A PAGE</div>",
+    unsafe_allow_html=True,
+)
+
+# Use up to four page tabs per row so labels remain readable on smaller screens.
+for _start in range(0, len(selected_pages), 4):
+    _page_chunk = selected_pages[_start:_start + 4]
+    _page_columns = st.columns(len(_page_chunk), gap="small")
+    for _column, _page_name in zip(_page_columns, _page_chunk):
+        with _column:
+            _page_active = st.session_state.sv_page == _page_name
+            if st.button(
+                _page_name,
+                key="sv_page_tab_" + _slug(_page_name),
+                type="primary" if _page_active else "secondary",
+                width="stretch",
+            ):
+                st.session_state.sv_page = _page_name
+                st.session_state[page_memory_key] = _page_name
+                st.rerun()
+
+st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
+st.markdown("---")
+
+# Sidebar contains only utility preferences; all navigation stays above.
 with st.sidebar:
     st.markdown(
         "<div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
-        f"<div class='sv-tagline'>{APP_TAGLINE}</div>",
+        "<div class='sv-tagline'>APP PREFERENCES</div>",
         unsafe_allow_html=True,
     )
-    st.markdown("---")
-    st.markdown("<span class='sv-pill'>PUBLIC DATA MODE</span>", unsafe_allow_html=True)
-    st.caption("Read-only market research · No broker order placement")
-
-    # Compact two-level navigation: choose a workspace, then a page.
-    # This replaces 14 stacked navigation buttons with two controls.
-    group_names = list(NAV_GROUPS.keys())
-    active_group = next(
-        (name for name, pages in NAV_GROUPS.items()
-         if st.session_state.sv_page in pages),
-        group_names[0],
-    )
-
-    if "sv_nav_group" not in st.session_state:
-        st.session_state.sv_nav_group = active_group
-
-    st.markdown(
-        "<div class='sv-eyebrow' style='margin:17px 0 6px'>WORKSPACE</div>",
-        unsafe_allow_html=True,
-    )
-    selected_group = st.selectbox(
-        "Workspace",
-        group_names,
-        index=group_names.index(st.session_state.sv_nav_group)
-        if st.session_state.sv_nav_group in group_names else 0,
-        key="sv_nav_group",
-        label_visibility="collapsed",
-    )
-
-    group_pages = NAV_GROUPS[selected_group]
-    if st.session_state.sv_page not in group_pages:
-        st.session_state.sv_page = group_pages[0]
-
-    # Separate page keys preserve each workspace's last selected page.
-    page_key = "sv_nav_page_" + re.sub(r"[^a-z0-9]+", "_", selected_group.lower()).strip("_")
-    if page_key not in st.session_state:
-        st.session_state[page_key] = st.session_state.sv_page
-    if st.session_state[page_key] not in group_pages:
-        st.session_state[page_key] = group_pages[0]
-
-    selected_page = st.selectbox(
-        "Page",
-        group_pages,
-        index=group_pages.index(st.session_state[page_key]),
-        key=page_key,
-        label_visibility="collapsed",
-    )
-    st.session_state.sv_page = selected_page
-    st.caption(f"{len(group_pages)} pages in {selected_group.lower()} workspace")
-
     st.markdown("---")
     st.caption("QUICK TICKER")
     quick_ticker = st.text_input(
@@ -833,21 +880,25 @@ with st.sidebar:
         try:
             st.session_state.sv_global_symbol = normalize_symbol(quick_ticker).replace(".NS", "")
             st.success("Quick ticker updated.")
+            st.rerun()
         except ValueError as exc:
             st.error(str(exc))
 
     st.markdown("---")
-    theme_choice = st.selectbox(
-        "Appearance",
+    st.caption("APPEARANCE")
+    theme_choice = st.radio(
+        "Theme",
         ["Dark", "Light"],
         index=0 if DARK else 1,
-        key="sv_theme_choice",
+        horizontal=True,
+        label_visibility="collapsed",
+        key="sv_theme_radio",
     )
     if theme_choice != st.session_state.sv_theme:
         st.session_state.sv_theme = theme_choice
         st.rerun()
-
-    st.caption(f"Version {APP_VERSION} · {DATA_SOURCE}")
+    st.markdown("---")
+    st.caption("Read-only market research · No broker order placement")
 
 page = st.session_state.sv_page
 DEFAULT_SYMBOL = st.session_state.sv_global_symbol
