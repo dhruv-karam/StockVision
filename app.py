@@ -3144,6 +3144,11 @@ elif page == "Explore Stocks":
             unsafe_allow_html=True,
         )
 
+        # Streamlit widget state must be changed in a callback (before the next
+        # script run), never after the radio widget with this key is instantiated.
+        def _set_stock_detail_tab(tab_name: str) -> None:
+            st.session_state["sv_stock_detail_tab"] = tab_name
+
         stock_sections = ["Overview", "Chart", "Research", "Technicals", "Financials", "Shareholding", "News", "Events"]
         if st.session_state.get("sv_stock_detail_tab") not in stock_sections:
             # Reset removed legacy destinations such as F&O when an existing
@@ -3185,9 +3190,10 @@ elif page == "Explore Stocks":
                     price_fig.update_yaxes(range=price_range, autorange=False, rangemode="normal")
                 render_chart(chart_layout(price_fig, 310, False), width="stretch", config={"displayModeBar": False})
                 chart_actions = st.columns([1, 2.5])
-                if chart_actions[0].button("Detailed chart", key="sv_stock_detailed_chart", width="stretch"):
-                    st.session_state.sv_stock_detail_tab = "Chart"
-                    st.rerun()
+                chart_actions[0].button(
+                    "Detailed chart", key="sv_stock_detailed_chart", width="stretch",
+                    on_click=_set_stock_detail_tab, args=("Chart",),
+                )
                 chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
@@ -3261,9 +3267,10 @@ elif page == "Explore Stocks":
             with chart_toolbar:
                 detailed_period = st.radio("Detailed chart period", list(chart_period_options), index=4, horizontal=True, key=f"sv_detailed_chart_period_{_slug(exchange_symbol)}", label_visibility="collapsed")
             with back_col:
-                if st.button("← Overview", key="sv_detailed_chart_back", width="stretch"):
-                    st.session_state.sv_stock_detail_tab = "Overview"
-                    st.rerun()
+                st.button(
+                    "← Overview", key="sv_detailed_chart_back", width="stretch",
+                    on_click=_set_stock_detail_tab, args=("Overview",),
+                )
             history_period, history_interval = chart_period_options[detailed_period]
             detailed_frame = get_history(exchange_symbol, history_period, history_interval)
             if not detailed_frame.empty:
