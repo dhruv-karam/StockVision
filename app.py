@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import json
 import os
+import hashlib
 import re
 import sqlite3
 import warnings
@@ -45,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.13.0"
+APP_VERSION = "4.13.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -1003,6 +1004,48 @@ def partner_board_meetings(symbol: str) -> list[dict[str, Any]]:
     return [row for row in items if isinstance(row, dict)] if isinstance(items, list) else []
 
 
+def clean_ohlcv_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
+    """Normalize and validate OHLCV bars before any chart or calculation uses them.
+
+    Invalid candle geometry (for example High below Open/Close) creates long
+    vertical wicks and distorted axes. Such rows are dropped, never repaired by
+    forward-filling or inventing prices.
+    """
+    required = ["Open", "High", "Low", "Close", "Volume"]
+    if frame is None or not isinstance(frame, pd.DataFrame) or frame.empty:
+        return pd.DataFrame(columns=required)
+    data = frame.copy()
+    data = data.rename(columns={column: str(column).title() for column in data.columns})
+    if not set(required).issubset(data.columns):
+        return pd.DataFrame(columns=required)
+    try:
+        data.index = pd.to_datetime(data.index, errors="coerce")
+        if getattr(data.index, "tz", None) is not None:
+            data.index = data.index.tz_localize(None)
+    except Exception:
+        return pd.DataFrame(columns=required)
+    data = data.loc[~pd.isna(data.index), required].copy()
+    for column in required:
+        data[column] = pd.to_numeric(data[column], errors="coerce")
+    data = data.replace([np.inf, -np.inf], np.nan)
+    data = data.dropna(subset=["Open", "High", "Low", "Close"])
+    data = data.loc[(data[["Open", "High", "Low", "Close"]] > 0).all(axis=1)]
+    if data.empty:
+        return pd.DataFrame(columns=required)
+    body_high = data[["Open", "Close"]].max(axis=1)
+    body_low = data[["Open", "Close"]].min(axis=1)
+    valid_geometry = (
+        (data["High"] >= body_high)
+        & (data["Low"] <= body_low)
+        & (data["High"] >= data["Low"])
+        & (data["Volume"].fillna(0) >= 0)
+    )
+    data = data.loc[valid_geometry]
+    data["Volume"] = data["Volume"].fillna(0)
+    data = data.loc[~data.index.duplicated(keep="last")].sort_index()
+    return data[required]
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
     if not symbol or not str(symbol).strip():
@@ -1010,7 +1053,7 @@ def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.Dat
     if get_partner_api_key() and interval == "1d":
         partner_frame = partner_equity_history(str(symbol), period)
         if not partner_frame.empty:
-            return partner_frame
+            return clean_ohlcv_frame(partner_frame)
     try:
         frame = yf.Ticker(symbol).history(
             period=period,
@@ -1018,23 +1061,7 @@ def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.Dat
             auto_adjust=True,
             actions=False,
         )
-        if frame is None or frame.empty:
-            return pd.DataFrame()
-        frame = frame.rename(columns={column: str(column).title() for column in frame.columns})
-        frame.index = pd.to_datetime(frame.index)
-        if getattr(frame.index, "tz", None) is not None:
-            frame.index = frame.index.tz_localize(None)
-        required = {"Open", "High", "Low", "Close", "Volume"}
-        if not required.issubset(frame.columns):
-            return pd.DataFrame()
-        frame = frame[list(["Open", "High", "Low", "Close", "Volume"])].copy()
-        for column in frame.columns:
-            frame[column] = pd.to_numeric(frame[column], errors="coerce")
-        # Remove duplicate timestamps and invalid closes. Do not forward-fill
-        # missing bars: that would manufacture flat price segments.
-        frame = frame[~frame.index.duplicated(keep="last")].sort_index()
-        frame = frame.replace([np.inf, -np.inf], np.nan)
-        return frame.dropna(subset=["Close"])
+        return clean_ohlcv_frame(frame)
     except Exception:
         return pd.DataFrame()
 
@@ -1483,16 +1510,34 @@ def find_yahoo_equity_symbols(query: str) -> list[tuple[str, str]]:
 
 _CHART_RENDER_INDEX = 0
 
-def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
-    """Render Plotly charts with stable sizing and no accidental scroll zoom.
+def _chart_identity(fig: go.Figure) -> str:
+    """Stable identity from chart structure and x-domain, not changing y-values."""
+    try:
+        parts = [str(fig.layout.title.text or "")]
+        for trace in fig.data:
+            xs = list(trace.x) if getattr(trace, "x", None) is not None else []
+            parts.append(str(getattr(trace, "type", "trace")))
+            parts.append(str(getattr(trace, "name", "")))
+            parts.append(str(len(xs)))
+            if xs:
+                parts.append(str(xs[0]))
+                parts.append(str(xs[-1]))
+        raw = "|".join(parts)
+    except Exception:
+        raw = str(len(getattr(fig, "data", [])))
+    return hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
-    Scroll remains page scrolling; deliberate zoom/pan is available from the
-    Plotly mode bar. A stable key/uirevision keeps the chart from jumping back
-    to its initial view after ordinary Streamlit reruns.
+
+def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
+    """Render charts responsively with a stable key and no scroll-wheel zoom.
+
+    The chart remains in normal document flow. Page scrolling does not zoom it;
+    deliberate zoom/pan remains available from Plotly's mode bar.
     """
     global _CHART_RENDER_INDEX
     _CHART_RENDER_INDEX += 1
-    chart_key = kwargs.pop("key", f"sv_stable_chart_{_CHART_RENDER_INDEX}")
+    explicit_key = kwargs.pop("key", None)
+    chart_key = explicit_key or f"sv_chart_{_chart_identity(fig)}_{_CHART_RENDER_INDEX}"
     config = dict(kwargs.pop("config", {}) or {})
     config.update({
         "scrollZoom": False,
@@ -1500,21 +1545,14 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
         "displaylogo": False,
         "doubleClick": "reset",
     })
-    # Keep an explicit reset control in the Plotly toolbar for Cartesian charts.
     if config.get("displayModeBar", True):
         config.setdefault("modeBarButtonsToAdd", ["resetScale2d"])
-    title = ""
-    try:
-        title = str(fig.layout.title.text or "")
-    except Exception:
-        pass
     height = getattr(fig.layout, "height", None) or 420
     current_uirevision = getattr(fig.layout, "uirevision", None)
     fig.update_layout(
         height=int(height),
-        autosize=False,
-        uirevision=current_uirevision or (title.strip() or chart_key),
-        margin=dict(l=48, r=24, t=58 if title else 22, b=48),
+        autosize=True,
+        uirevision=chart_key if current_uirevision is None else current_uirevision,
     )
     kwargs.setdefault("width", "stretch")
     return st.plotly_chart(fig, *args, key=chart_key, config=config, **kwargs)
@@ -1535,8 +1573,7 @@ st.dataframe = _dataframe_two_decimals
 def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.Figure:
     fig.update_layout(
         height=height,
-        autosize=False,
-        uirevision=str(fig.layout.title.text or "stockvision-chart") if fig.layout.title else "stockvision-chart",
+        autosize=True,
         template=PLOT_TEMPLATE,
         paper_bgcolor=C["surface"],
         plot_bgcolor=C["surface"],
@@ -1575,21 +1612,64 @@ def _dynamic_price_range(values: Any, pad_fraction: float = 0.045) -> list[float
         return None
 
 
+def candlestick_period_ms(index: Any) -> int:
+    """Infer candle period from observed timestamps for correct candle widths."""
+    try:
+        stamps = pd.DatetimeIndex(pd.to_datetime(index)).dropna().unique().sort_values()
+        if len(stamps) < 2:
+            return 86_400_000
+        gaps = np.diff(stamps.asi8) / 1_000_000
+        gaps = gaps[np.isfinite(gaps) & (gaps > 0)]
+        if not len(gaps):
+            return 86_400_000
+        median = float(np.median(gaps))
+        if median <= 7 * 60 * 1000:
+            return 5 * 60 * 1000
+        if median <= 20 * 60 * 1000:
+            return 15 * 60 * 1000
+        if median <= 90 * 60 * 1000:
+            return 60 * 60 * 1000
+        if median <= 36 * 60 * 60 * 1000:
+            return 86_400_000
+        return 7 * 86_400_000
+    except Exception:
+        return 86_400_000
+
+
+def market_chart_rangebreaks(index: Any) -> list[dict[str, Any]]:
+    """Hide weekends and, for intraday bars, non-session hours on NSE/BSE charts."""
+    try:
+        stamps = pd.DatetimeIndex(pd.to_datetime(index)).dropna().sort_values()
+        if len(stamps) < 2:
+            return [dict(bounds=["sat", "mon"])]
+        median_minutes = float(np.median(np.diff(stamps.asi8) / 60_000_000_000))
+        breaks: list[dict[str, Any]] = [dict(bounds=["sat", "mon"])]
+        if median_minutes < 180:
+            breaks.append(dict(bounds=[15.5, 9.25], pattern="hour"))
+        return breaks
+    except Exception:
+        return [dict(bounds=["sat", "mon"])]
+
+
+def prepare_chart_bars(frame: pd.DataFrame) -> pd.DataFrame:
+    """Re-validate OHLCV, sort timestamps and reject malformed candles."""
+    return clean_ohlcv_frame(frame)
+
+
 def candle_chart(frame: pd.DataFrame, title: str = "Price action", overlays: bool = True) -> go.Figure:
-    data = add_indicators(frame)
+    data = add_indicators(prepare_chart_bars(frame))
     fig = go.Figure()
-    fig.add_trace(
-        go.Candlestick(
-            x=data.index,
-            open=data.Open,
-            high=data.High,
-            low=data.Low,
-            close=data.Close,
-            name="OHLC",
-            increasing_line_color=C["green"],
-            decreasing_line_color=C["red"],
-        )
-    )
+    if data.empty:
+        fig.update_layout(title=title)
+        return chart_layout(fig, 480)
+    period_ms = candlestick_period_ms(data.index)
+    fig.add_trace(go.Candlestick(
+        x=data.index, open=data.Open, high=data.High, low=data.Low, close=data.Close,
+        name="OHLC", xperiod=period_ms, xperiodalignment="middle", whiskerwidth=0.5,
+        increasing_line_color=C["green"], decreasing_line_color=C["red"],
+        increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
+        uid="stockvision-main-ohlc",
+    ))
     if overlays:
         for column, label, color in [
             ("SMA20", "SMA 20", C["gold"]),
@@ -1597,17 +1677,14 @@ def candle_chart(frame: pd.DataFrame, title: str = "Price action", overlays: boo
             ("SMA200", "SMA 200", C["accent"]),
         ]:
             if column in data and data[column].notna().any():
-                fig.add_trace(
-                    go.Scatter(
-                        x=data.index,
-                        y=data[column],
-                        name=label,
-                        mode="lines",
-                        line=dict(width=1.35, color=color),
-                    )
-                )
+                fig.add_trace(go.Scatter(
+                    x=data.index, y=data[column], name=label, mode="lines",
+                    line=dict(width=1.35, color=color), connectgaps=False,
+                    uid=f"stockvision-{column.lower()}",
+                ))
     price_range = _dynamic_price_range(np.concatenate([data["Low"].to_numpy(), data["High"].to_numpy()]))
     fig.update_layout(title=title, xaxis_rangeslider_visible=False)
+    fig.update_xaxes(type="date", rangebreaks=market_chart_rangebreaks(data.index))
     if price_range:
         fig.update_yaxes(range=price_range, autorange=False, rangemode="normal")
     return chart_layout(fig, 480)
@@ -1619,15 +1696,21 @@ def technical_chart(
     overlays: list[str] | None = None,
     show_volume: bool = True,
 ) -> go.Figure:
-    """Clean candlestick chart with optional moving averages and a volume pane."""
-    data = add_indicators(frame)
+    """Clean candlestick chart with stable candle widths and a volume pane."""
+    data = add_indicators(prepare_chart_bars(frame))
     rows = 2 if show_volume else 1
     heights = [0.78, 0.22] if show_volume else [1.0]
     fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.035, row_heights=heights)
+    if data.empty:
+        fig.update_layout(title=title)
+        return chart_layout(fig, 650 if show_volume else 540)
+    period_ms = candlestick_period_ms(data.index)
     fig.add_trace(go.Candlestick(
         x=data.index, open=data.Open, high=data.High, low=data.Low, close=data.Close,
-        name="OHLC", increasing_line_color=C["green"], decreasing_line_color=C["red"],
+        name="OHLC", xperiod=period_ms, xperiodalignment="middle", whiskerwidth=0.5,
+        increasing_line_color=C["green"], decreasing_line_color=C["red"],
         increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
+        uid="stockvision-technical-ohlc",
     ), row=1, col=1)
     styles = {
         "SMA20": ("SMA 20", C["gold"]),
@@ -1642,6 +1725,7 @@ def technical_chart(
             fig.add_trace(go.Scatter(
                 x=data.index, y=data[column], name=label, mode="lines",
                 line=dict(width=1.45, color=color), connectgaps=False,
+                uid=f"stockvision-{column.lower()}",
             ), row=1, col=1)
     if show_volume:
         volume_colors = [C["green"] if c >= o else C["red"] for o, c in zip(data.Open, data.Close)]
@@ -1654,6 +1738,9 @@ def technical_chart(
         margin=dict(l=20, r=20, t=72, b=28),
     )
     fig.update_xaxes(showgrid=False, showspikes=True, spikemode="across", spikesnap="cursor")
+    fig.update_xaxes(type="date", rangebreaks=market_chart_rangebreaks(data.index), row=1, col=1)
+    if show_volume:
+        fig.update_xaxes(type="date", rangebreaks=market_chart_rangebreaks(data.index), row=2, col=1)
     price_range = _dynamic_price_range(np.concatenate([data["Low"].to_numpy(), data["High"].to_numpy()]))
     fig.update_yaxes(gridcolor=C["grid"], zeroline=False, row=1, col=1)
     if price_range:
@@ -3159,7 +3246,7 @@ elif page == "Explore Stocks":
         st.markdown("<div style='height:3px;border-bottom:1px solid #2c394b;margin:-5px 0 12px'></div>", unsafe_allow_html=True)
 
         if detail_tab == "Overview":
-            overview_periods = {"1D": ("1d", "5m"), "1W": ("5d", "5m"), "1M": ("1mo", "1d"), "1Y": ("1y", "1d"), "5Y": ("5y", "1wk")}
+            overview_periods = {"1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"), "1Y": ("1y", "1d"), "5Y": ("5y", "1wk")}
             control, return_col = st.columns([3.0, 1.0])
             with control:
                 chart_period = st.radio("Price history", list(overview_periods), index=4, horizontal=True, key="sv_stock_overview_period", label_visibility="collapsed")
@@ -3167,10 +3254,9 @@ elif page == "Explore Stocks":
             price_frame = get_history(exchange_symbol, chart_range, chart_interval)
             if not price_frame.empty:
                 if chart_period == "1W":
-                    # Restrict to the latest five trading sessions, remove duplicate
-                    # timestamps, and break obvious missing-bar gaps within sessions.
-                    price_frame = price_frame.tail(5 * 75)
-                    price_frame = add_intraday_gap_breaks(price_frame, max_gap_minutes=45)
+                    # Keep exactly the latest five observed trading sessions.
+                    trading_days = list(dict.fromkeys(pd.DatetimeIndex(price_frame.index).date))[-5:]
+                    price_frame = price_frame.loc[pd.Index(price_frame.index.date).isin(trading_days)]
                 chart_return = selected_period_return(price_frame, chart_period, info.get("regularMarketPreviousClose"))
                 return_color = C["green"] if np.isfinite(chart_return) and chart_return >= 0 else C["red"]
                 with return_col:
@@ -3262,7 +3348,7 @@ elif page == "Explore Stocks":
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
-            chart_period_options = {"1D": ("1d", "5m"), "1W": ("5d", "5m"), "1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"), "3Y": ("3y", "1d"), "5Y": ("5y", "1wk")}
+            chart_period_options = {"1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"), "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk")}
             chart_toolbar, back_col = st.columns([4.5, 1.0], gap="small")
             with chart_toolbar:
                 detailed_period = st.radio("Detailed chart period", list(chart_period_options), index=4, horizontal=True, key=f"sv_detailed_chart_period_{_slug(exchange_symbol)}", label_visibility="collapsed")
@@ -3274,8 +3360,10 @@ elif page == "Explore Stocks":
             history_period, history_interval = chart_period_options[detailed_period]
             detailed_frame = get_history(exchange_symbol, history_period, history_interval)
             if not detailed_frame.empty:
+                detailed_frame = prepare_chart_bars(detailed_frame)
                 if detailed_period == "1W":
-                    detailed_frame = add_intraday_gap_breaks(detailed_frame.tail(5 * 75), max_gap_minutes=45)
+                    trading_days = list(dict.fromkeys(pd.DatetimeIndex(detailed_frame.index).date))[-5:]
+                    detailed_frame = detailed_frame.loc[pd.Index(detailed_frame.index.date).isin(trading_days)]
                 chart_type = st.radio("Chart type", ["Candlestick", "Line"], horizontal=True, key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}", label_visibility="collapsed")
                 if chart_type == "Candlestick":
                     detailed_fig = go.Figure(go.Candlestick(
@@ -3283,6 +3371,10 @@ elif page == "Explore Stocks":
                         low=detailed_frame.Low, close=detailed_frame.Close, name=company_name,
                         increasing_line_color=C["green"], decreasing_line_color=C["red"],
                         increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
+                        xperiod={"1D": 300_000, "1W": 900_000, "1M": 86_400_000, "3M": 86_400_000,
+                                 "6M": 86_400_000, "1Y": 86_400_000, "3Y": 604_800_000,
+                                 "5Y": 604_800_000}[detailed_period],
+                        xperiodalignment="middle", whiskerwidth=0.5, uid="stockvision-detailed-ohlc",
                     ))
                     overlay_col, _ = st.columns([1, 3])
                     show_mas = overlay_col.multiselect("Moving averages", ["SMA 20", "SMA 50", "SMA 200"], default=["SMA 20", "SMA 50"], key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}")
@@ -3303,6 +3395,7 @@ elif page == "Explore Stocks":
                 if chart_range:
                     detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
                 detailed_fig.update_layout(height=650, margin=dict(l=56, r=28, t=22, b=48), xaxis_rangeslider_visible=False, showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False))
+                detailed_fig.update_xaxes(type="date", rangebreaks=market_chart_rangebreaks(detailed_frame.index))
                 render_chart(chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas)), width="stretch", key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}")
                 st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
             else:
