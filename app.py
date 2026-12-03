@@ -4,7 +4,6 @@ import math
 import json
 import os
 import hashlib
-import html as html_lib
 import re
 import sqlite3
 import warnings
@@ -47,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.14.0"
+APP_VERSION = "4.13.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -107,7 +106,6 @@ button.search:hover { filter:brightness(1.06); }
   let lastQuerySent = null;
   let currentArgsQuery = '';
   let focused = false;
-  let selectionCollapsed = false;
 
   function sendValue(value) {
     window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setComponentValue', value:value, dataType:'json'}, '*');
@@ -140,13 +138,6 @@ button.search:hover { filter:brightness(1.06); }
     window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setFrameHeight', height:h}, '*');
   }
   function render() {
-    // A selected result stays collapsed across Streamlit component rerenders.
-    // Typing in the input clears this flag and reopens live suggestions.
-    if (selectionCollapsed) {
-      box.classList.remove('open');
-      requestAnimationFrame(updateHeight);
-      return;
-    }
     const matches = filtered();
     box.innerHTML = '';
     selectedIndex = -1;
@@ -175,10 +166,6 @@ button.search:hover { filter:brightness(1.06); }
   }
   function choose(item) {
     input.value = item.label || item.value || '';
-    clearTimeout(queryTimer);
-    lastQuerySent = input.value.trim();
-    selectionCollapsed = true;
-    focused = false;
     box.classList.remove('open');
     updateHeight();
     sendValue({action:'select', item:item, query:input.value});
@@ -187,19 +174,16 @@ button.search:hover { filter:brightness(1.06); }
     const matches = filtered();
     if (matches.length) choose(matches[0]);
     else {
-      clearTimeout(queryTimer);
-      selectionCollapsed = true;
       box.classList.remove('open');
       sendValue({action:'submit', query:input.value.trim()});
     }
   }
   input.addEventListener('input', function () {
-    selectionCollapsed = false;
     render();
     clearTimeout(queryTimer);
     queryTimer = setTimeout(sendQuery, 300);
   });
-  input.addEventListener('focus', function () { focused = true; if (!selectionCollapsed) render(); });
+  input.addEventListener('focus', function () { focused = true; render(); });
   input.addEventListener('blur', function () { focused = false; setTimeout(() => { box.classList.remove('open'); updateHeight(); }, 160); });
   document.addEventListener('mousedown', function(e) { if (!e.target.closest('.wrap')) { box.classList.remove('open'); updateHeight(); } });
   input.addEventListener('keydown', function (e) {
@@ -207,7 +191,7 @@ button.search:hover { filter:brightness(1.06); }
     if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); selectedIndex = Math.min(selectedIndex+1, rows.length-1); rows.forEach((r,i)=>r.classList.toggle('active',i===selectedIndex)); }
     else if (e.key === 'ArrowUp' && rows.length) { e.preventDefault(); selectedIndex = Math.max(selectedIndex-1,0); rows.forEach((r,i)=>r.classList.toggle('active',i===selectedIndex)); }
     else if (e.key === 'Enter') { e.preventDefault(); if (selectedIndex >= 0 && rows[selectedIndex]) rows[selectedIndex].dispatchEvent(new MouseEvent('mousedown',{bubbles:true})); else submit(); }
-    else if (e.key === 'Escape') { selectionCollapsed = true; box.classList.remove('open'); updateHeight(); }
+    else if (e.key === 'Escape') box.classList.remove('open');
   });
   button.addEventListener('click', submit);
 
@@ -215,7 +199,6 @@ button.search:hover { filter:brightness(1.06); }
     const data = event.data || {};
     if (data.type !== 'streamlit:render') return;
     const args = data.args || {};
-    selectionCollapsed = Boolean(args.collapsed);
     options = Array.isArray(args.options) ? args.options : [];
     const requestedQuery = args.query || '';
     currentArgsQuery = requestedQuery;
@@ -454,20 +437,6 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-watch-price {{font-family:'DM Mono',monospace;font-weight:700;text-align:right;font-size:13px;}}
 .sv-watch-change {{font-family:'DM Mono',monospace;text-align:right;font-size:11px;margin-top:3px;}}
 .sv-search-top {{margin-bottom:12px;}}
-.sv-index-card {{
- background:linear-gradient(145deg,#172231 0%,#111a26 100%);
- border:1px solid #2b3a4d; border-left:3px solid var(--sv-index-accent,#3b9ed8);
- border-radius:13px; padding:13px 15px 12px; min-height:112px;
- box-shadow:0 5px 16px rgba(0,0,0,.14); transition:border-color .15s ease,transform .15s ease;
-}}
-.sv-index-card:hover {{border-color:#47708d; transform:translateY(-1px);}}
-.sv-index-card-name {{color:#9aadc1;font-size:10px;font-weight:850;letter-spacing:.095em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
-.sv-index-card-value {{color:#f0f5fb;font-family:'DM Mono',monospace;font-weight:650;font-size:1.45rem;line-height:1.25;margin-top:8px;white-space:nowrap;}}
-.sv-index-card-change {{display:inline-flex;align-items:center;gap:4px;border-radius:20px;padding:3px 8px;margin-top:7px;font-family:'DM Mono',monospace;font-size:11px;font-weight:700;}}
-.sv-index-card-change.positive {{color:#55d6a5;background:rgba(53,174,126,.14);}}
-.sv-index-card-change.negative {{color:#e99aa1;background:rgba(196,96,111,.14);}}
-.sv-index-card-change.neutral {{color:#b3c0ce;background:rgba(135,151,170,.14);}}
-.sv-index-card-note {{color:#8293a7;font-size:10px;margin-top:6px;}}
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
 .sv-brand span {{ color:var(--sv-accent); }}
@@ -872,21 +841,6 @@ def save_display_unit(value: str) -> None:
     unit = value if value in {"Cr", "Mn", "Bn"} else "Cr"
     with db_connection() as con:
         con.execute("INSERT INTO app_settings(setting_key,setting_value) VALUES('display_unit',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (unit,))
-
-
-def get_app_setting(setting_key: str, default: str = "") -> str:
-    with db_connection() as con:
-        row = con.execute("SELECT setting_value FROM app_settings WHERE setting_key=?", (str(setting_key),)).fetchone()
-    return str(row[0]) if row else default
-
-
-def save_app_setting(setting_key: str, value: str) -> None:
-    with db_connection() as con:
-        con.execute(
-            "INSERT INTO app_settings(setting_key,setting_value) VALUES(?,?) "
-            "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
-            (str(setting_key), str(value)),
-        )
 
 if "sv_display_unit" not in st.session_state:
     st.session_state.sv_display_unit = get_display_unit()
@@ -1618,12 +1572,11 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
     # Bump the UI revision and make date axes autorange. If the underlying
     # series changes, the new key/revision guarantees a fresh viewport. If it
     # does not change, the same key preserves intentional zoom across reruns.
-    existing_uirevision = fig.layout.uirevision
     fig.update_layout(
         height=int(height),
         autosize=True,
         dragmode="zoom",
-        uirevision=existing_uirevision or f"sv_chart_data_v4_{data_identity}",
+        uirevision=f"sv_chart_data_v4_{data_identity}",
     )
     for axis_name in list(fig.layout):
         if re.fullmatch(r"xaxis\d*", str(axis_name)):
@@ -2902,7 +2855,6 @@ with control_cols[0]:
     live_search_event = sv_live_search_component(
         options=search_options,
         query=search_query,
-        collapsed=bool(st.session_state.get("sv_live_search_collapsed", False)),
         key="sv_live_search_component",
         default=None,
     )
@@ -2910,23 +2862,19 @@ with control_cols[0]:
     if isinstance(live_search_event, dict):
         action = live_search_event.get("action")
         event_query = str(live_search_event.get("query", "")).strip()
-        if action == "query":
-            st.session_state["sv_live_search_collapsed"] = False
-            if event_query != st.session_state.get("sv_live_search_query", ""):
-                st.session_state["sv_live_search_query"] = event_query
-                st.rerun()
+        if action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
+            st.session_state["sv_live_search_query"] = event_query
+            st.rerun()
         elif action in {"select", "submit"}:
             event_key = (action, event_query, str((live_search_event.get("item") or {}).get("value", "")))
             if st.session_state.get("sv_live_search_processed") != event_key:
                 st.session_state["sv_live_search_processed"] = event_key
                 if action == "select" and isinstance(live_search_event.get("item"), dict):
-                    st.session_state["sv_live_search_collapsed"] = True
                     item = live_search_event["item"]
                     st.session_state["sv_live_search_query"] = str(item.get("label") or event_query)
                     route_live_search_selection(item)
                     st.rerun()
                 elif event_query:
-                    st.session_state["sv_live_search_collapsed"] = True
                     resolved = resolve_company_or_index(event_query)
                     if resolved and resolved[0] == "company":
                         route_live_search_selection({"type": "company", "symbol": resolved[1], "value": resolved[1], "label": event_query})
@@ -3023,102 +2971,25 @@ if page == "Market Dashboard":
         unsafe_allow_html=True,
     )
 
-    # Customisable benchmark cards: choose up to eight and persist their order.
-    default_index_cards = [
-        "NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX",
-        "NIFTY NEXT 50", "NIFTY AUTO", "NIFTY PHARMA", "NIFTY FMCG",
-    ]
-    index_card_options = [
-        name for group in INDEX_CATALOG.values() for name, symbol in group.items()
-        if symbol and "OFFICIAL INDEX" not in name.upper()
-    ]
-    saved_cards_setting = get_app_setting("market_index_cards_v1", "")
-    if saved_cards_setting:
-        try:
-            saved_cards_raw = json.loads(saved_cards_setting)
-            saved_cards = [name for name in saved_cards_raw if name in index_card_options][:8]
-        except Exception:
-            saved_cards = [name for name in default_index_cards if name in index_card_options][:8]
-    else:
-        saved_cards = [name for name in default_index_cards if name in index_card_options][:8]
-    if "sv_market_index_card_selection" not in st.session_state:
-        st.session_state["sv_market_index_card_selection"] = saved_cards
-
-    section("Market indices", "Choose up to eight indices and arrange their cards in your preferred order. Green shows gains, coral shows losses, and grey shows neutral or unavailable quotes.")
-    with st.expander("＋ Customize index cards", expanded=False):
-        selected_card_names = st.multiselect(
-            "Select indices (maximum 8)",
-            options=index_card_options,
-            max_selections=8,
-            key="sv_market_index_card_selection",
-            help="Choose up to eight broad-market, sectoral or thematic indices.",
-        )
-        selected_card_names = [name for name in selected_card_names if name in index_card_options][:8]
-        # Preserve the existing order, append newly selected indices, and remove deselected ones.
-        ordered_cards = [name for name in saved_cards if name in selected_card_names]
-        ordered_cards.extend(name for name in selected_card_names if name not in ordered_cards)
-        if ordered_cards != saved_cards:
-            save_app_setting("market_index_cards_v1", json.dumps(ordered_cards))
-            saved_cards = ordered_cards
-        if len(ordered_cards) > 1:
-            st.caption("Move cards up or down to change their dashboard position.")
-            for pos, name in enumerate(list(ordered_cards)):
-                move_cols = st.columns([5, 0.65, 0.65], vertical_alignment="center")
-                move_cols[0].markdown(f"**{pos + 1}. {name}**")
-                if move_cols[1].button("↑", key=f"sv_idx_up_{_slug(name)}", disabled=(pos == 0), help="Move up"):
-                    new_order = list(ordered_cards)
-                    new_order[pos - 1], new_order[pos] = new_order[pos], new_order[pos - 1]
-                    save_app_setting("market_index_cards_v1", json.dumps(new_order))
-                    st.rerun()
-                if move_cols[2].button("↓", key=f"sv_idx_down_{_slug(name)}", disabled=(pos == len(ordered_cards) - 1), help="Move down"):
-                    new_order = list(ordered_cards)
-                    new_order[pos + 1], new_order[pos] = new_order[pos], new_order[pos + 1]
-                    save_app_setting("market_index_cards_v1", json.dumps(new_order))
-                    st.rerun()
-        if not ordered_cards:
-            st.caption("Select at least one index to show dashboard cards.")
-
-    # Use persisted order after any selection update. A selected index remains visible
-    # even when its quote is temporarily unavailable; its card shows an explicit status.
-    try:
-        current_cards = json.loads(get_app_setting("market_index_cards_v1", json.dumps(saved_cards)))
-        current_cards = [name for name in current_cards if name in index_card_options][:8]
-    except Exception:
-        current_cards = saved_cards
-    if not current_cards:
-        current_cards = selected_card_names if "selected_card_names" in locals() else saved_cards
-
-    accent_palette = ["#38b8dc", "#3fc39b", "#8d83e8", "#d6a64f", "#4d9bd8", "#c17cc8", "#50b5b0", "#91a3b8"]
-    card_cols = st.columns(4, gap="small")
-    for idx, index_name in enumerate(current_cards):
+    snapshot_names = ["NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX"]
+    index_results: list[tuple[str, pd.DataFrame]] = []
+    for index_name in snapshot_names:
         ticker = INDEXES.get(index_name)
         frame = get_history(ticker, "5d") if ticker else pd.DataFrame()
-        if frame is not None and not frame.empty and len(frame) > 0:
-            last = safe_num(frame.Close.iloc[-1])
-            prior = safe_num(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
-            change = last / prior - 1 if np.isfinite(last) and np.isfinite(prior) and prior > 0 else np.nan
-        else:
-            last, change = np.nan, np.nan
-        if np.isfinite(change) and change > 0:
-            change_class, arrow = "positive", "↑"
-            change_label = f"{arrow} {change * 100:+.2f}%"
-        elif np.isfinite(change) and change < 0:
-            change_class, arrow = "negative", "↓"
-            change_label = f"{arrow} {change * 100:.2f}%"
-        elif np.isfinite(change):
-            change_class, change_label = "neutral", "— 0.00%"
-        else:
-            change_class, change_label = "neutral", "Quote unavailable"
-        accent = accent_palette[idx % len(accent_palette)]
-        card_html = (
-            f"<div class='sv-index-card' style='--sv-index-accent:{accent}'>"
-            f"<div class='sv-index-card-name'>{html_lib.escape(index_name)}</div>"
-            f"<div class='sv-index-card-value'>{nfmt(last) if np.isfinite(last) else '—'}</div>"
-            f"<span class='sv-index-card-change {change_class}'>{change_label}</span>"
-            f"</div>"
-        )
-        with card_cols[idx % 4]:
-            st.markdown(card_html, unsafe_allow_html=True)
+        if not frame.empty:
+            index_results.append((index_name, frame))
+
+    section("Benchmark snapshot", "Latest available provider observations; timestamps can differ by instrument.")
+    if index_results:
+        columns = st.columns(min(4, len(index_results)))
+        for column, (name, frame) in zip(columns, index_results):
+            last = float(frame.Close.iloc[-1])
+            prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
+            change = last / prior - 1 if prior else np.nan
+            with column:
+                column.metric(name, nfmt(last), pct(change))
+    else:
+        empty_state("Benchmark observations are unavailable from the current provider.")
 
     dashboard_view = st.radio(
         "Dashboard section",
@@ -3128,7 +2999,7 @@ if page == "Market Dashboard":
         label_visibility="collapsed",
     )
     if dashboard_view == "Overview":
-        panel("Market performance", "Compare percentage gains and losses from the first available observation in the selected period.")
+        panel("Market performance", "Select indices to compare. The chart shows percentage change and the actual index points on hover.")
         all_comparable = [
             name for group in INDEX_CATALOG.values() for name, symbol in group.items()
             if symbol and "OFFICIAL INDEX" not in name.upper()
@@ -3146,45 +3017,62 @@ if page == "Market Dashboard":
             index=3, horizontal=True, key="sv_overview_index_period",
         )
         overview_period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y"}
-        overview_series: dict[str, pd.Series] = {}
-        latest_rows = []
+        overview_returns: dict[str, pd.Series] = {}
+        overview_points: dict[str, pd.Series] = {}
         for index_name in selected_overview_indexes:
             index_ticker = INDEXES.get(index_name)
             if not index_ticker:
                 continue
             index_history = get_history(index_ticker, overview_period_map[overview_period])
-            if index_history is None or index_history.empty or len(index_history) < 2:
-                continue
-            closes = pd.to_numeric(index_history["Close"], errors="coerce")
-            closes = closes.replace([np.inf, -np.inf], np.nan).dropna()
-            closes = closes[closes > 0]
-            if len(closes) < 2:
-                continue
-            base_close = float(closes.iloc[0])
-            period_change = ((closes / base_close) - 1.0) * 100.0
-            period_change.name = index_name
-            overview_series[index_name] = period_change
-            latest_rows.append({
-                "Index": index_name,
-                "Period change": float(period_change.iloc[-1]),
-                "Latest close": float(closes.iloc[-1]),
-                "First observation": pd.Timestamp(closes.index[0]).strftime("%d %b %Y"),
-            })
-        if overview_series:
-            comparison_fig = line_chart(
-                overview_series,
-                f"Index comparison · {overview_period} · percentage change",
-                "Change (%)",
+            if not index_history.empty and len(index_history) > 1:
+                close_points = pd.to_numeric(index_history["Close"], errors="coerce").dropna()
+                if len(close_points) > 1 and float(close_points.iloc[0]) != 0:
+                    overview_points[index_name] = close_points
+                    overview_returns[index_name] = (close_points / float(close_points.iloc[0]) - 1.0) * 100.0
+        if overview_returns:
+            # Plot percentage performance, but expose the actual index level in every
+            # hover tooltip so users can read both return and index points together.
+            comparison_fig = go.Figure()
+            palette = [C["blue"], C["red"], C["accent"], C["purple"], C["gold"], "#6CC5D9", "#B6A0E8", "#9BCB72"]
+            for trace_no, (index_name, return_series) in enumerate(overview_returns.items()):
+                points = overview_points[index_name].reindex(return_series.index)
+                comparison_fig.add_trace(go.Scatter(
+                    x=return_series.index,
+                    y=return_series.values,
+                    customdata=points.to_numpy(),
+                    name=index_name,
+                    mode="lines",
+                    line=dict(color=palette[trace_no % len(palette)], width=2.4),
+                    connectgaps=False,
+                    hovertemplate=(
+                        "<b>%{fullData.name}</b><br>"
+                        "Date: %{x|%d %b %Y}<br>"
+                        "Index points: %{customdata:,.2f}<br>"
+                        "Period change: %{y:+.2f}%<extra></extra>"
+                    ),
+                ))
+            comparison_fig.update_layout(
+                title=f"Index comparison · {overview_period} · actual index points + period change",
+                yaxis_title="Change from period start (%)",
+                hovermode="x unified",
+                legend=dict(orientation="h", y=1.04, x=0),
             )
-            comparison_fig.update_yaxes(ticksuffix="%", zeroline=True, zerolinecolor=C["border"])
-            for trace in comparison_fig.data:
-                trace_label = html_lib.escape(str(trace.name or "Index"))
-                trace.hovertemplate = f"%{{x|%d %b %Y}}<br>{trace_label}: %{{y:+.2f}}%<extra></extra>"
-            render_chart(comparison_fig, width="stretch")
+            comparison_fig.add_hline(y=0, line_dash="dot", line_color=C["muted"], opacity=0.65)
+            comparison_fig.update_yaxes(ticksuffix="%", zeroline=False, gridcolor=C["grid"])
+            render_chart(chart_layout(comparison_fig), width="stretch")
+            latest_rows = []
+            for index_name, values in overview_returns.items():
+                point_values = overview_points[index_name]
+                latest_rows.append({
+                    "Index": index_name,
+                    "Latest index points": float(point_values.iloc[-1]),
+                    "Period change": float(values.iloc[-1]),
+                    "Latest observation": pd.Timestamp(point_values.index[-1]).strftime("%d %b %Y"),
+                })
             latest_summary = pd.DataFrame(latest_rows).sort_values("Period change", ascending=False)
             st.dataframe(latest_summary, width="stretch", hide_index=True, column_config={
-                "Period change": st.column_config.NumberColumn(format="%.2f%%"),
-                "Latest close": st.column_config.NumberColumn(format="%.2f"),
+                "Latest index points": st.column_config.NumberColumn(format="%,.2f"),
+                "Period change": st.column_config.NumberColumn(format="%+.2f%%"),
             })
         elif selected_overview_indexes:
             st.info("No price history was returned for the selected indices and period.")
@@ -3388,11 +3276,12 @@ elif page == "Explore Stocks":
         with header_left:
             info = get_company_info(raw_symbol)
             company_name = info.get("longName") or info.get("shortName") or base_symbol
-            # Keep the company header clean: no empty/back-button square before the name.
-            header_left.markdown(
-                f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>",
-                unsafe_allow_html=True,
-            )
+            back_col, company_col = st.columns([0.35, 5.0], vertical_alignment="center")
+            if back_col.button("←", key="sv_stock_back_to_markets", help="Back to Markets"):
+                st.session_state.sv_page = "Market Dashboard"
+                st.session_state.sv_primary_tab = "Markets"
+                st.rerun()
+            company_col.markdown(f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>", unsafe_allow_html=True)
         with header_mid:
             st.radio("Exchange", ["NSE", "BSE"], horizontal=True, key="sv_explore_exchange", label_visibility="collapsed")
         selected_exchange = st.session_state.sv_explore_exchange
@@ -3553,159 +3442,66 @@ elif page == "Explore Stocks":
                     detailed_frame.index = _chart_index
                     detailed_frame = detailed_frame.loc[~detailed_frame.index.isna()]
                     detailed_frame = detailed_frame.loc[~detailed_frame.index.duplicated(keep="last")].sort_index()
-
                 if detailed_period == "1W" and not detailed_frame.empty:
                     trading_days = list(dict.fromkeys(pd.DatetimeIndex(detailed_frame.index).date))[-5:]
                     detailed_frame = detailed_frame.loc[pd.Index(detailed_frame.index.date).isin(trading_days)]
-
-                if detailed_frame.empty:
-                    st.info("Historical observations were returned, but none contained valid OHLC prices for this timeframe.")
-                else:
-                    chart_type = st.radio(
-                        "Chart type", ["Candlestick", "Line"], horizontal=True,
-                        key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}",
-                        label_visibility="collapsed",
-                    )
-
-                    # Use one equally spaced x-position per actual trading bar.
-                    # This removes stale Plotly date-axis ranges (such as Jan 2000)
-                    # while preserving the true date in labels and hover details.
-                    _chart_x_values = np.arange(len(detailed_frame), dtype=int)
-                    _chart_dates = pd.DatetimeIndex(detailed_frame.index)
-                    _span_days = max(0.0, (_chart_dates[-1] - _chart_dates[0]).total_seconds() / 86400.0)
-                    if _span_days <= 2:
-                        _date_fmt = "%d %b %H:%M"
-                    elif _span_days <= 45:
-                        _date_fmt = "%d %b"
-                    else:
-                        _date_fmt = "%b '%y"
-                    _date_labels = [pd.Timestamp(value).strftime(_date_fmt) for value in _chart_dates]
-                    _custom_dates = np.asarray(_date_labels, dtype=object)
-                    _tick_count = min(8, len(detailed_frame))
-                    _tick_positions = np.unique(np.linspace(0, len(detailed_frame) - 1, num=_tick_count).round().astype(int))
-                    _tick_labels = [_date_labels[int(position)] for position in _tick_positions]
-
+                chart_type = st.radio("Chart type", ["Candlestick", "Line"], horizontal=True, key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}", label_visibility="collapsed")
+                if chart_type == "Candlestick":
+                    _chart_x_values = [pd.Timestamp(value).to_pydatetime() for value in detailed_frame.index]
+                    detailed_fig = go.Figure(go.Candlestick(
+                        x=_chart_x_values, open=detailed_frame.Open.astype(float), high=detailed_frame.High.astype(float),
+                        low=detailed_frame.Low.astype(float), close=detailed_frame.Close.astype(float), name=company_name,
+                        increasing_line_color=C["green"], decreasing_line_color=C["red"],
+                        increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
+                        whiskerwidth=0.5, uid="stockvision-detailed-ohlc",
+                    ))
+                    overlay_col, _ = st.columns([1, 3])
+                    show_mas = overlay_col.multiselect("Moving averages", ["SMA 20", "SMA 50", "SMA 200"], default=["SMA 20", "SMA 50"], key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}")
                     chart_data = add_indicators(detailed_frame)
-                    if chart_type == "Candlestick":
-                        detailed_fig = go.Figure(go.Candlestick(
-                            x=_chart_x_values,
-                            open=detailed_frame.Open.astype(float),
-                            high=detailed_frame.High.astype(float),
-                            low=detailed_frame.Low.astype(float),
-                            close=detailed_frame.Close.astype(float),
-                            customdata=_custom_dates,
-                            name=company_name,
-                            increasing_line_color=C["green"],
-                            decreasing_line_color=C["red"],
-                            increasing_fillcolor=C["green"],
-                            decreasing_fillcolor=C["red"],
-                            whiskerwidth=0.5,
-                            uid=f"stockvision-detailed-ohlc-{_slug(exchange_symbol)}-{detailed_period}",
-                            hovertemplate=(
-                                "%{customdata}<br>Open ₹%{open:,.2f}<br>High ₹%{high:,.2f}"
-                                "<br>Low ₹%{low:,.2f}<br>Close ₹%{close:,.2f}<extra></extra>"
-                            ),
-                        ))
-                        overlay_col, _ = st.columns([1, 3])
-                        show_mas = overlay_col.multiselect(
-                            "Moving averages", ["SMA 20", "SMA 50", "SMA 200"],
-                            default=["SMA 20", "SMA 50"],
-                            key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}",
-                        )
-                        ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 200": C["accent"]}
-                        _chart_value_series = [detailed_frame.Low, detailed_frame.High]
-                        for ma_name in show_mas:
-                            column_name = ma_name.replace(" ", "")
-                            if column_name in chart_data and chart_data[column_name].notna().any():
-                                detailed_fig.add_trace(go.Scatter(
-                                    x=_chart_x_values,
-                                    y=chart_data[column_name].astype(float),
-                                    customdata=_custom_dates,
-                                    name=ma_name,
-                                    mode="lines",
-                                    line=dict(width=1.5, color=ma_colors[ma_name]),
-                                    connectgaps=False,
-                                    hovertemplate="%{customdata}<br>%{fullData.name}: ₹%{y:,.2f}<extra></extra>",
-                                ))
-                                _chart_value_series.append(chart_data[column_name])
-                        detailed_fig.update_layout(title=None, hovermode="x unified")
-                        chart_values = pd.concat(_chart_value_series, axis=0)
-                    else:
-                        line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
-                        detailed_fig = go.Figure(go.Scatter(
-                            x=_chart_x_values,
-                            y=detailed_frame.Close.astype(float),
-                            customdata=_custom_dates,
-                            mode="lines",
-                            name="Close",
-                            line=dict(color=line_color, width=2.2),
-                            connectgaps=False,
-                            fill="tozeroy",
-                            fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)",
-                            hovertemplate="%{customdata}<br>Close: ₹%{y:,.2f}<extra></extra>",
-                        ))
-                        detailed_fig.update_layout(title=None, hovermode="x unified")
-                        chart_values = detailed_frame.Close
-                        show_mas = []
-
-                    chart_range = _dynamic_price_range(chart_values)
-                    if chart_range:
-                        detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
-
-                    _first_chart_time = pd.Timestamp(detailed_frame.index.min())
-                    _last_chart_time = pd.Timestamp(detailed_frame.index.max())
-                    _date_identity = f"{_first_chart_time.strftime('%Y%m%d%H%M')}_{_last_chart_time.strftime('%Y%m%d%H%M')}_{len(detailed_frame)}"
-                    detailed_fig.update_layout(
-                        height=650,
-                        autosize=True,
-                        margin=dict(l=56, r=28, t=22, b=48),
-                        title=None,
-                        showlegend=(chart_type == "Candlestick" and bool(show_mas)),
-                        xaxis_rangeslider_visible=False,
-                        uirevision=f"detail-{_slug(exchange_symbol)}-{detailed_period}-{chart_type}-{_date_identity}",
-                    )
-                    # A numeric trading-bar axis cannot inherit a browser date
-                    # range. Actual timestamps are retained on ticks and hover.
-                    detailed_fig.update_xaxes(
-                        type="linear",
-                        autorange=False,
-                        range=[-0.5, max(0.5, len(detailed_frame) - 0.5)],
-                        tickmode="array",
-                        tickvals=_tick_positions.tolist(),
-                        ticktext=_tick_labels,
-                        showgrid=False,
-                        zeroline=False,
-                        linecolor=C["border"],
-                        rangeslider_visible=False,
-                        fixedrange=False,
-                    )
-                    detailed_fig.update_yaxes(fixedrange=False, autorange=False if chart_range else True)
-                    detailed_fig = chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas))
-                    # Reapply the numeric axis after shared styling so no helper
-                    # can silently restore a date axis or a stale calendar range.
-                    detailed_fig.update_xaxes(
-                        type="linear",
-                        autorange=False,
-                        range=[-0.5, max(0.5, len(detailed_frame) - 0.5)],
-                        tickmode="array",
-                        tickvals=_tick_positions.tolist(),
-                        ticktext=_tick_labels,
-                        showgrid=False,
-                        zeroline=False,
-                        rangeslider_visible=False,
-                        fixedrange=False,
-                    )
-                    render_chart(
-                        detailed_fig,
-                        width="stretch",
-                        key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}_{_date_identity}",
-                    )
-                    st.caption(
-                        f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · "
-                        f"Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · "
-                        f"Observations: {len(detailed_frame):,} · "
-                        f"Data: {_first_chart_time:%d %b %Y} – {_last_chart_time:%d %b %Y}"
-                    )
+                    ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 200": C["accent"]}
+                    for ma_name in show_mas:
+                        column_name = ma_name.replace(" ", "")
+                        if column_name in chart_data and chart_data[column_name].notna().any():
+                            detailed_fig.add_trace(go.Scatter(x=_chart_x_values, y=chart_data[column_name].astype(float), name=ma_name, mode="lines", line=dict(width=1.5, color=ma_colors[ma_name]), connectgaps=False))
+                    detailed_fig.update_layout(xaxis_rangeslider_visible=False, title=None, hovermode="x unified")
+                    chart_values = pd.concat([detailed_frame.Low, detailed_frame.High] + [chart_data[name.replace(" ", "")] for name in show_mas if name.replace(" ", "") in chart_data], axis=0)
+                else:
+                    line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
+                    _chart_x_values = [pd.Timestamp(value).to_pydatetime() for value in detailed_frame.index]
+                    detailed_fig = go.Figure(go.Scatter(x=_chart_x_values, y=detailed_frame.Close.astype(float), mode="lines", name="Close", line=dict(color=line_color, width=2.2), connectgaps=False, fill="tozeroy", fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)"))
+                    detailed_fig.update_layout(title=None, hovermode="x unified")
+                    chart_values = detailed_frame.Close
+                chart_range = _dynamic_price_range(chart_values)
+                if chart_range:
+                    detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
+                detailed_fig.update_layout(height=650, margin=dict(l=56, r=28, t=22, b=48), xaxis_rangeslider_visible=False, showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False))
+                # Always compute the visible date window from the returned bars.
+                # This prevents a stale saved Plotly pan range (e.g. Jan-Nov 2000)
+                # from hiding current candles after scrolling or changing period.
+                _first_chart_time = pd.Timestamp(detailed_frame.index.min()).to_pydatetime()
+                _last_chart_time = pd.Timestamp(detailed_frame.index.max()).to_pydatetime()
+                if _first_chart_time == _last_chart_time:
+                    _last_chart_time = _last_chart_time + pd.Timedelta(days=1)
+                detailed_fig.update_xaxes(
+                    type="date", autorange=False,
+                    range=[_first_chart_time, _last_chart_time],
+                    rangebreaks=market_chart_rangebreaks(detailed_frame.index),
+                    rangeslider_visible=False,
+                )
+                detailed_fig.update_layout(uirevision=f"detail-{_slug(exchange_symbol)}-{detailed_period}-{_first_chart_time.date()}-{_last_chart_time.date()}")
+                detailed_fig = chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas))
+                detailed_fig.update_xaxes(
+                    type="date", autorange=False,
+                    range=[_first_chart_time, _last_chart_time],
+                    rangebreaks=market_chart_rangebreaks(detailed_frame.index),
+                    rangeslider_visible=False,
+                )
+                render_chart(
+                    detailed_fig,
+                    width="stretch",
+                    key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}",
+                )
+                st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
             else:
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
 
