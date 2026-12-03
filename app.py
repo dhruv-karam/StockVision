@@ -41,7 +41,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -762,6 +762,63 @@ def run_forecast(frame: pd.DataFrame, horizon: int, model_name: str) -> dict[str
     }
 
 
+def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, Any]:
+    """Turn a model return estimate into a cautious, validation-aware verdict."""
+    expected_return = float(result.get("return", np.nan))
+    mae = float(result.get("mae", np.nan))
+    baseline_mae = float(result.get("baseline_mae", np.nan))
+    directional_accuracy = float(result.get("directional_accuracy", np.nan))
+
+    if not np.isfinite(expected_return):
+        raw_tilt = "UNAVAILABLE"
+    elif expected_return > neutral_band:
+        raw_tilt = "BULLISH"
+    elif expected_return < -neutral_band:
+        raw_tilt = "BEARISH"
+    else:
+        raw_tilt = "NEUTRAL"
+
+    beats_baseline = (
+        np.isfinite(mae)
+        and np.isfinite(baseline_mae)
+        and mae < baseline_mae
+    )
+    directional_edge = np.isfinite(directional_accuracy) and directional_accuracy > 0.50
+    validation_passed = beats_baseline and directional_edge
+    verdict = raw_tilt if validation_passed else "INCONCLUSIVE"
+
+    if validation_passed:
+        validation_note = "Holdout MAE beat the zero-return baseline and directional accuracy exceeded 50%."
+    elif not beats_baseline and not directional_edge:
+        validation_note = "The model did not beat the zero-return baseline and directional accuracy did not exceed 50%."
+    elif not beats_baseline:
+        validation_note = "The model did not beat the zero-return baseline on holdout MAE."
+    else:
+        validation_note = "Directional accuracy did not exceed 50% on the holdout sample."
+
+    return {
+        "verdict": verdict,
+        "raw_tilt": raw_tilt,
+        "validation_passed": validation_passed,
+        "validation_note": validation_note,
+    }
+
+
+def combined_forecast_verdict(short_view: dict[str, Any], long_view: dict[str, Any]) -> str:
+    """Summarize agreement between independently validated short/long views."""
+    short_label = short_view["verdict"]
+    long_label = long_view["verdict"]
+    if short_label == "INCONCLUSIVE" and long_label == "INCONCLUSIVE":
+        return "INCONCLUSIVE · neither horizon passed model validation"
+    if short_label == long_label and short_label in {"BULLISH", "BEARISH"}:
+        return f"{short_label} · both horizons agree"
+    if short_label == long_label == "NEUTRAL":
+        return "NEUTRAL · both horizons agree"
+    if short_label != "INCONCLUSIVE" and long_label != "INCONCLUSIVE":
+        return "MIXED · short- and long-term signals differ"
+    return "PARTIAL CONFIRMATION · only one horizon passed model validation"
+
+
 def evaluate_alert(alert: pd.Series, price: float, rsi_value: float | None) -> bool:
     if not bool(alert.get("active", 1)):
         return False
@@ -1361,58 +1418,138 @@ elif page == "AI Forecasting":
     page_header(
         "QUANT RESEARCH / MACHINE LEARNING",
         "AI forecasting",
-        "Chronological holdout evaluation with a zero-return baseline and an explicit purge gap.",
+        "Two-horizon outlook with short-term and long-term price targets, verdicts and holdout validation.",
     )
-    a, b, c = st.columns(3)
+    a, b = st.columns([1, 1])
     with a:
         symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
     with b:
-        horizon = st.selectbox("Forecast horizon · trading days", [5, 21, 63], index=1)
-    with c:
-        model_name = st.selectbox("Estimator", ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"])
+        model_name = st.selectbox(
+            "Estimator",
+            ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"],
+            key="forecast_model_name",
+        )
 
+    short_horizon = 21       # approximately one trading month
+    long_horizon = 252       # approximately one trading year
+    neutral_bands = {"short": 0.015, "long": 0.03}
     frame = fetch_or_warn(symbol, "10y") if symbol else None
-    if frame is not None and st.button("Run model evaluation", type="primary"):
+    forecast_key = f"{symbol}|{model_name}"
+
+    if frame is not None and st.button("Run short- and long-term forecast", type="primary", key="run_dual_forecast"):
         try:
-            with st.spinner("Fitting estimator and evaluating chronological holdout…"):
-                result = run_forecast(frame, int(horizon), model_name)
-
-            metrics = st.columns(5)
-            metrics[0].metric("Latest close", inr(result["spot"]))
-            metrics[1].metric("Model estimate", inr(result["estimate"]), pct(result["return"]))
-            metrics[2].metric("Holdout MAE", pct(result["mae"], signed=False))
-            metrics[3].metric("Baseline MAE", pct(result["baseline_mae"], signed=False))
-            metrics[4].metric("Directional accuracy", pct(result["directional_accuracy"], signed=False))
-
-            st.warning(
-                "The model estimate and empirical residual band are research outputs, not guaranteed prices or calibrated probabilities. "
-                "A single holdout period may not represent future market regimes."
-            )
-            st.write(
-                f"Empirical 10th–90th percentile residual band: **{inr(result['empirical_low'])} to {inr(result['empirical_high'])}**"
-            )
-
-            prediction_figure = go.Figure()
-            prediction_figure.add_trace(go.Scatter(x=result["test_index"], y=result["actual"], name="Actual forward return"))
-            prediction_figure.add_trace(go.Scatter(x=result["test_index"], y=result["predicted"], name="Predicted forward return"))
-            prediction_figure.update_layout(title="Chronological holdout · forward returns", yaxis_tickformat=".0%")
-            st.plotly_chart(chart_layout(prediction_figure, 430), width="stretch")
-
-            st.caption(
-                f"Holdout observations: {result['test_count']:,} · Model: {model_name} · "
-                f"Horizon: {horizon} trading days · Train/test split is chronological."
-            )
-
-            if result["importance"] is not None:
-                importance = pd.DataFrame({"Feature": result["features"], "Importance": result["importance"]})
-                importance = importance.sort_values("Importance", ascending=True)
-                importance_figure = go.Figure(go.Bar(x=importance.Importance, y=importance.Feature, orientation="h"))
-                importance_figure.update_layout(title="Feature importance / absolute coefficient")
-                st.plotly_chart(chart_layout(importance_figure, 380), width="stretch")
-
-            st.caption("Holdout MAE/RMSE are forward-return errors; they are not price errors.")
+            with st.spinner("Training and validating both forecast horizons…"):
+                short_result = run_forecast(frame, short_horizon, model_name)
+                long_result = run_forecast(frame, long_horizon, model_name)
+                st.session_state["sv_ai_forecast_result"] = {
+                    "key": forecast_key,
+                    "short": short_result,
+                    "long": long_result,
+                    "model": model_name,
+                }
+            st.toast("Both forecast horizons are ready", icon="✅")
         except Exception as exc:
-            st.error(f"Model evaluation could not be completed: {exc}")
+            st.session_state.pop("sv_ai_forecast_result", None)
+            st.error(f"Forecast could not be completed: {exc}")
+
+    saved_forecast = st.session_state.get("sv_ai_forecast_result")
+    if saved_forecast and saved_forecast.get("key") == forecast_key:
+        short_result = saved_forecast["short"]
+        long_result = saved_forecast["long"]
+        short_view = forecast_verdict(short_result, neutral_bands["short"])
+        long_view = forecast_verdict(long_result, neutral_bands["long"])
+        overall_verdict = combined_forecast_verdict(short_view, long_view)
+
+        st.markdown("---")
+        section("Overall AI verdict", "The combined verdict only uses horizons that pass the holdout validation checks.")
+        st.markdown(f"### {overall_verdict}")
+        summary_cols = st.columns(3)
+        summary_cols[0].metric("Latest close", inr(short_result["spot"]))
+        summary_cols[1].metric("Short-term verdict", short_view["verdict"])
+        summary_cols[2].metric("Long-term verdict", long_view["verdict"])
+
+        st.markdown("---")
+        section("Price targets", "Short term = 21 trading days (~1 month) · Long term = 252 trading days (~1 year).")
+        short_col, long_col = st.columns(2, gap="large")
+
+        with short_col:
+            panel("SHORT-TERM OUTLOOK · 1 MONTH")
+            st.markdown(f"### {short_view['verdict']}")
+            st.metric("Model price target", inr(short_result["estimate"]), pct(short_result["return"]))
+            range_cols = st.columns(2)
+            range_cols[0].metric("Lower empirical range", inr(short_result["empirical_low"]))
+            range_cols[1].metric("Upper empirical range", inr(short_result["empirical_high"]))
+            st.caption(f"Raw model tilt: {short_view['raw_tilt']} · Neutral band: ±{neutral_bands['short']:.1%}")
+            st.caption(short_view["validation_note"])
+
+        with long_col:
+            panel("LONG-TERM OUTLOOK · 1 YEAR")
+            st.markdown(f"### {long_view['verdict']}")
+            st.metric("Model price target", inr(long_result["estimate"]), pct(long_result["return"]))
+            range_cols = st.columns(2)
+            range_cols[0].metric("Lower empirical range", inr(long_result["empirical_low"]))
+            range_cols[1].metric("Upper empirical range", inr(long_result["empirical_high"]))
+            st.caption(f"Raw model tilt: {long_view['raw_tilt']} · Neutral band: ±{neutral_bands['long']:.1%}")
+            st.caption(long_view["validation_note"])
+
+        st.warning(
+            "Targets and verdicts are model-based research estimates, not guaranteed prices or personalized investment advice. "
+            "The empirical ranges use the 10th–90th percentile of historical holdout residuals; they are not calibrated confidence intervals. "
+            "A model that fails validation is marked INCONCLUSIVE even when its raw forecast has a bullish or bearish tilt."
+        )
+
+        short_tab, long_tab, importance_tab = st.tabs(
+            ["Short-term validation", "Long-term validation", "Model drivers"]
+        )
+        for validation_tab, result, horizon_label in [
+            (short_tab, short_result, "21 trading days"),
+            (long_tab, long_result, "252 trading days"),
+        ]:
+            with validation_tab:
+                metric_cols = st.columns(4)
+                metric_cols[0].metric("Holdout MAE", pct(result["mae"], signed=False))
+                metric_cols[1].metric("Zero-return baseline MAE", pct(result["baseline_mae"], signed=False))
+                metric_cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], signed=False))
+                metric_cols[3].metric("Holdout observations", f"{result['test_count']:,}")
+
+                prediction_figure = go.Figure()
+                prediction_figure.add_trace(
+                    go.Scatter(x=result["test_index"], y=result["actual"], name="Actual forward return")
+                )
+                prediction_figure.add_trace(
+                    go.Scatter(x=result["test_index"], y=result["predicted"], name="Predicted forward return")
+                )
+                prediction_figure.update_layout(
+                    title=f"Chronological holdout · {horizon_label}",
+                    yaxis_tickformat=".0%",
+                )
+                st.plotly_chart(chart_layout(prediction_figure, 420), width="stretch")
+                st.caption(
+                    f"Model: {model_name} · Horizon: {horizon_label} · "
+                    "Chronological train/test split with a purge gap. MAE measures forward-return error, not price error."
+                )
+
+        with importance_tab:
+            if short_result["importance"] is not None:
+                importance = pd.DataFrame({
+                    "Feature": short_result["features"],
+                    "Importance": short_result["importance"],
+                }).sort_values("Importance", ascending=True)
+                importance_figure = go.Figure(
+                    go.Bar(x=importance.Importance, y=importance.Feature, orientation="h")
+                )
+                importance_figure.update_layout(title="Short-term feature importance / absolute coefficient")
+                st.plotly_chart(chart_layout(importance_figure, 380), width="stretch")
+            else:
+                st.info("This estimator does not expose feature importance in the current implementation.")
+
+        st.caption(
+            "Verdict rule: the model must beat the zero-return holdout baseline and achieve directional accuracy above 50%. "
+            "The short-term verdict is neutral inside ±1.5%; the long-term verdict is neutral inside ±3%. "
+            "These transparent thresholds are classification rules, not probabilities."
+        )
+    elif saved_forecast and saved_forecast.get("key") != forecast_key:
+        st.info("The ticker or estimator changed. Run the forecast again to refresh both targets.")
 
 
 # =============================================================================
