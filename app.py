@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import json
 import os
 import re
 import sqlite3
@@ -42,7 +43,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.5.0"
+APP_VERSION = "4.6.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -420,6 +421,16 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-track {{height:5px;background:#4b515c;border-radius:8px;margin:9px 0 6px;position:relative;}}
 .sv-rec-track span {{display:none;}}
 .sv-rec-foot {{color:#91a0b4;font-size:10px;margin-top:5px;line-height:1.5;}}
+.sv-range-label {{color:var(--sv-muted);font-size:10px;margin:4px 0 2px;}}
+.sv-range-track {{height:5px;background:#4b515c;border-radius:8px;margin:7px 0 14px;position:relative;width:100%;box-sizing:border-box;}}
+.sv-range-marker {{position:absolute;top:50%;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #ef777d;transform:translate(-50%,-80%);}}
+.sv-watch-row {{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 8px;border-bottom:1px solid var(--sv-border);}}
+.sv-watch-symbol {{font-size:13px;font-weight:750;color:var(--sv-text);}}
+.sv-watch-exchange {{font-size:10px;color:var(--sv-muted);margin-top:3px;}}
+.sv-watch-price {{font-family:'DM Mono',monospace;font-weight:700;text-align:right;font-size:13px;}}
+.sv-watch-change {{font-family:'DM Mono',monospace;text-align:right;font-size:11px;margin-top:3px;}}
+.sv-search-top {{margin-bottom:12px;}}
+
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
 .sv-brand span {{ color:var(--sv-accent); }}
 .sv-tagline {{ color:var(--sv-muted); font-size:.62rem; line-height:1.7; letter-spacing:.1em; text-transform:uppercase; margin-top:5px; }}
@@ -495,27 +506,118 @@ def db_init() -> None:
                 body TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS saved_watchlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS saved_watchlist_items (
+                watchlist_id INTEGER NOT NULL,
+                symbol TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                added_at TEXT NOT NULL,
+                PRIMARY KEY (watchlist_id, symbol),
+                FOREIGN KEY (watchlist_id) REFERENCES saved_watchlists(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                setting_key TEXT PRIMARY KEY,
+                setting_value TEXT NOT NULL
+            );
             """
+        )
+        # Ensure a default list exists and migrate legacy single-list entries once.
+        con.execute(
+            "INSERT OR IGNORE INTO saved_watchlists(name, created_at) VALUES(?, ?)",
+            ("Watchlist 1", datetime.now(timezone.utc).isoformat()),
+        )
+        default_id = con.execute("SELECT id FROM saved_watchlists WHERE name=?", ("Watchlist 1",)).fetchone()[0]
+        con.execute(
+            "INSERT OR IGNORE INTO saved_watchlist_items(watchlist_id,symbol,label,added_at) "
+            "SELECT ?,symbol,label,added_at FROM watchlist", (default_id,)
         )
 
 
-def db_add_watch(symbol: str, label: str = "") -> None:
+def db_get_watchlist_names() -> list[str]:
     with db_connection() as con:
+        rows = con.execute("SELECT name FROM saved_watchlists ORDER BY created_at, id").fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def db_create_watchlist(name: str) -> None:
+    clean = str(name or "").strip()
+    if not clean:
+        raise ValueError("Enter a name for the watchlist.")
+    with db_connection() as con:
+        count = int(con.execute("SELECT COUNT(*) FROM saved_watchlists").fetchone()[0])
+        existing = con.execute("SELECT 1 FROM saved_watchlists WHERE lower(name)=lower(?)", (clean,)).fetchone()
+        if existing:
+            raise ValueError("A watchlist with that name already exists.")
+        if count >= 20:
+            raise ValueError("You can create up to 20 watchlists.")
+        con.execute("INSERT INTO saved_watchlists(name,created_at) VALUES(?,?)", (clean, datetime.now(timezone.utc).isoformat()))
+
+
+def db_rename_watchlist(old_name: str, new_name: str) -> None:
+    clean = str(new_name or "").strip()
+    if not clean:
+        raise ValueError("Enter a valid watchlist name.")
+    with db_connection() as con:
+        exists = con.execute("SELECT 1 FROM saved_watchlists WHERE lower(name)=lower(?) AND name<>?", (clean, old_name)).fetchone()
+        if exists:
+            raise ValueError("A watchlist with that name already exists.")
+        con.execute("UPDATE saved_watchlists SET name=? WHERE name=?", (clean, old_name))
+
+
+def db_delete_watchlist(name: str) -> None:
+    with db_connection() as con:
+        count = int(con.execute("SELECT COUNT(*) FROM saved_watchlists").fetchone()[0])
+        if count <= 1:
+            raise ValueError("Keep at least one watchlist.")
+        con.execute("DELETE FROM saved_watchlists WHERE name=?", (name,))
+
+
+def db_add_watch(symbol: str, label: str = "", watchlist_name: str = "Watchlist 1") -> None:
+    with db_connection() as con:
+        row = con.execute("SELECT id FROM saved_watchlists WHERE name=?", (watchlist_name,)).fetchone()
+        if row is None:
+            raise ValueError("Selected watchlist does not exist.")
+        watch_id = int(row[0])
+        exists = con.execute("SELECT 1 FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?", (watch_id, symbol)).fetchone()
+        count = int(con.execute("SELECT COUNT(*) FROM saved_watchlist_items WHERE watchlist_id=?", (watch_id,)).fetchone()[0])
+        if exists:
+            con.execute("UPDATE saved_watchlist_items SET label=? WHERE watchlist_id=? AND symbol=?", (label, watch_id, symbol))
+            return
+        if count >= 100:
+            raise ValueError("Each watchlist can contain up to 100 stocks.")
         con.execute(
-            "INSERT INTO watchlist(symbol,label,added_at) VALUES(?,?,?) "
-            "ON CONFLICT(symbol) DO UPDATE SET label=excluded.label",
+            "INSERT INTO saved_watchlist_items(watchlist_id,symbol,label,added_at) VALUES(?,?,?,?)",
+            (watch_id, symbol, label, datetime.now(timezone.utc).isoformat()),
+        )
+        # Maintain the legacy table as a compatibility mirror for older views.
+        con.execute(
+            "INSERT INTO watchlist(symbol,label,added_at) VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET label=excluded.label",
             (symbol, label, datetime.now(timezone.utc).isoformat()),
         )
 
 
-def db_remove_watch(symbol: str) -> None:
+def db_remove_watch(symbol: str, watchlist_name: str = "Watchlist 1") -> None:
     with db_connection() as con:
-        con.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
+        row = con.execute("SELECT id FROM saved_watchlists WHERE name=?", (watchlist_name,)).fetchone()
+        if row:
+            con.execute("DELETE FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?", (int(row[0]), symbol))
+        # Remove legacy row only when the symbol is no longer saved anywhere.
+        still_saved = con.execute("SELECT 1 FROM saved_watchlist_items WHERE symbol=? LIMIT 1", (symbol,)).fetchone()
+        if not still_saved:
+            con.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
 
 
-def db_get_watchlist() -> pd.DataFrame:
+def db_get_watchlist(watchlist_name: str = "Watchlist 1") -> pd.DataFrame:
     with db_connection() as con:
-        return pd.read_sql_query("SELECT * FROM watchlist ORDER BY added_at DESC", con)
+        return pd.read_sql_query(
+            "SELECT i.symbol,i.label,i.added_at FROM saved_watchlist_items i "
+            "JOIN saved_watchlists w ON w.id=i.watchlist_id WHERE w.name=? ORDER BY i.added_at DESC",
+            con, params=(watchlist_name,),
+        )
 
 
 def db_create_alert(symbol: str, alert_type: str, operator: str, threshold: float) -> None:
@@ -561,6 +663,107 @@ def db_get_notes(symbol: str | None = None) -> pd.DataFrame:
 
 
 db_init()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_index_constituents(index_name: str, index_symbol: str) -> list[str]:
+    """Retrieve current index members from an NSE-index constituent feed.
+
+    The external India API attributes its constituent lists to NSE Indices Ltd.
+    Lists are refreshed weekly. No default/sample universe is substituted.
+    """
+    candidates: list[str] = []
+    normalized_name = re.sub(r"\s+", " ", str(index_name).replace(" · ETF PROXY", "").replace(" · OFFICIAL INDEX", "")).strip().lower()
+
+    # Resolve the provider's index id from its current catalogue instead of
+    # guessing slugs or maintaining a hardcoded ticker membership list.
+    try:
+        request = Request(
+            "https://api.dharun.dev/v1/indices",
+            headers={"User-Agent": "STOCKVISION-AI/4.6 (research dashboard)"},
+        )
+        with urlopen(request, timeout=12) as response:
+            catalogue_payload = json.loads(response.read(2_000_000).decode("utf-8"))
+        catalogue_data = catalogue_payload.get("data", []) if isinstance(catalogue_payload, dict) else []
+        if isinstance(catalogue_data, dict):
+            catalogue_data = catalogue_data.get("indices", [])
+        matched = next((
+            item for item in catalogue_data
+            if isinstance(item, dict)
+            and re.sub(r"\s+", " ", str(item.get("name", "")).strip().lower()) == normalized_name
+        ), None)
+        if matched and matched.get("id"):
+            index_id = str(matched["id"]).strip()
+            member_request = Request(
+                f"https://api.dharun.dev/v1/indices/{index_id}",
+                headers={"User-Agent": "STOCKVISION-AI/4.6 (research dashboard)"},
+            )
+            with urlopen(member_request, timeout=12) as response:
+                members_payload = json.loads(response.read(3_000_000).decode("utf-8"))
+            data = members_payload.get("data", {}) if isinstance(members_payload, dict) else {}
+            members = data.get("members", []) if isinstance(data, dict) else []
+            for member in members:
+                if isinstance(member, dict):
+                    symbol = str(member.get("symbol") or member.get("nse_symbol") or "").strip()
+                    if symbol:
+                        candidates.append(symbol)
+    except Exception:
+        candidates = []
+
+    # yfinance may expose constituents for certain symbols or fund holdings for
+    # ETFs. Only use those as a clearly identified best-effort fallback.
+    if not candidates:
+        try:
+            ticker = yf.Ticker(index_symbol)
+            constituents = getattr(ticker, "constituents", None)
+            if callable(constituents):
+                constituents = constituents()
+            if isinstance(constituents, dict):
+                constituents = constituents.get("symbol", constituents.get("constituents", []))
+            if isinstance(constituents, pd.DataFrame):
+                col = next((c for c in constituents.columns if str(c).lower() in {"symbol", "ticker", "stock"}), None)
+                if col:
+                    candidates.extend(str(x).strip() for x in constituents[col].dropna().tolist())
+            elif isinstance(constituents, (list, tuple, set)):
+                for item in constituents:
+                    candidates.append(str(item.get("symbol") if isinstance(item, dict) else item).strip())
+        except Exception:
+            pass
+    if not candidates and index_symbol.endswith(".NS"):
+        try:
+            funds_data = getattr(yf.Ticker(index_symbol), "funds_data", None)
+            top = getattr(funds_data, "top_holdings", None) if funds_data is not None else None
+            if isinstance(top, pd.DataFrame) and not top.empty:
+                col = next((c for c in top.columns if str(c).lower() in {"symbol", "ticker"}), top.columns[0])
+                candidates.extend(str(x).strip() for x in top[col].dropna().tolist())
+        except Exception:
+            pass
+
+    cleaned = []
+    for value in candidates:
+        if not value or value.lower() == "nan":
+            continue
+        symbol = value.upper()
+        if not symbol.endswith((".NS", ".BO")) and not symbol.startswith("^"):
+            symbol += ".NS"
+        cleaned.append(symbol)
+    return list(dict.fromkeys(cleaned))[:100]
+
+
+
+def get_display_unit() -> str:
+    with db_connection() as con:
+        row = con.execute("SELECT setting_value FROM app_settings WHERE setting_key='display_unit'").fetchone()
+    return str(row[0]) if row and row[0] in {"Cr", "Mn", "Bn"} else "Cr"
+
+
+def save_display_unit(value: str) -> None:
+    unit = value if value in {"Cr", "Mn", "Bn"} else "Cr"
+    with db_connection() as con:
+        con.execute("INSERT INTO app_settings(setting_key,setting_value) VALUES('display_unit',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (unit,))
+
+if "sv_display_unit" not in st.session_state:
+    st.session_state.sv_display_unit = get_display_unit()
 
 
 # ------------------------------- DATA LAYER ----------------------------------
@@ -919,11 +1122,24 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
     current_uirevision = getattr(fig.layout, "uirevision", None)
     fig.update_layout(
         height=int(height),
-        autosize=False,
+        autosize=True,
         uirevision=current_uirevision or (title.strip() or chart_key),
+        margin=dict(l=48, r=24, t=58 if title else 22, b=48),
     )
     kwargs.setdefault("width", "stretch")
     return st.plotly_chart(fig, *args, key=chart_key, config=config, **kwargs)
+
+
+# Round numeric table values for presentation only; calculations keep full precision.
+_ST_DATAFRAME_ORIGINAL = st.dataframe
+def _dataframe_two_decimals(data: Any, *args: Any, **kwargs: Any) -> Any:
+    if isinstance(data, pd.DataFrame):
+        data = data.copy()
+        numeric_columns = data.select_dtypes(include=[np.number]).columns
+        if len(numeric_columns):
+            data.loc[:, numeric_columns] = data.loc[:, numeric_columns].round(2)
+    return _ST_DATAFRAME_ORIGINAL(data, *args, **kwargs)
+st.dataframe = _dataframe_two_decimals
 
 
 def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.Figure:
@@ -1426,7 +1642,7 @@ def range_bar_html(value: float, low: float, high: float, label: str) -> str:
     position = float(np.clip((value - low) / (high - low), 0.0, 1.0) * 100.0)
     return (
         f"<div class='sv-range-label'>{label}</div>"
-        "<div class='sv-range-track'>"
+        "<div class='sv-range-track' style='width:100%;max-width:100%;box-sizing:border-box'>"
         f"<span class='sv-range-marker' style='left:{position:.2f}%'></span>"
         "</div>"
     )
@@ -1727,53 +1943,8 @@ if st.session_state.get("sv_subpage_select") not in [item[0] for item in NAV_TAB
 elif st.session_state.get("sv_subpage_select") != expected_label:
     st.session_state.sv_subpage_select = expected_label
 
-# Main-page product masthead.
-st.markdown(
-    "<div style='display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
-    "<div><div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
-    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div>"
-    "<div style='text-align:right'><span class='sv-pill'>PUBLIC DATA MODE</span> "
-    f"<div class='sv-tagline'>{DATA_SOURCE} · v{APP_VERSION}</div></div></div>",
-    unsafe_allow_html=True,
-)
-st.markdown("<div class='sv-nav-caption'>MAIN NAVIGATION</div>", unsafe_allow_html=True)
-_tab_columns = st.columns(3, gap="small")
-for _column, _tab_name in zip(_tab_columns, ["Markets", "Stocks", "Watchlist"]):
-    with _column:
-        if st.button(
-            _tab_name,
-            key=f"sv_main_tab_{_slug(_tab_name)}",
-            type="primary" if st.session_state.sv_primary_tab == _tab_name else "secondary",
-            width="stretch",
-            help={
-                "Markets": "Market overview, indices, heatmap and news",
-                "Stocks": "Stock research, comparison, analysis and AI tools",
-                "Watchlist": "Saved stocks, alerts, research notes and settings",
-            }[_tab_name],
-        ):
-            _set_primary_tab(_tab_name)
-            st.rerun()
-
-_subpage_options = [item[0] for item in NAV_TABS[st.session_state.sv_primary_tab]]
-_subpage_col, _context_col = st.columns([2.2, 3.8], gap="medium")
-with _subpage_col:
-    st.selectbox(
-        "Open section",
-        _subpage_options,
-        key="sv_subpage_select",
-        on_change=_apply_subpage_selection,
-        label_visibility="collapsed",
-    )
-with _context_col:
-    st.caption({
-        "Markets": "Indices · sector performance · heatmap · market news",
-        "Stocks": "Company research · technicals · fundamentals · AI & trading tools",
-        "Watchlist": "Saved stocks · price alerts · research notes · app settings",
-    }[st.session_state.sv_primary_tab])
-
-st.markdown("---")
-
-# Google-style global search with instant client filtering and debounced Yahoo enrichment.
+# GLOBAL SEARCH · rendered before navigation for app-wide access.
+# Google-style live search with instant suggestions and debounced provider enrichment.
 def build_live_search_options(query: str) -> list[dict[str, Any]]:
     options: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -1864,7 +2035,7 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         st.session_state.sv_page = "News & Sentiment"
 
 
-control_cols = st.columns([3.0, 0.9, 0.8], gap="medium")
+control_cols = st.columns([3.0, 0.8], gap="medium")
 with control_cols[0]:
     search_query = st.session_state.get("sv_live_search_query", "")
     search_options = build_live_search_options(search_query)
@@ -1923,10 +2094,56 @@ with control_cols[0]:
                         st.rerun()
 
 with control_cols[1]:
-    st.selectbox("Amount units", ["Cr", "Mn", "Bn"], index=0, key="sv_display_unit", format_func=lambda x: {"Cr": "Crore (Cr)", "Mn": "Million (Mn)", "Bn": "Billion (Bn)"}[x], help="All large financial amounts use this unit; share prices stay in rupees. Calculations are unchanged.")
-with control_cols[2]:
     st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
     st.markdown("<span class='sv-pill'>READ-ONLY RESEARCH</span>", unsafe_allow_html=True)
+
+
+# Main-page product masthead.
+st.markdown(
+    "<div style='display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
+    "<div><div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
+    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div>"
+    "<div style='text-align:right'><span class='sv-pill'>PUBLIC DATA MODE</span> "
+    f"<div class='sv-tagline'>{DATA_SOURCE} · v{APP_VERSION}</div></div></div>",
+    unsafe_allow_html=True,
+)
+st.markdown("<div class='sv-nav-caption'>MAIN NAVIGATION</div>", unsafe_allow_html=True)
+_tab_columns = st.columns(3, gap="small")
+for _column, _tab_name in zip(_tab_columns, ["Markets", "Stocks", "Watchlist"]):
+    with _column:
+        if st.button(
+            _tab_name,
+            key=f"sv_main_tab_{_slug(_tab_name)}",
+            type="primary" if st.session_state.sv_primary_tab == _tab_name else "secondary",
+            width="stretch",
+            help={
+                "Markets": "Market overview, indices, heatmap and news",
+                "Stocks": "Stock research, comparison, analysis and AI tools",
+                "Watchlist": "Saved stocks, alerts, research notes and settings",
+            }[_tab_name],
+        ):
+            _set_primary_tab(_tab_name)
+            st.rerun()
+
+_subpage_options = [item[0] for item in NAV_TABS[st.session_state.sv_primary_tab]]
+_subpage_col, _context_col = st.columns([2.2, 3.8], gap="medium")
+with _subpage_col:
+    st.selectbox(
+        "Open section",
+        _subpage_options,
+        key="sv_subpage_select",
+        on_change=_apply_subpage_selection,
+        label_visibility="collapsed",
+    )
+with _context_col:
+    st.caption({
+        "Markets": "Indices · sector performance · heatmap · market news",
+        "Stocks": "Company research · technicals · fundamentals · AI & trading tools",
+        "Watchlist": "Saved stocks · price alerts · research notes · app settings",
+    }[st.session_state.sv_primary_tab])
+
+st.markdown("---")
+
 
 
 page = st.session_state.sv_page
@@ -1979,8 +2196,8 @@ if page == "Market Dashboard":
         left, right = st.columns([1.45, 1], gap="large")
         with left:
             panel("Tracked market", "Daily close and percentage change for your saved watchlist or default sample universe.")
-            saved = db_get_watchlist()
-            symbols = saved.symbol.tolist() if not saved.empty else DEFAULT_UNIVERSE
+            saved = db_get_watchlist(st.session_state.get("sv_selected_watchlist", "Watchlist 1"))
+            symbols = saved.symbol.tolist() if not saved.empty else []
             market_rows = []
             for symbol in symbols[:25]:
                 history = get_history(symbol, "5d")
@@ -2102,54 +2319,74 @@ if page == "Market Dashboard":
 
 
     elif dashboard_view == "Market heatmap":
-        panel("Market heatmap", "Tracked large-cap sample; block size represents market capitalisation and colour represents period return.")
-        heat_period_label = st.radio("Heatmap period", ["1D", "1W", "1M", "3M", "6M", "1Y"], index=2, horizontal=True, key="market_heatmap_period")
-        heat_period = {"1D": "5d", "1W": "1mo", "1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y"}[heat_period_label]
+        panel("Market heatmap", "Choose a selected index or one of your saved watchlists. Tiles show provider-returned period change; size reflects market capitalisation when available.")
+        source_mode = st.radio("Heatmap source", ["Selected index", "My watchlist"], horizontal=True, key="market_heatmap_source")
+        if source_mode == "Selected index":
+            category = st.selectbox("Index category", list(INDEX_CATALOG.keys()), key="heatmap_index_category")
+            index_names = list(INDEX_CATALOG[category].keys())
+            selected_index = st.selectbox("Choose index", index_names, key="heatmap_selected_index")
+            index_symbol = INDEX_CATALOG[category].get(selected_index)
+            if not index_symbol:
+                st.info(f"{selected_index} is listed in the catalogue, but a verified provider symbol is not configured. No substitute universe is shown.")
+                heat_symbols = []
+            else:
+                heat_symbols = get_index_constituents(selected_index, index_symbol)
+                if not heat_symbols:
+                    st.warning("Constituent-level data for this index are not exposed by the current Yahoo Finance adapter. Select a watchlist or another data provider; no fixed sample list is substituted.")
+        else:
+            names = db_get_watchlist_names()
+            selected_watchlist = st.selectbox("Choose watchlist", names, key="market_heatmap_watchlist")
+            saved_for_heat = db_get_watchlist(selected_watchlist)
+            heat_symbols = saved_for_heat.symbol.tolist()
+            if not heat_symbols:
+                st.info("This watchlist is empty. Add stocks in the Watchlist tab to populate its heatmap.")
+
+        heat_period_label = st.radio("Period", ["1D", "1W", "1M", "3M", "6M", "1Y"], index=2, horizontal=True, key="market_heatmap_period")
+        heat_period, heat_interval = {"1D": ("5d", "1d"), "1W": ("1mo", "1d"), "1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d")}[heat_period_label]
         heat_rows = []
-        with st.spinner("Loading market heatmap sample…"):
-            for ticker in DEFAULT_UNIVERSE:
-                hist = get_history(ticker, heat_period)
-                if hist.empty or len(hist) < 2:
-                    continue
-                if heat_period_label == "1D":
-                    old = float(hist.Close.iloc[-2]) if len(hist) > 1 else np.nan
-                elif heat_period_label == "1W":
-                    old = float(hist.Close.iloc[-6]) if len(hist) >= 6 else float(hist.Close.iloc[0])
-                else:
-                    old = float(hist.Close.iloc[0])
-                last_price = float(hist.Close.iloc[-1])
-                inf = get_company_info(ticker)
-                if not np.isfinite(old) or old == 0:
-                    continue
-                heat_rows.append({
-                    "Ticker": ticker.replace(".NS", ""),
-                    "Company": inf.get("shortName") or inf.get("longName") or ticker.replace(".NS", ""),
-                    "Sector": inf.get("sector") or "Unclassified",
-                    "Return": (last_price / old - 1) if old else np.nan,
-                    "Market cap": safe_num(inf.get("marketCap")) if safe_num(inf.get("marketCap")) > 0 else 1,
-                    "Price": last_price,
-                })
+        if heat_symbols:
+            with st.spinner("Loading selected heatmap constituents…"):
+                for ticker in list(dict.fromkeys(heat_symbols))[:100]:
+                    hist = get_history(ticker, heat_period, heat_interval)
+                    if hist.empty or len(hist) < 2:
+                        continue
+                    old = float(hist.Close.iloc[-2] if heat_period_label == "1D" else hist.Close.iloc[0])
+                    last_price = float(hist.Close.iloc[-1])
+                    if not np.isfinite(old) or old <= 0:
+                        continue
+                    inf = get_company_info(ticker)
+                    mcap = safe_num(inf.get("marketCap"))
+                    heat_rows.append({
+                        "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
+                        "Company": inf.get("shortName") or inf.get("longName") or ticker,
+                        "Sector": inf.get("sector") or "Unclassified",
+                        "Return": last_price / old - 1,
+                        "Market cap": mcap if np.isfinite(mcap) and mcap > 0 else 1,
+                        "Price": last_price,
+                    })
         if heat_rows:
             heat_df = pd.DataFrame(heat_rows).dropna(subset=["Return"])
-            sectors = ["All sectors"] + sorted(heat_df.Sector.dropna().unique().tolist())
-            sector_pick = st.selectbox("Sector filter", sectors, key="market_heatmap_sector")
-            if sector_pick != "All sectors":
-                heat_df = heat_df[heat_df.Sector == sector_pick]
             if not heat_df.empty:
-                fig = go.Figure(go.Treemap(
-                    labels=heat_df["Ticker"], parents=[""] * len(heat_df), values=heat_df["Market cap"].clip(lower=1),
-                    customdata=[[str(row.Company), str(row.Sector), float(row.Return) * 100, float(row.Price)] for row in heat_df.itertuples()],
-                    marker=dict(colors=heat_df["Return"] * 100, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
-                    texttemplate="<b>%{label}</b><br>%{customdata[2]:+.2f}%",
-                    hovertemplate="<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}<br>Return: %{customdata[2]:+.2f}%<br>Price: ₹%{customdata[3]:,.2f}<extra></extra>",
-                    tiling=dict(packing="squarify", pad=3),
-                ))
-                fig.update_layout(height=570, margin=dict(l=4,r=4,t=12,b=4), paper_bgcolor=C["surface"], plot_bgcolor=C["surface"])
-                render_chart(fig, width="stretch", config={"displayModeBar": False})
-                st.dataframe(heat_df[["Company","Ticker","Sector","Price","Return"]].sort_values("Return", ascending=False), width="stretch", hide_index=True, column_config={"Price":st.column_config.NumberColumn(format="₹%.2f"),"Return":st.column_config.NumberColumn(format="%.2%")})
-                st.caption("Coverage is limited to the app's default tracked universe, not all NSE listings. Heatmap values reflect provider history and can be delayed.")
-        else:
-            st.warning("Heatmap data are unavailable from the current quote provider.")
+                sector_options = ["All sectors"] + sorted(heat_df.Sector.dropna().unique().tolist())
+                sector_pick = st.selectbox("Sector filter", sector_options, key="market_heatmap_sector")
+                if sector_pick != "All sectors":
+                    heat_df = heat_df[heat_df.Sector == sector_pick]
+                if not heat_df.empty:
+                    fig = go.Figure(go.Treemap(
+                        labels=heat_df["Ticker"], parents=[""] * len(heat_df), values=heat_df["Market cap"].clip(lower=1),
+                        customdata=[[str(r.Company), str(r.Sector), float(r.Return) * 100, float(r.Price)] for r in heat_df.itertuples()],
+                        marker=dict(colors=heat_df["Return"] * 100, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
+                        texttemplate="<b>%{label}</b><br>%{customdata[2]:+.2f}%",
+                        hovertemplate="<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}<br>Return: %{customdata[2]:+.2f}%<br>Price: ₹%{customdata[3]:,.2f}<extra></extra>",
+                        tiling=dict(packing="squarify", pad=3),
+                    ))
+                    fig.update_layout(height=570, margin=dict(l=8,r=8,t=12,b=8), paper_bgcolor=C["surface"], plot_bgcolor=C["surface"], autosize=True)
+                    render_chart(fig, width="stretch", config={"displayModeBar": False})
+                    st.dataframe(heat_df[["Company","Ticker","Sector","Price","Return"]].sort_values("Return", ascending=False), width="stretch", hide_index=True,
+                                 column_config={"Price":st.column_config.NumberColumn(format="₹%.2f"),"Return":st.column_config.NumberColumn(format="%.2%")})
+        elif source_mode == "Selected index" and index_symbol and not heat_symbols:
+            pass
+        st.caption("Index members are retrieved from the NSE-index constituent feed (attributed to NSE Indices Ltd.; refreshed weekly); ETF proxy holdings are clearly distinguished. Watchlist mode follows the selected saved list. Missing constituents and quotes are reported, never replaced with a default sample universe.")
 
 # =============================================================================
 # 2. EXPLORE STOCKS
@@ -2185,12 +2422,8 @@ elif page == "Explore Stocks":
         header_prev = float(header_frame.Close.iloc[-2]) if len(header_frame) > 1 else safe_num(info.get("regularMarketPreviousClose"))
         header_change = (header_price / header_prev - 1) if np.isfinite(header_price) and np.isfinite(header_prev) and header_prev else np.nan
         with header_right:
-            b1, b2 = st.columns(2)
-            if b1.button("◈ Option chain", key="sv_stock_option_chain_shortcut", width="stretch"):
-                st.session_state["sv_stock_detail_tab"] = "F&O"
-                st.rerun()
-            if b2.button("＋ Watchlist", key="sv_stock_watch_shortcut", width="stretch"):
-                db_add_watch(exchange_symbol, company_name)
+            if st.button("＋ Watchlist", key="sv_stock_watch_shortcut", width="content"):
+                db_add_watch(exchange_symbol, company_name, st.session_state.get("sv_selected_watchlist", "Watchlist 1"))
                 st.toast(f"{company_name} added to Watchlist", icon="✅")
         price_color = C["green"] if np.isfinite(header_change) and header_change >= 0 else C["red"]
         st.markdown(
@@ -2201,8 +2434,10 @@ elif page == "Explore Stocks":
             unsafe_allow_html=True,
         )
 
-        stock_sections = ["Overview", "Research", "F&O", "Technicals", "Financials", "Shareholding", "News", "Events"]
-        if "sv_stock_detail_tab" not in st.session_state:
+        stock_sections = ["Overview", "Research", "Technicals", "Financials", "Shareholding", "News", "Events"]
+        if st.session_state.get("sv_stock_detail_tab") not in stock_sections:
+            # Reset removed legacy destinations such as F&O when an existing
+            # Streamlit session upgrades to this version.
             st.session_state.sv_stock_detail_tab = "Overview"
         detail_tab = st.radio("Company workspace", stock_sections, horizontal=True,
                               key="sv_stock_detail_tab", label_visibility="collapsed")
@@ -2232,40 +2467,22 @@ elif page == "Explore Stocks":
                     margin=dict(l=10,r=10,t=12,b=16), xaxis_rangeslider_visible=False,
                     yaxis_title=None, xaxis_title=None)
                 render_chart(chart_layout(price_fig, 310, False), width="stretch", config={"displayModeBar": False})
-                chart_actions = st.columns([1, 1, 2.2, 2.2])
+                chart_actions = st.columns([1, 2.5])
                 if chart_actions[0].button("Detailed chart", key="sv_stock_detailed_chart", width="stretch"):
                     st.session_state.sv_page = "Technical Analysis"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
-                if chart_actions[1].button("Trade from charts", key="sv_stock_trade_chart", width="stretch"):
-                    st.session_state.sv_page = "Trading Planner"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
-                chart_actions[2].caption("Historical prices from Yahoo Finance · may be delayed")
+                chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
 
-            action_cols = st.columns([1, 1, 1.15, 1.15, 1.15])
-            if action_cols[0].button("Buy", key="sv_stock_buy_action", type="primary", width="stretch"):
-                st.session_state["planner_side"] = "Long"
-                st.session_state.pop("planner_direction", None)
-                st.session_state.sv_page = "Trading Planner"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
-            if action_cols[1].button("Sell", key="sv_stock_sell_action", width="stretch"):
-                st.session_state["planner_side"] = "Short"
-                st.session_state.pop("planner_direction", None)
-                st.session_state.sv_page = "Trading Planner"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
-            with action_cols[2]:
-                with st.popover("Set alert", use_container_width=True):
-                    with st.form("sv_stock_quick_alert_form"):
-                        alert_measure = st.selectbox("Alert type", ["price", "rsi"], key="sv_stock_alert_measure")
-                        alert_condition = st.selectbox("Condition", ["above", "below"], key="sv_stock_alert_condition")
-                        alert_value = st.number_input("Threshold", min_value=0.01, value=float(header_price) if np.isfinite(header_price) and header_price > 0 else 100.0, key="sv_stock_alert_value")
-                        if st.form_submit_button("Save alert", type="primary"):
-                            db_create_alert(exchange_symbol, alert_measure, alert_condition, float(alert_value))
-                            st.success("Alert saved to Watchlist.")
-            if action_cols[3].button("Start SIP", key="sv_stock_sip_action", width="stretch"):
-                st.info("SIP scheduling requires a connected broker or mutual-fund provider. No investment instruction has been submitted.")
-            if action_cols[4].button("Create GTT", key="sv_stock_gtt_action", width="stretch"):
-                st.info("GTT order placement requires a connected broker. This research app does not place orders.")
+            with st.popover("Set alert", use_container_width=True):
+                with st.form("sv_stock_quick_alert_form"):
+                    alert_measure = st.selectbox("Alert type", ["price", "rsi"], key="sv_stock_alert_measure")
+                    alert_condition = st.selectbox("Condition", ["above", "below"], key="sv_stock_alert_condition")
+                    alert_value = st.number_input("Threshold", min_value=0.01, value=float(header_price) if np.isfinite(header_price) and header_price > 0 else 100.0, key="sv_stock_alert_value")
+                    if st.form_submit_button("Save alert", type="primary"):
+                        db_create_alert(exchange_symbol, alert_measure, alert_condition, float(alert_value))
+                        st.success("Alert saved to Watchlist.")
 
-            st.markdown("<div style='height:9px'></div>", unsafe_allow_html=True)
-            st.markdown(f"<div style='background:{C['surface2']};padding:13px 15px;border-left:3px solid {C['blue']};border-radius:7px;color:{C['blue']};font-weight:700'>▦  Start SIP in {company_name} <span style='float:right'>›</span></div>", unsafe_allow_html=True)
             st.markdown("### Market depth")
             depth_left, depth_right = st.columns(2)
             with depth_left:
@@ -2334,28 +2551,6 @@ elif page == "Explore Stocks":
             st.markdown("### Company overview")
             st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
             st.caption(f"Sector: {info.get('sector') or '—'} · Industry: {info.get('industry') or '—'} · Exchange: {info.get('exchange') or '—'}")
-
-        elif detail_tab == "F&O":
-            st.markdown("### Futures & Options")
-            try:
-                ticker_obj = yf.Ticker(exchange_symbol)
-                expiries = list(ticker_obj.options or [])
-                if not expiries:
-                    st.info("An options chain is not available for this symbol from the current provider. F&O eligibility and derivatives data are not inferred.")
-                else:
-                    expiry = st.selectbox("Expiry", expiries, key=f"sv_fno_expiry_{_slug(exchange_symbol)}")
-                    chain = ticker_obj.option_chain(expiry)
-                    calls, puts = st.columns(2)
-                    with calls:
-                        st.markdown("**CALLS**")
-                        if isinstance(chain.calls,pd.DataFrame) and not chain.calls.empty: st.dataframe(chain.calls,width="stretch",hide_index=True)
-                        else: st.info("No call contracts returned.")
-                    with puts:
-                        st.markdown("**PUTS**")
-                        if isinstance(chain.puts,pd.DataFrame) and not chain.puts.empty: st.dataframe(chain.puts,width="stretch",hide_index=True)
-                        else: st.info("No put contracts returned.")
-            except Exception as exc:
-                st.info(f"Option-chain data could not be retrieved from the current provider: {exc}")
 
         elif detail_tab == "Technicals":
             technical_history = get_history(exchange_symbol, "3y")
@@ -2462,15 +2657,6 @@ elif page == "Explore Stocks":
                 else: st.info("No dividend or split events were returned in the provider's recent action history.")
             else:
                 st.info("Corporate action history is unavailable from the current provider.")
-            try:
-                earnings=yf.Ticker(exchange_symbol).get_earnings_dates(limit=8)
-            except Exception:
-                earnings=pd.DataFrame()
-            if isinstance(earnings,pd.DataFrame) and not earnings.empty:
-                st.markdown("**Provider earnings calendar**")
-                st.dataframe(earnings,width="stretch")
-            else:
-                st.caption("An earnings calendar is not available for this symbol from the current provider.")
     else:
         st.warning("Enter a valid company ticker to open its research workspace.")
 
@@ -3124,48 +3310,138 @@ elif page == "Watchlist & Alerts":
     watch_tab, alert_tab, notes_tab = st.tabs(["Watchlist", "Alerts", "Research notes"])
 
     with watch_tab:
-        section("Add a ticker")
-        with st.form("sv_add_watch_form"):
-            col_symbol, col_label = st.columns([1, 2])
-            raw_symbol = col_symbol.text_input("NSE ticker", "RELIANCE")
-            label = col_label.text_input("Company label (optional)", "")
-            submitted = st.form_submit_button("Add to watchlist", type="primary")
-        if submitted:
-            try:
-                db_add_watch(normalize_symbol(raw_symbol), label.strip())
-                st.success("Ticker saved to your watchlist.")
-                st.rerun()
-            except ValueError as exc:
-                st.error(str(exc))
+        names = db_get_watchlist_names()
+        if not names:
+            st.info("No watchlists exist. Create your first watchlist below.")
+        current_name = st.session_state.get("sv_selected_watchlist", names[0] if names else "Watchlist 1")
+        if current_name not in names and names:
+            current_name = names[0]
+        top_left, top_right = st.columns([2.2, 1.0], gap="medium")
+        with top_left:
+            selected_name = st.selectbox("Watchlist", names, index=names.index(current_name) if current_name in names else 0, key="sv_watchlist_picker") if names else "Watchlist 1"
+            st.session_state.sv_selected_watchlist = selected_name
+        with top_right:
+            st.caption(f"{len(names)} / 20 lists")
+        with st.expander("Manage watchlists", expanded=False):
+            with st.form("sv_create_watchlist_form"):
+                new_name = st.text_input("Create new watchlist", placeholder="e.g. Defence stocks")
+                create_clicked = st.form_submit_button("Create watchlist")
+            if create_clicked:
+                try:
+                    db_create_watchlist(new_name)
+                    st.session_state.sv_selected_watchlist = new_name.strip()
+                    st.session_state.sv_watchlist_picker = new_name.strip()
+                    st.success("Watchlist created.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+            if names:
+                with st.form("sv_rename_watchlist_form"):
+                    rename_to = st.text_input("Rename selected watchlist", value=selected_name)
+                    rename_clicked = st.form_submit_button("Save name")
+                if rename_clicked:
+                    try:
+                        db_rename_watchlist(selected_name, rename_to)
+                        st.session_state.sv_selected_watchlist = rename_to.strip()
+                        st.session_state.sv_watchlist_picker = rename_to.strip()
+                        st.success("Watchlist renamed.")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+                if st.button("Delete selected watchlist", key="sv_delete_watchlist"):
+                    try:
+                        db_delete_watchlist(selected_name)
+                        remaining = db_get_watchlist_names()
+                        st.session_state.sv_selected_watchlist = remaining[0]
+                        st.session_state.sv_watchlist_picker = remaining[0]
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
 
-        watch = db_get_watchlist()
+        st.markdown("### Search & add")
+        add_left, add_right = st.columns([3, 1])
+        with add_left:
+            add_query = st.text_input("Search & add", placeholder="Company name or ticker", key="sv_watch_add_query")
+        with add_right:
+            st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
+            st.caption(f"{len(db_get_watchlist(selected_name)) if names else 0} / 100 stocks")
+        if add_query.strip():
+            candidates = build_live_search_options(add_query)
+            companies = [o for o in candidates if o.get("type") == "company"][:8]
+            if companies:
+                choice_labels = [f"{o['label']} · {o['subtitle']}" for o in companies]
+                chosen_label = st.selectbox("Matching stocks", choice_labels, key="sv_watch_add_match")
+                chosen = companies[choice_labels.index(chosen_label)]
+                if st.button("＋ Add selected stock", key="sv_watch_add_selected", type="primary"):
+                    try:
+                        db_add_watch(normalize_symbol(chosen["symbol"]), chosen["label"], selected_name)
+                        st.toast(f"{chosen['label']} added to {selected_name}", icon="✅")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+            elif st.button("Add ticker", key="sv_watch_add_ticker"):
+                try:
+                    symbol = normalize_symbol(add_query)
+                    db_add_watch(symbol, symbol.replace(".NS", ""), selected_name)
+                    st.success("Stock added.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+
+        watch = db_get_watchlist(selected_name) if names else pd.DataFrame()
         if watch.empty:
-            empty_state("Your watchlist is empty. Add your first ticker above.")
+            empty_state("This watchlist is empty. Search for a company or ticker above to add stocks.")
         else:
-            rows = []
-            for _, item in watch.iterrows():
+            sort_col, direction_col, exchange_col = st.columns([2, 1.5, 1.2])
+            sort_by = sort_col.selectbox("Sort by", ["Default", "% Change", "Alphabetically", "Last traded price"], key="sv_watch_sort_by")
+            direction_options = {"% Change": ["Low to high", "High to low"], "Alphabetically": ["A to Z", "Z to A"], "Last traded price": ["Low to high", "High to low"], "Default": ["Newest first", "Oldest first"]}
+            direction = direction_col.selectbox("Order", direction_options[sort_by], key="sv_watch_sort_direction")
+            exchange_filter = exchange_col.selectbox("Exchange", ["All", "NSE", "BSE"], key="sv_watch_exchange_filter")
+            stock_rows = []
+            progress = st.progress(0.0)
+            for idx, item in watch.iterrows():
                 symbol = str(item.symbol)
-                history = get_history(symbol, "5d")
-                last = float(history.Close.iloc[-1]) if not history.empty else np.nan
-                change = float(last / history.Close.iloc[-2] - 1) if len(history) > 1 and history.Close.iloc[-2] else np.nan
-                rec_view = recommendation_for_stock(get_history(symbol, "1y"))
-                rows.append({"Ticker": symbol.replace(".NS", ""), "Label": item.label, "Last close": last, "Daily move": change, "AI view": rec_view.get("action", "—"), "Entry": rec_view.get("entry", np.nan), "Target": rec_view.get("target", np.nan), "Exit / stop": rec_view.get("stop", np.nan)})
-            st.dataframe(
-                pd.DataFrame(rows),
-                width="stretch",
-                hide_index=True,
-                column_config={
-                    "Last close": st.column_config.NumberColumn(format="₹%.2f"),
-                    "Daily move": st.column_config.NumberColumn(format="%.2%"),
-                    "Entry": st.column_config.NumberColumn(format="₹%.2f"),
-                    "Target": st.column_config.NumberColumn(format="₹%.2f"),
-                    "Exit / stop": st.column_config.NumberColumn(format="₹%.2f"),
-                },
-            )
-            removal = st.selectbox("Select a ticker to remove", watch.symbol.tolist(), format_func=lambda value: value.replace(".NS", ""))
-            if st.button("Remove selected ticker"):
-                db_remove_watch(removal)
-                st.rerun()
+                if exchange_filter == "NSE" and not symbol.endswith(".NS"):
+                    continue
+                if exchange_filter == "BSE" and not symbol.endswith(".BO"):
+                    continue
+                hist = get_history(symbol, "5d")
+                last = float(hist.Close.iloc[-1]) if not hist.empty else np.nan
+                prev = float(hist.Close.iloc[-2]) if len(hist) > 1 else np.nan
+                delta = last - prev if np.isfinite(last) and np.isfinite(prev) else np.nan
+                change = last / prev - 1 if np.isfinite(last) and np.isfinite(prev) and prev else np.nan
+                stock_rows.append({"symbol": symbol, "label": str(item.label or symbol), "last": last, "delta": delta, "change": change, "exchange": "BSE" if symbol.endswith(".BO") else "NSE", "added_at": str(item.added_at)})
+                progress.progress((len(stock_rows)) / max(1, len(watch)))
+            progress.empty()
+            if sort_by == "% Change":
+                stock_rows.sort(key=lambda x: (np.nan_to_num(x["change"], nan=-999), x["label"]), reverse=direction == "High to low")
+            elif sort_by == "Alphabetically":
+                stock_rows.sort(key=lambda x: x["label"].lower(), reverse=direction == "Z to A")
+            elif sort_by == "Last traded price":
+                stock_rows.sort(key=lambda x: np.nan_to_num(x["last"], nan=-1), reverse=direction == "High to low")
+            elif direction == "Oldest first":
+                stock_rows.reverse()
+
+            for row in stock_rows:
+                left, middle, right = st.columns([4.8, 1.4, 0.85], vertical_alignment="center")
+                with left:
+                    st.markdown(f"<div class='sv-watch-symbol'>{row['label']}</div><div class='sv-watch-exchange'>{row['exchange']}</div>", unsafe_allow_html=True)
+                with middle:
+                    color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["red"]
+                    st.markdown(f"<div class='sv-watch-price'>{inr(row['last'])}</div><div class='sv-watch-change' style='color:{color}'>{inr(row['delta'])} ({pct(row['change'])})</div>", unsafe_allow_html=True)
+                with right:
+                    if st.button("Open", key="sv_watch_open_" + _slug(row["symbol"])):
+                        st.session_state.sv_global_symbol = row["symbol"].replace(".NS", "").replace(".BO", "")
+                        st.session_state.sv_page = "Explore Stocks"
+                        st.session_state.sv_primary_tab = "Stocks"
+                        st.rerun()
+                st.markdown("<div style='border-bottom:1px solid #2c394b;margin:2px 0'></div>", unsafe_allow_html=True)
+            remove_options = [row["symbol"] for row in stock_rows]
+            if remove_options:
+                remove_symbol = st.selectbox("Remove stock", remove_options, format_func=lambda x: x.replace(".NS", "").replace(".BO", ""), key="sv_watch_remove_symbol")
+                if st.button("Remove selected stock", key="sv_watch_remove_button"):
+                    db_remove_watch(remove_symbol, selected_name)
+                    st.rerun()
 
     with alert_tab:
         section("Create a threshold alert", "Alerts are evaluated when you open or refresh this page.")
@@ -3307,6 +3583,17 @@ elif page == "Settings":
         f"<div class='sv-kpi-note'>No broker order placement or visitor credential collection.</div></div>",
         unsafe_allow_html=True,
     )
+    st.markdown("### Display preferences")
+    st.selectbox(
+        "Amount units",
+        ["Cr", "Mn", "Bn"],
+        key="sv_display_unit",
+        format_func=lambda x: {"Cr": "Crore (Cr)", "Mn": "Million (Mn)", "Bn": "Billion (Bn)"}[x],
+        help="Changes display units for large financial values across the app. Calculations remain unchanged.",
+        on_change=lambda: save_display_unit(st.session_state.get("sv_display_unit", "Cr")),
+    )
+    st.caption("The selected unit is saved and applied throughout the application.")
+    st.markdown("---")
     st.markdown("### Market data provider")
     st.write(
         "Yahoo Finance through yfinance is an unofficial access route. Quotes and fundamentals may be delayed, incomplete, rate-limited or unavailable. It is not represented as a guaranteed live NSE feed. Intraday 5-minute history may be limited. The Nifty India Defence selection currently uses the MODEFENCE ETF as an explicitly labelled proxy, not the official index value."
@@ -3363,8 +3650,4 @@ st.markdown(
     "<span>STOCKVISION AI · INDIAN EQUITY RESEARCH</span>"
     "<span>Public data mode · Research only · Verify source data before acting</span></div>",
     unsafe_allow_html=True,
-)
-st.caption(
-    "This application is for informational and educational research only. "
-    "It is not investment advice, a solicitation, or a broker trading system."
 )
