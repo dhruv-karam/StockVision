@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.20.0"
+APP_VERSION = "4.21.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -250,6 +250,85 @@ _LIVE_SEARCH_DIR.mkdir(parents=True, exist_ok=True)
 (_LIVE_SEARCH_DIR / "index.html").write_text(_LIVE_SEARCH_HTML, encoding="utf-8")
 sv_live_search_component = components.declare_component("stockvision_live_search", path=str(_LIVE_SEARCH_DIR))
 
+
+# Drag-and-drop pinned-index manager. The iframe returns an ordered list only
+# after a user drop, and a separate remove action for the remove control.
+_INDEX_ORDER_HTML = r'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}
+*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent;color:#e9eff7;overflow:hidden}
+.wrap{width:100%;padding:2px 1px 4px}.hint{font-size:11px;color:#91a0b4;margin:0 0 10px;line-height:1.45}
+.list{display:flex;flex-direction:column;gap:7px}.item{display:flex;align-items:center;gap:11px;min-height:44px;padding:7px 10px;border:1px solid #2c394b;border-radius:10px;background:#141c28;transition:border-color .12s,background .12s}
+.item.dragging{opacity:.48;border-style:dashed}.item.drop-target{border-color:#3ac8a5;background:#1a2a36}
+.handle{width:22px;flex:0 0 22px;display:flex;align-items:center;justify-content:center;color:#91a0b4;font-size:19px;line-height:1;cursor:grab;touch-action:none;user-select:none}
+.handle:active{cursor:grabbing}.name{min-width:0;flex:1;font-size:13px;font-weight:750;letter-spacing:.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.remove{border:1px solid #39475a;background:#111a26;color:#aeb9c8;width:29px;height:29px;border-radius:8px;font-size:17px;line-height:1;cursor:pointer;display:grid;place-items:center}
+.remove:hover{border-color:#ef777d;color:#ef777d}.empty{border:1px dashed #39475a;border-radius:10px;padding:16px;color:#91a0b4;text-align:center;font-size:12px}
+</style></head><body><div class="wrap"><div class="hint">Drag a row by its grip to change the dashboard order. The homepage and ticker follow this order.</div><div class="list" id="list"></div></div>
+<script>
+(function(){
+ const list=document.getElementById('list');let items=[];let dragFrom=-1;let argsItems=[];
+ function send(value){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:value,dataType:'json'},'*')}
+ function setHeight(){const h=Math.max(58,Math.min(520,document.querySelector('.wrap').getBoundingClientRect().height+6));window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:h},'*')}
+ function eventId(){return String(Date.now())+'-'+Math.random().toString(16).slice(2)}
+ function commitOrder(from,targetIndex,after){if(from<0||targetIndex<0||from>=items.length||targetIndex>=items.length)return;const next=items.slice();const moved=next.splice(from,1)[0];let insertAt=targetIndex+(after?1:0);if(from<insertAt)insertAt--;insertAt=Math.max(0,Math.min(insertAt,next.length));next.splice(insertAt,0,moved);if(JSON.stringify(next)===JSON.stringify(items))return;items=next;render();send({action:'reorder',items:items.slice(),event_id:eventId()})}
+ function render(){list.innerHTML='';if(!items.length){const e=document.createElement('div');e.className='empty';e.textContent='No indices are pinned.';list.appendChild(e);requestAnimationFrame(setHeight);return}
+  items.forEach((name,index)=>{const row=document.createElement('div');row.className='item';row.dataset.index=String(index);row.draggable=true;
+   const handle=document.createElement('span');handle.className='handle';handle.textContent='⠿';handle.title='Drag to reorder';handle.setAttribute('aria-label','Drag to reorder');
+   const title=document.createElement('span');title.className='name';title.textContent=name;
+   const remove=document.createElement('button');remove.className='remove';remove.type='button';remove.textContent='×';remove.title='Unpin index';remove.setAttribute('aria-label','Unpin '+name);
+   remove.addEventListener('click',()=>send({action:'remove',name:name,event_id:eventId()}));
+   row.append(handle,title,remove);
+   row.addEventListener('dragstart',e=>{dragFrom=index;row.classList.add('dragging');e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',String(index))}catch(_){}});
+   row.addEventListener('dragend',()=>{dragFrom=-1;document.querySelectorAll('.item').forEach(x=>x.classList.remove('dragging','drop-target'))});
+   row.addEventListener('dragover',e=>{e.preventDefault();row.classList.add('drop-target')});
+   row.addEventListener('dragleave',()=>row.classList.remove('drop-target'));
+   row.addEventListener('drop',e=>{e.preventDefault();row.classList.remove('drop-target');let from=dragFrom;if(from<0){try{from=Number(e.dataTransfer.getData('text/plain'))}catch(_){}}const rect=row.getBoundingClientRect();const after=e.clientY>rect.top+rect.height/2;commitOrder(from,index,after)});
+   handle.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')return;dragFrom=index;handle.setPointerCapture(e.pointerId);row.classList.add('dragging')});
+   handle.addEventListener('pointermove',e=>{if(dragFrom<0||e.pointerType==='mouse')return;const target=document.elementFromPoint(e.clientX,e.clientY);const targetRow=target&&target.closest('.item');document.querySelectorAll('.item').forEach(x=>x.classList.toggle('drop-target',x===targetRow))});
+   handle.addEventListener('pointerup',e=>{if(dragFrom<0||e.pointerType==='mouse')return;const target=document.elementFromPoint(e.clientX,e.clientY);const targetRow=target&&target.closest('.item');const to=targetRow?Number(targetRow.dataset.index):-1;const rect=targetRow?targetRow.getBoundingClientRect():null;const after=!!(rect&&e.clientY>rect.top+rect.height/2);const from=dragFrom;dragFrom=-1;document.querySelectorAll('.item').forEach(x=>x.classList.remove('dragging','drop-target'));if(to>=0)commitOrder(from,to,after)});
+   handle.addEventListener('pointercancel',()=>{dragFrom=-1;document.querySelectorAll('.item').forEach(x=>x.classList.remove('dragging','drop-target'))});
+   list.appendChild(row);
+  });requestAnimationFrame(setHeight)
+ }
+ window.addEventListener('message',e=>{const d=e.data||{};if(d.type!=='streamlit:render')return;const a=d.args||{};const next=Array.isArray(a.items)?a.items.map(String):[];if(JSON.stringify(next)!==JSON.stringify(argsItems)){argsItems=next.slice();items=next.slice();render()}});
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');render();
+})();
+</script></body></html>'''
+_INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(Path(__import__("tempfile").gettempdir()) / "stockvision_index_order_component")))
+_INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
+(_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
+sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Quote-aware dropdown used by the market heatmap index picker. Positive and
+# negative price movement is styled independently in every option row.
+_INDEX_QUOTE_SELECT_HTML = r'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:transparent;color:#e9eff7;overflow:hidden}
+.wrap{position:relative;width:100%;padding:1px 0 3px}.trigger{width:100%;min-height:44px;border:1px solid #3b4657;border-radius:10px;background:#141c28;color:#e9eff7;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 13px;text-align:left;font:inherit;cursor:pointer}
+.trigger:hover,.trigger.open{border-color:#3ac8a5}.trigger-main{min-width:0;display:flex;align-items:center;gap:13px;flex-wrap:wrap}.trigger-name{font-size:13px;font-weight:800;white-space:nowrap}.trigger-value{font:700 13px 'DM Mono',monospace;white-space:nowrap}.trigger-change{font:600 12px 'DM Mono',monospace;white-space:nowrap}.positive{color:#32b58d!important}.negative{color:#ef777d!important}.neutral{color:#91a0b4!important}.caret{color:#91a0b4;font-size:14px;flex:0 0 auto}
+.menu{display:none;position:relative;margin-top:6px;z-index:20;max-height:244px;overflow:auto;border:1px solid #39475a;border-radius:10px;background:#101722;box-shadow:0 12px 30px rgba(0,0,0,.42)}.menu.open{display:block}.search{position:sticky;top:0;width:100%;height:38px;border:0;border-bottom:1px solid #293648;background:#141c28;color:#e9eff7;padding:0 12px;font:12px Manrope,Arial,sans-serif;outline:none}.option{width:100%;display:grid;grid-template-columns:minmax(120px,1.1fr) minmax(90px,.8fr) minmax(150px,1.2fr);gap:10px;align-items:center;padding:10px 12px;border:0;border-bottom:1px solid #202c3b;background:transparent;color:#e9eff7;text-align:left;cursor:pointer;font:inherit}.option:last-child{border-bottom:0}.option:hover,.option.active{background:#1b2938}.option-name{font-size:12px;font-weight:750;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.option-value{font:650 12px 'DM Mono',monospace;text-align:right;white-space:nowrap}.option-change{font:600 11px 'DM Mono',monospace;text-align:right;white-space:nowrap}.empty{padding:12px;color:#91a0b4;font-size:12px}
+@media(max-width:640px){.option{grid-template-columns:minmax(0,1fr) auto;gap:5px}.option-name{grid-column:1}.option-value{grid-column:2;grid-row:1}.option-change{grid-column:1/3;text-align:left}}
+</style></head><body><div class="wrap"><button class="trigger" id="trigger" type="button"><span class="trigger-main" id="selected"></span><span class="caret">▾</span></button><div class="menu" id="menu"><input class="search" id="search" placeholder="Search index" autocomplete="off"><div id="options"></div></div></div>
+<script>
+(function(){const trigger=document.getElementById('trigger'),selected=document.getElementById('selected'),menu=document.getElementById('menu'),search=document.getElementById('search'),list=document.getElementById('options');let options=[],value='',open=false;
+ function send(v){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:v,dataType:'json'},'*')}
+ function height(){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:open?300:54},'*')}
+ function makeSpan(cls,txt){const x=document.createElement('span');x.className=cls;x.textContent=txt||'';return x}
+ function selectedRow(){selected.innerHTML='';const item=options.find(x=>x.name===value);if(!item){selected.append(makeSpan('trigger-name','Choose index'));return}selected.append(makeSpan('trigger-name',item.name));selected.append(makeSpan('trigger-value '+(item.direction||'neutral'),item.last||'—'));selected.append(makeSpan('trigger-change '+(item.direction||'neutral'),item.change_text||'Quote unavailable'))}
+ function renderOptions(){list.innerHTML='';const q=search.value.trim().toLowerCase();const matched=options.filter(x=>!q||String(x.name).toLowerCase().includes(q));if(!matched.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='No matching indices';list.append(empty);return}matched.forEach(item=>{const row=document.createElement('button');row.type='button';row.className='option'+(item.name===value?' active':'');row.append(makeSpan('option-name',item.name),makeSpan('option-value '+(item.direction||'neutral'),item.last||'—'),makeSpan('option-change '+(item.direction||'neutral'),item.change_text||'Quote unavailable'));row.addEventListener('click',()=>{value=item.name;selectedRow();open=false;menu.classList.remove('open');trigger.classList.remove('open');height();send(value)});list.append(row)})}
+ trigger.addEventListener('click',()=>{open=!open;menu.classList.toggle('open',open);trigger.classList.toggle('open',open);if(open){search.value='';renderOptions();search.focus()}height()});search.addEventListener('input',renderOptions);document.addEventListener('mousedown',e=>{if(!e.target.closest('.wrap')&&open){open=false;menu.classList.remove('open');trigger.classList.remove('open');height()}});search.addEventListener('keydown',e=>{if(e.key==='Escape'){open=false;menu.classList.remove('open');trigger.classList.remove('open');height()}});
+ window.addEventListener('message',e=>{const d=e.data||{};if(d.type!=='streamlit:render')return;const a=d.args||{};options=Array.isArray(a.options)?a.options:[];value=String(a.selected||'');selectedRow();if(open)renderOptions();height()});window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
+})();
+</script></body></html>'''
+_INDEX_QUOTE_SELECT_DIR = Path(os.getenv("STOCKVISION_INDEX_QUOTE_COMPONENT_DIR", str(Path(__import__("tempfile").gettempdir()) / "stockvision_index_quote_component")))
+_INDEX_QUOTE_SELECT_DIR.mkdir(parents=True, exist_ok=True)
+(_INDEX_QUOTE_SELECT_DIR / "index.html").write_text(_INDEX_QUOTE_SELECT_HTML, encoding="utf-8")
+sv_index_quote_select_component = components.declare_component("stockvision_index_quote_select", path=str(_INDEX_QUOTE_SELECT_DIR))
+
 DEFAULT_UNIVERSE = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS",
     "INFY.NS", "ITC.NS", "SBIN.NS", "LT.NS", "BHARTIARTL.NS",
@@ -450,7 +529,7 @@ html,body,[class*="css"] {{ font-family:'Manrope',sans-serif; }}
 [data-testid="stHeader"] {{ background:transparent; }}
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] {{ display:none !important; width:0 !important; min-width:0 !important; }}
 [data-testid="stAppViewContainer"] > .main {{ margin-left:0 !important; }}
-.block-container {{ max-width:1640px; padding-top:1.35rem; padding-bottom:3.3rem; }}
+.block-container {{ max-width:1640px; padding-top:3.8rem!important; padding-bottom:3.3rem; }}
 h1,h2,h3,h4 {{ color:var(--sv-text)!important; font-family:'Manrope',sans-serif!important; letter-spacing:-.035em; }}
 h1 {{ font-size:1.95rem!important; font-weight:800!important; }}
 h2 {{ font-size:1.25rem!important; font-weight:800!important; }}
@@ -460,6 +539,19 @@ p,label {{ color:var(--sv-text); }}
 [data-testid="stMetricLabel"] p {{ color:var(--sv-muted)!important; font-size:.68rem!important; font-weight:800!important; letter-spacing:.08em; text-transform:uppercase; }}
 [data-testid="stMetricValue"] {{ font-family:'DM Mono',monospace; font-size:1.45rem!important; font-weight:500; letter-spacing:-.035em; }}
 [data-testid="stMetricDelta"] {{ font-family:'DM Mono',monospace; font-size:.76rem!important; }}
+.sv-benchmark-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:15px 17px;min-height:106px;box-sizing:border-box;}}
+.sv-benchmark-label {{color:var(--sv-muted);font-size:.66rem;font-weight:850;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
+.sv-benchmark-value {{font-family:'DM Mono',monospace;font-size:1.43rem;font-weight:750;letter-spacing:-.035em;line-height:1.25;margin-top:8px;}}
+.sv-benchmark-value.positive {{color:#32B58D}} .sv-benchmark-value.negative {{color:#EF777D}} .sv-benchmark-value.neutral {{color:var(--sv-muted)}}
+.sv-benchmark-delta {{display:inline-flex;align-items:center;gap:4px;border-radius:20px;padding:2px 7px;margin-top:7px;font:600 .68rem 'DM Mono',monospace;}}
+.sv-benchmark-delta.positive {{color:#7BE0BB;background:rgba(50,181,141,.13)}} .sv-benchmark-delta.negative {{color:#F28B98;background:rgba(239,119,125,.13)}} .sv-benchmark-delta.neutral {{color:var(--sv-muted);background:var(--sv-surface2)}}
+.sv-compare-heading {{font-size:.68rem;color:var(--sv-muted);font-weight:850;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px}}
+.sv-compare-card {{min-height:100%;background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:10px 12px}}
+.sv-compare-card [data-testid="stSelectbox"] {{margin:0}}
+.sv-compare-card [data-testid="stSelectbox"] label {{display:none}}
+.sv-compare-card [data-baseweb="select"] > div {{background:var(--sv-surface2);border-color:var(--sv-border);border-radius:9px}}
+[data-testid="stVerticalBlockBorderWrapper"]:has(div[class*="st-key-sv_index_compare_slot_"]) {{background:var(--sv-surface)!important;border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:10px 12px!important;}}
+.sv-market-ticker-fixed {{position:fixed!important;top:0!important;left:0!important;right:0!important;width:100vw!important;height:36px!important;z-index:999999!important;overflow:hidden!important;border-radius:0!important;border-left:0!important;border-right:0!important;background:#111a26!important;opacity:1!important;filter:none!important;backdrop-filter:none!important;}}
 div[class*="st-key-sv_home_edit_indices_tile"] button {{
  width:100%!important;min-height:106px!important;height:106px!important;box-sizing:border-box!important;
  display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;
@@ -506,9 +598,16 @@ div[class*="st-key-sv_market_region_"] button[kind="primary"] {{color:#159fe0!im
 div[class*="st-key-sv_market_filter_"] button {{min-height:2.25rem;border-radius:24px!important;border:1px solid #148fca!important;background:transparent!important;color:var(--sv-text)!important;font-size:.84rem!important;font-weight:650!important;}}
 div[class*="st-key-sv_market_filter_"] button[kind="primary"] {{background:#079fe3!important;border-color:#079fe3!important;color:#fff!important;}}
 div[class*="st-key-sv_market_index_back"] button {{min-height:2.5rem;border:0!important;background:transparent!important;font-size:1.5rem!important;padding:0 .25rem!important;}}
-div[class*="st-key-sv_market_pin_row_"] button {{min-height:2rem;border:0!important;background:transparent!important;color:#159fe0!important;font-size:1.05rem!important;padding:0 .25rem!important;}}
+div[class*="st-key-sv_market_pin_row_"] button {{min-height:2.15rem!important;min-width:2.15rem!important;width:2.15rem!important;padding:0!important;border-radius:8px!important;background:transparent!important;border:1px solid var(--sv-border)!important;color:var(--sv-muted)!important;}}
+div[class*="st-key-sv_market_pin_row_"] button[kind="primary"] {{color:#3AC8A5!important;border-color:#3AC8A5!important;background:rgba(58,200,165,.10)!important;}}
+div[class*="st-key-sv_market_pin_row_"] button p {{font-size:0!important;}}
+div[class*="st-key-sv_market_pin_row_"] button span[aria-hidden="true"] {{font-size:1.1rem!important;}}
 div[class*="st-key-sv_market_index_search"] input {{min-height:3rem!important;border-radius:22px!important;padding-left:15px!important;font-size:1rem!important;}}
 div[class*="st-key-sv_market_pin_move_"] button,div[class*="st-key-sv_market_pin_remove_"] button {{min-height:1.9rem;padding:0 .35rem!important;}}
+
+
+.sv-compare-heading {{margin-bottom:8px;}}
+.sv-market-ticker-fixed .sv-ticker-item {{min-width:245px;}}
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
 .sv-brand span {{ color:var(--sv-accent); }}
@@ -1315,16 +1414,17 @@ def get_index_quote_summary(symbol: str) -> tuple[float | None, float | None, fl
 
 
 def render_market_index_ticker_ribbon() -> None:
-    """Render a thin continuously scrolling ticker for the first four homepage pins."""
+    """Render a crisp, fixed top ribbon on every app page using the first four homepage pins."""
     pinned_names = get_dashboard_index_preferences()
     items = pinned_names[:4]
     if not items:
-        return
+        items = DASHBOARD_INDEX_DEFAULTS[:4]
 
     ticker_items: list[str] = []
     for name in items:
         symbol = INDEXES.get(name)
         latest, change, percent = get_index_quote_summary(symbol or "")
+        safe_name = (str(name).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
         if latest is None:
             value_text, change_text, change_class = "—", "Quote unavailable", "neutral"
         else:
@@ -1336,8 +1436,8 @@ def render_market_index_ticker_ribbon() -> None:
                 change_class = "positive" if change >= 0 else "negative"
         ticker_items.append(
             f"<div class='sv-ticker-item'>"
-            f"<span class='sv-ticker-name'>{name}</span>"
-            f"<strong class='sv-ticker-value'>{value_text}</strong>"
+            f"<span class='sv-ticker-name'>{safe_name}</span>"
+            f"<strong class='sv-ticker-value {change_class}'>{value_text}</strong>"
             f"<span class='sv-ticker-change {change_class}'>{change_text}</span>"
             f"</div>"
         )
@@ -1345,25 +1445,159 @@ def render_market_index_ticker_ribbon() -> None:
     track = "".join(ticker_items)
     st.markdown(
         "<style>"
-        ".sv-market-ticker{height:36px;width:100%;overflow:hidden;position:sticky;top:0;z-index:999;"
-        "border:1px solid var(--sv-border);border-radius:8px;background:var(--sv-surface);"
-        "margin:0 0 12px;padding:0;}"
-        ".sv-market-ticker-track{display:flex;align-items:center;height:100%;width:max-content;"
-        "animation:svTickerMove 46s linear infinite;}"
+        ".block-container{padding-top:3.8rem!important;}"
+        ".sv-market-ticker{height:36px;width:100vw;position:fixed;top:0;left:0;right:0;z-index:999999;"
+        "overflow:hidden;border:1px solid #2c394b;border-left:0;border-right:0;border-radius:0;"
+        "background:#111a26;box-shadow:0 2px 8px rgba(0,0,0,.28);opacity:1;filter:none;backdrop-filter:none;margin:0;padding:0;}"
+        ".sv-market-ticker-track{display:flex;align-items:center;height:100%;width:max-content;animation:svTickerMove 68s linear infinite;}"
         ".sv-market-ticker:hover .sv-market-ticker-track{animation-play-state:paused;}"
-        ".sv-ticker-item{height:100%;display:flex;align-items:center;gap:10px;white-space:nowrap;"
-        "padding:0 18px;border-right:1px solid var(--sv-border);min-width:230px;}"
-        ".sv-ticker-name{font-size:.62rem;font-weight:850;letter-spacing:.07em;color:var(--sv-muted);text-transform:uppercase;}"
-        ".sv-ticker-value{font-family:'DM Mono',monospace;font-size:.77rem;font-weight:700;color:var(--sv-text);}"
-        ".sv-ticker-change{font-family:'DM Mono',monospace;font-size:.65rem;}"
-        ".sv-ticker-change.positive{color:#32B58D;} .sv-ticker-change.negative{color:#E36A80;}"
-        ".sv-ticker-change.neutral{color:var(--sv-muted);}"
+        ".sv-ticker-item{height:100%;display:flex;align-items:center;gap:12px;white-space:nowrap;padding:0 20px;"
+        "border-right:1px solid #2c394b;min-width:245px;}"
+        ".sv-ticker-name{font-size:.69rem;font-weight:850;letter-spacing:.055em;color:#c0ccda;text-transform:uppercase;}"
+        ".sv-ticker-value{font-family:'DM Mono',monospace;font-size:.78rem;font-weight:750;}"
+        ".sv-ticker-value.positive{color:#32B58D}.sv-ticker-value.negative{color:#EF777D}.sv-ticker-value.neutral{color:#91A0B4}"
+        ".sv-ticker-change{font-family:'DM Mono',monospace;font-size:.69rem;font-weight:650;}"
+        ".sv-ticker-change.positive{color:#32B58D}.sv-ticker-change.negative{color:#EF777D}.sv-ticker-change.neutral{color:#91A0B4}"
         "@keyframes svTickerMove{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}"
         "@media(prefers-reduced-motion:reduce){.sv-market-ticker-track{animation:none;}}"
         "</style>"
-        f"<div class='sv-market-ticker' aria-label='Market index ticker'><div class='sv-market-ticker-track'>{track}{track}</div></div>",
+        f"<div class='sv-market-ticker sv-market-ticker-fixed' aria-label='Market index ticker'><div class='sv-market-ticker-track'>{track}{track}</div></div>",
         unsafe_allow_html=True,
     )
+
+
+def render_index_quote_selector(options: list[dict[str, str]], selected: str, key: str) -> str:
+    """Render quote dropdown whose gains/losses remain individually colour-coded."""
+    result = sv_index_quote_select_component(
+        options=options, selected=selected, key=key, default=selected, height=54,
+    )
+    names = {str(item.get("name", "")) for item in options}
+    return str(result) if isinstance(result, str) and result in names else selected
+
+
+def process_dashboard_pin_order_event(event: Any, current_pins: list[str]) -> bool:
+    """Apply one drag/drop or remove event, with duplicate-event protection."""
+    if not isinstance(event, dict):
+        return False
+    event_id = str(event.get("event_id", ""))
+    if not event_id or st.session_state.get("sv_pin_order_last_event_id") == event_id:
+        return False
+    st.session_state["sv_pin_order_last_event_id"] = event_id
+    action = event.get("action")
+    if action == "reorder":
+        candidate = [str(name) for name in event.get("items", [])]
+        if len(candidate) == len(current_pins) and len(set(candidate)) == len(candidate) and set(candidate) == set(current_pins):
+            if candidate != current_pins:
+                save_dashboard_index_preferences(candidate)
+                return True
+    elif action == "remove":
+        name = str(event.get("name", ""))
+        if name in current_pins:
+            ok, _message = toggle_dashboard_index_pin(name)
+            return bool(ok)
+    return False
+
+
+def render_market_performance_comparison() -> None:
+    """Render three premium index comparison selectors and the comparison chart."""
+    panel("Market performance", "Compare up to three indices. The chart shows percentage change and actual index points on hover.")
+    all_comparable = [
+        name for group in INDEX_CATALOG.values() for name, symbol in group.items()
+        if symbol and "OFFICIAL INDEX" not in name.upper()
+    ]
+    defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT"] if name in all_comparable]
+    legacy = st.session_state.get("sv_overview_selected_indices", defaults)
+    if not isinstance(legacy, list):
+        legacy = defaults
+    slot_keys = [f"sv_index_compare_slot_{i}" for i in range(1, 4)]
+    for i, key in enumerate(slot_keys):
+        if key not in st.session_state:
+            st.session_state[key] = legacy[i] if i < len(legacy) and legacy[i] in all_comparable else (defaults[i] if i < len(defaults) else "")
+
+    compare_columns = st.columns(3, gap="small")
+    selected_slots: list[str] = []
+    for i, (column, key) in enumerate(zip(compare_columns, slot_keys)):
+        current_value = st.session_state.get(key, "")
+        other_values = {
+            st.session_state.get(other_key)
+            for other_key in slot_keys if other_key != key
+            and st.session_state.get(other_key) in all_comparable
+        }
+        options = [""] + [name for name in all_comparable if name not in other_values]
+        if current_value not in options:
+            current_value = ""
+            st.session_state[key] = ""
+        with column:
+            with st.container(border=True):
+                st.markdown(f"<div class='sv-compare-heading'>Comparison {i + 1}</div>", unsafe_allow_html=True)
+                value = st.selectbox(
+                    f"Comparison index {i + 1}", options=options,
+                    index=options.index(current_value), key=key,
+                    format_func=lambda item: "Select an index" if not item else item,
+                    label_visibility="collapsed",
+                )
+                selected_slots.append(value)
+
+    selected_indexes = [name for name in selected_slots if name in all_comparable]
+    st.session_state["sv_overview_selected_indices"] = selected_indexes
+    overview_period = st.radio(
+        "Comparison period", ["1M", "3M", "6M", "1Y", "3Y", "5Y"],
+        index=3, horizontal=True, key="sv_index_performance_period",
+    )
+    overview_period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y"}
+    overview_returns: dict[str, pd.Series] = {}
+    overview_points: dict[str, pd.Series] = {}
+    for index_name in selected_indexes:
+        index_ticker = INDEXES.get(index_name)
+        if not index_ticker:
+            continue
+        index_history = get_history(index_ticker, overview_period_map[overview_period])
+        if index_history is None or index_history.empty or "Close" not in index_history:
+            continue
+        close_points = pd.to_numeric(index_history["Close"], errors="coerce").dropna()
+        if len(close_points) > 1 and float(close_points.iloc[0]) != 0:
+            overview_points[index_name] = close_points
+            overview_returns[index_name] = (close_points / float(close_points.iloc[0]) - 1.0) * 100.0
+
+    if overview_returns:
+        comparison_fig = go.Figure()
+        palette = [C["blue"], C["red"], C["accent"]]
+        for trace_no, (index_name, return_series) in enumerate(overview_returns.items()):
+            points = overview_points[index_name].reindex(return_series.index)
+            comparison_fig.add_trace(go.Scatter(
+                x=return_series.index, y=return_series.values, customdata=points.to_numpy(),
+                name=index_name, mode="lines",
+                line=dict(color=palette[trace_no % len(palette)], width=2.5), connectgaps=False,
+                hovertemplate=("<b>%{fullData.name}</b><br>Date: %{x|%d %b %Y}<br>"
+                               "Index points: %{customdata:,.2f}<br>"
+                               "Period change: %{y:+.2f}%<extra></extra>"),
+            ))
+        comparison_fig.update_layout(
+            title=f"Index comparison · {overview_period} · actual index points + period change",
+            yaxis_title="Change from period start (%)", hovermode="x unified",
+            legend=dict(orientation="h", y=1.04, x=0),
+        )
+        comparison_fig.add_hline(y=0, line_dash="dot", line_color=C["muted"], opacity=0.65)
+        comparison_fig.update_yaxes(ticksuffix="%", zeroline=False, gridcolor=C["grid"])
+        render_chart(chart_layout(comparison_fig), width="stretch")
+        latest_rows = []
+        for index_name, values in overview_returns.items():
+            point_values = overview_points[index_name]
+            latest_rows.append({
+                "Index": index_name,
+                "Latest index points": float(point_values.iloc[-1]),
+                "Period change": float(values.iloc[-1]),
+                "Latest observation": pd.Timestamp(point_values.index[-1]).strftime("%d %b %Y"),
+            })
+        latest_summary = pd.DataFrame(latest_rows).sort_values("Period change", ascending=False)
+        st.dataframe(latest_summary, width="stretch", hide_index=True, column_config={
+            "Latest index points": st.column_config.NumberColumn(format="%,.2f"),
+            "Period change": st.column_config.NumberColumn(format="%+.2f%%"),
+        })
+    elif selected_indexes:
+        st.info("No price history was returned for the selected indices and period.")
+    else:
+        st.info("Choose up to three indices above to compare their performance.")
 
 
 def selected_period_return(frame: pd.DataFrame, period_label: str, previous_close: Any = np.nan) -> float:
@@ -3149,9 +3383,8 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         st.session_state.sv_page = "News & Sentiment"
 
 
-# The ticker is the first visible dashboard element: above global search and the masthead.
-if st.session_state.get("sv_page", "Market Dashboard") == "Market Dashboard":
-    render_market_index_ticker_ribbon()
+# The ticker is fixed at the top of the viewport and remains visible across every page.
+render_market_index_ticker_ribbon()
 
 control_cols = st.columns([3.0, 0.8], gap="medium")
 with control_cols[0]:
@@ -3295,125 +3528,45 @@ if page == "Market Dashboard":
     if dashboard_view == "Overview":
         st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
         section("Benchmark snapshot", "Your pinned indices, in pin order. Unavailable quotes are shown as missing rather than omitted.")
-        # Keep the edit tile in the original fourth-card position beside the
-        # first three benchmark cards. The remaining pinned indices follow it.
-        edit_tile_marker = "__SV_EDIT_HOMEPAGE_INDICES__"
-        snapshot_display_items = snapshot_names[:3] + [edit_tile_marker] + snapshot_names[3:]
+        # The edit tile is appended after every pinned card, never inserted into the grid.
+        snapshot_display_items = list(snapshot_names) + ["__SV_EDIT_HOMEPAGE_INDICES__"]
         for _row_start in range(0, len(snapshot_display_items), 4):
             _snapshot_columns = st.columns(4)
             for _offset, _index_name in enumerate(snapshot_display_items[_row_start:_row_start + 4]):
                 with _snapshot_columns[_offset]:
-                    if _index_name == edit_tile_marker:
+                    if _index_name == "__SV_EDIT_HOMEPAGE_INDICES__":
                         if st.button(
-                            "＋\nEdit indices",
-                            key="sv_home_edit_indices_tile",
-                            type="secondary",
-                            width="stretch",
+                            "＋\nEdit indices", key="sv_home_edit_indices_tile",
+                            type="secondary", width="stretch",
                             help="Choose and reorder the indices shown on the homepage",
                         ):
-                            # Use a separate navigation flag, not the radio widget's key.
                             st.session_state.sv_force_index_explorer = True
                             st.rerun()
                         continue
                     _ticker = INDEXES.get(_index_name)
                     _frame = get_history(_ticker, "5d") if _ticker else pd.DataFrame()
-                    if _frame is not None and not _frame.empty:
-                        _last = float(_frame.Close.iloc[-1])
-                        _prior = float(_frame.Close.iloc[-2]) if len(_frame) > 1 else np.nan
-                        _change = _last / _prior - 1 if np.isfinite(_prior) and _prior else np.nan
-                        st.metric(_index_name, nfmt(_last), pct(_change))
+                    if _frame is not None and not _frame.empty and "Close" in _frame:
+                        _close = pd.to_numeric(_frame["Close"], errors="coerce").dropna()
                     else:
-                        st.metric(_index_name, "—", "No provider data")
-    if dashboard_view == "Overview":
-        panel("Market performance", "Select indices to compare. The chart shows percentage change and the actual index points on hover.")
-        all_comparable = [
-            name for group in INDEX_CATALOG.values() for name, symbol in group.items()
-            if symbol and "OFFICIAL INDEX" not in name.upper()
-        ]
-        defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT"] if name in all_comparable]
-        # Older versions allowed more selections; trim their saved widget state
-        # before creating the constrained widget to avoid a Streamlit state error.
-        for _comparison_key in ("sv_overview_selected_indices", "sv_overview_index_select"):
-            _comparison_value = st.session_state.get(_comparison_key)
-            if isinstance(_comparison_value, list) and len(_comparison_value) > 3:
-                st.session_state[_comparison_key] = _comparison_value[:3]
-        _overview_default = st.session_state.get("sv_overview_selected_indices", defaults)
-        _overview_default = [name for name in _overview_default if name in all_comparable][:3]
-        selected_overview_indexes = st.multiselect(
-            "Search and select up to 3 indices to compare",
-            options=all_comparable,
-            default=_overview_default,
-            max_selections=3,
-            key="sv_overview_index_select",
-        )
-        st.session_state.sv_overview_selected_indices = selected_overview_indexes
-        overview_period = st.radio(
-            "Comparison period", ["1M", "3M", "6M", "1Y", "3Y", "5Y"],
-            index=3, horizontal=True, key="sv_overview_index_period",
-        )
-        overview_period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y"}
-        overview_returns: dict[str, pd.Series] = {}
-        overview_points: dict[str, pd.Series] = {}
-        for index_name in selected_overview_indexes:
-            index_ticker = INDEXES.get(index_name)
-            if not index_ticker:
-                continue
-            index_history = get_history(index_ticker, overview_period_map[overview_period])
-            if not index_history.empty and len(index_history) > 1:
-                close_points = pd.to_numeric(index_history["Close"], errors="coerce").dropna()
-                if len(close_points) > 1 and float(close_points.iloc[0]) != 0:
-                    overview_points[index_name] = close_points
-                    overview_returns[index_name] = (close_points / float(close_points.iloc[0]) - 1.0) * 100.0
-        if overview_returns:
-            # Plot percentage performance, but expose the actual index level in every
-            # hover tooltip so users can read both return and index points together.
-            comparison_fig = go.Figure()
-            palette = [C["blue"], C["red"], C["accent"], C["purple"], C["gold"], "#6CC5D9", "#B6A0E8", "#9BCB72"]
-            for trace_no, (index_name, return_series) in enumerate(overview_returns.items()):
-                points = overview_points[index_name].reindex(return_series.index)
-                comparison_fig.add_trace(go.Scatter(
-                    x=return_series.index,
-                    y=return_series.values,
-                    customdata=points.to_numpy(),
-                    name=index_name,
-                    mode="lines",
-                    line=dict(color=palette[trace_no % len(palette)], width=2.4),
-                    connectgaps=False,
-                    hovertemplate=(
-                        "<b>%{fullData.name}</b><br>"
-                        "Date: %{x|%d %b %Y}<br>"
-                        "Index points: %{customdata:,.2f}<br>"
-                        "Period change: %{y:+.2f}%<extra></extra>"
-                    ),
-                ))
-            comparison_fig.update_layout(
-                title=f"Index comparison · {overview_period} · actual index points + period change",
-                yaxis_title="Change from period start (%)",
-                hovermode="x unified",
-                legend=dict(orientation="h", y=1.04, x=0),
-            )
-            comparison_fig.add_hline(y=0, line_dash="dot", line_color=C["muted"], opacity=0.65)
-            comparison_fig.update_yaxes(ticksuffix="%", zeroline=False, gridcolor=C["grid"])
-            render_chart(chart_layout(comparison_fig), width="stretch")
-            latest_rows = []
-            for index_name, values in overview_returns.items():
-                point_values = overview_points[index_name]
-                latest_rows.append({
-                    "Index": index_name,
-                    "Latest index points": float(point_values.iloc[-1]),
-                    "Period change": float(values.iloc[-1]),
-                    "Latest observation": pd.Timestamp(point_values.index[-1]).strftime("%d %b %Y"),
-                })
-            latest_summary = pd.DataFrame(latest_rows).sort_values("Period change", ascending=False)
-            st.dataframe(latest_summary, width="stretch", hide_index=True, column_config={
-                "Latest index points": st.column_config.NumberColumn(format="%,.2f"),
-                "Period change": st.column_config.NumberColumn(format="%+.2f%%"),
-            })
-        elif selected_overview_indexes:
-            st.info("No price history was returned for the selected indices and period.")
-        else:
-            st.info("Select one or more indices to compare on the chart.")
-
+                        _close = pd.Series(dtype=float)
+                    if len(_close):
+                        _last = float(_close.iloc[-1])
+                        _prior = float(_close.iloc[-2]) if len(_close) > 1 else np.nan
+                        _change = (_last / _prior - 1.0) if np.isfinite(_prior) and _prior else np.nan
+                        _trend = "positive" if np.isfinite(_change) and _change >= 0 else "negative" if np.isfinite(_change) else "neutral"
+                        _delta_text = pct(_change) if np.isfinite(_change) else "Change unavailable"
+                        _arrow = "▲" if _trend == "positive" else "▼" if _trend == "negative" else ""
+                        _value_text = nfmt(_last)
+                    else:
+                        _trend, _delta_text, _arrow, _value_text = "neutral", "Quote unavailable", "", "—"
+                    st.markdown(
+                        f"<div class='sv-benchmark-card'>"
+                        f"<div class='sv-benchmark-label'>{_index_name}</div>"
+                        f"<div class='sv-benchmark-value {_trend}'>{_value_text}</div>"
+                        f"<div class='sv-benchmark-delta {_trend}'>{_arrow} {_delta_text}</div>"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
     elif dashboard_view == "Index performance":
         # Reference-style Market indices screen: region tabs, search, category
         # chips, quote rows and one-tap dashboard pinning.
@@ -3426,30 +3579,16 @@ if page == "Market Dashboard":
         with _head_title:
             st.markdown("<div class='sv-market-index-title'>Market indices</div>", unsafe_allow_html=True)
         with _head_pin:
-            with st.popover("📌 Pin indices", use_container_width=True):
+            with st.popover("Pin indices", use_container_width=True, icon=":material/push_pin:"):
                 _pins = get_dashboard_index_preferences()
                 st.caption(f"Pinned on dashboard · {len(_pins)} / {DASHBOARD_INDEX_LIMIT}")
-                st.caption("Tap the pin beside any index to add or remove it. Use the arrows here to reorder your pinned indices.")
-                for _pin_pos, _pin_name in enumerate(_pins):
-                    _pin_label = next((x["label"] for x in INDIAN_INDEX_EXPLORER + GLOBAL_INDEX_EXPLORER if x["name"] == _pin_name), _pin_name)
-                    _pin_cols = st.columns([0.58, 0.14, 0.14, 0.14], vertical_alignment="center")
-                    with _pin_cols[0]:
-                        st.markdown(f"<div class='sv-index-name'>{_pin_label}</div>", unsafe_allow_html=True)
-                    with _pin_cols[1]:
-                        if st.button("↑", key=f"sv_market_pin_move_up_{_pin_pos}", disabled=_pin_pos == 0, help="Move up"):
-                            move_dashboard_index_pin(_pin_pos, -1)
-                            st.rerun()
-                    with _pin_cols[2]:
-                        if st.button("↓", key=f"sv_market_pin_move_down_{_pin_pos}", disabled=_pin_pos == len(_pins) - 1, help="Move down"):
-                            move_dashboard_index_pin(_pin_pos, 1)
-                            st.rerun()
-                    with _pin_cols[3]:
-                        if st.button("×", key=f"sv_market_pin_remove_{_pin_pos}", help="Unpin index"):
-                            _ok, _message = toggle_dashboard_index_pin(_pin_name)
-                            if _ok:
-                                st.rerun()
-                            else:
-                                st.warning(_message)
+                _pin_event = sv_index_order_component(
+                    items=_pins, key="sv_dashboard_pin_order_component",
+                    height=min(520, max(90, 54 + len(_pins) * 52)),
+                )
+                if process_dashboard_pin_order_event(_pin_event, _pins):
+                    st.rerun()
+
 
         _region = st.session_state.get("sv_market_index_region", "Indian indices")
         _region_cols = st.columns(2, gap="small")
@@ -3532,7 +3671,8 @@ if page == "Market Dashboard":
                 with _row[1]:
                     _is_pinned = _item["name"] in _pinned_now
                     if st.button(
-                        "📌" if _is_pinned else "📍",
+                        " ", icon=":material/push_pin:",
+                        type="primary" if _is_pinned else "secondary",
                         key=f"sv_market_pin_row_{_region}_{_item['name']}",
                         help="Unpin from dashboard" if _is_pinned else "Pin to dashboard",
                     ):
@@ -3572,7 +3712,10 @@ if page == "Market Dashboard":
         else:
             _render_market_index_group(_visible_indexes, "Sector-based indices")
 
-        with st.expander("Historical index performance and comparison", expanded=False):
+        st.markdown("---")
+        render_market_performance_comparison()
+
+        with st.expander("Additional historical index details", expanded=False):
             panel("Index performance explorer", "Compare historical returns across supported indices.")
             category_options_list = ["All categories"] + list(INDEX_CATALOG.keys())
             category = st.selectbox("Index category", category_options_list, key="dashboard_index_category")
@@ -3687,13 +3830,20 @@ if page == "Market Dashboard":
                     st.session_state.pop("heatmap_selected_index", None)
                     _stored_heatmap_index = None
                 _default_heatmap_index = _stored_heatmap_index if _stored_heatmap_index in index_names else ("NIFTY 50" if "NIFTY 50" in index_names else index_names[0])
-                selected_index = st.selectbox(
-                    "Choose index",
-                    options=index_names,
-                    index=index_names.index(_default_heatmap_index),
-                    format_func=lambda _name: heatmap_index_labels.get(_name, _name),
-                    key="heatmap_selected_index",
+                _heatmap_selector_options: list[dict[str, str]] = []
+                for _name in index_names:
+                    _latest, _change, _percent = heatmap_index_quotes.get(_name, (None, None, None))
+                    if _latest is None:
+                        _heatmap_selector_options.append({"name": _name, "last": "—", "change_text": "Quote unavailable", "direction": "neutral"})
+                    else:
+                        _direction = "positive" if _change is not None and _change >= 0 else "negative" if _change is not None else "neutral"
+                        _change_text = (f"{_change:+,.2f} ({_percent:+.2f}%)" if _change is not None and _percent is not None else "Change unavailable")
+                        _heatmap_selector_options.append({"name": _name, "last": f"{_latest:,.2f}", "change_text": _change_text, "direction": _direction})
+                selected_index = render_index_quote_selector(
+                    _heatmap_selector_options, _default_heatmap_index,
+                    key="sv_heatmap_quote_index_selector",
                 )
+                st.session_state["heatmap_selected_index"] = selected_index
                 index_symbol = heatmap_index_symbols.get(selected_index)
                 heat_symbols = get_index_constituents(selected_index, index_symbol) if index_symbol else []
                 expected = EXPECTED_INDEX_CONSTITUENTS.get(selected_index)
