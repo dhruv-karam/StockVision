@@ -10,7 +10,7 @@ import warnings
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.22.0"
+APP_VERSION = "4.23.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -523,6 +523,7 @@ f"""
  --sv-bg:{C['bg']}; --sv-sidebar:{C['sidebar']}; --sv-surface:{C['surface']};
  --sv-surface2:{C['surface2']}; --sv-border:{C['border']}; --sv-text:{C['text']};
  --sv-muted:{C['muted']}; --sv-accent:{C['accent']};
+ --primary-color:{C['accent']}; --st-primary-color:{C['accent']}; color-scheme:dark;
 }}
 html,body,[class*="css"] {{ font-family:'Manrope',sans-serif; }}
 .stApp {{ background:var(--sv-bg); color:var(--sv-text); }}
@@ -583,6 +584,23 @@ div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(-
 [data-testid="stVerticalBlockBorderWrapper"] {{ border-color:var(--sv-border); border-radius:12px; }}
 [data-testid="stExpander"] {{ border:1px solid var(--sv-border); border-radius:10px; background:var(--sv-surface); }}
 [data-testid="stCaptionContainer"] p {{ color:var(--sv-muted); font-size:.72rem; }}
+/* Teal is the interaction accent; financial gain/loss colours remain semantic. */
+input[type=radio], input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
+[data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {{color:var(--sv-accent)!important;}}
+[data-baseweb="radio"] div {{border-color:var(--sv-accent)!important;}}
+[data-testid="stSegmentedControl"] button[aria-pressed="true"], [data-testid="stSegmentedControl"] button[aria-checked="true"] {{background:var(--sv-accent)!important;color:#071710!important;border-color:var(--sv-accent)!important;}}
+[data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-accent)!important;box-shadow:0 0 0 1px var(--sv-accent)!important;}}
+[data-testid="stMultiSelect"] [data-baseweb="tag"] {{background:#173d3b!important;border-color:#2b766e!important;color:#e6fbf7!important;}}
+[data-testid="stMultiSelect"] [data-baseweb="tag"] span {{color:#e6fbf7!important;}}
+.sv-sentiment {{display:inline-flex;align-items:center;padding:4px 9px;border-radius:20px;font-size:.66rem;font-weight:850;letter-spacing:.06em;text-transform:uppercase;border:1px solid transparent;}}
+.sv-sentiment.positive {{color:#75dfb7;background:rgba(50,181,141,.13);border-color:rgba(50,181,141,.28);}}
+.sv-sentiment.neutral {{color:#bac5d2;background:rgba(145,160,180,.12);border-color:rgba(145,160,180,.24);}}
+.sv-sentiment.negative {{color:#f28b98;background:rgba(239,119,125,.13);border-color:rgba(239,119,125,.28);}}
+.sv-financial-chart-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:8px 10px 2px;min-height:250px;}}
+.sv-under-development {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:14px;padding:26px 24px;text-align:center;max-width:680px;margin:22px auto;}}
+.sv-under-development .title {{font-size:1.05rem;font-weight:850;color:var(--sv-text);}}
+.sv-under-development .note {{font-size:.78rem;color:var(--sv-muted);margin-top:7px;}}
+
 hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-label {{color:#91a0b4;font-size:11px;margin-top:8px;}}
 .sv-rec-value {{color:#e9eff7;font-family:'DM Mono',monospace;font-size:18px;font-weight:700;margin-top:3px;}}
@@ -778,6 +796,69 @@ def db_delete_watchlist(name: str) -> None:
         con.execute("DELETE FROM saved_watchlists WHERE name=?", (name,))
 
 
+def render_watchlist_picker(symbol: str, label: str) -> None:
+    """Open a multi-watchlist picker and add the active stock to every selected list."""
+    names = db_get_watchlist_names()
+    if not names:
+        st.warning("Create a watchlist before adding this stock.")
+        return
+
+    def _picker_contents() -> None:
+        st.caption("Choose one or more watchlists. Each list can contain up to 50 stocks.")
+        default_list = st.session_state.get("sv_selected_watchlist", names[0])
+        selected_lists: list[str] = []
+        with st.form("sv_stock_watchlist_picker_form"):
+            for list_name in names:
+                current = db_get_watchlist(list_name)
+                already_present = not current.empty and bool((current["symbol"] == symbol).any())
+                count = len(current)
+                full = count >= 50 and not already_present
+                checked = st.checkbox(
+                    f"{list_name}   ·   {count}/50",
+                    value=(list_name == default_list),
+                    disabled=full,
+                    key=f"sv_watchlist_picker_{_slug(list_name)}",
+                )
+                if checked:
+                    selected_lists.append(list_name)
+                if full:
+                    st.caption(f"{list_name} is full. Remove a stock before adding another.")
+            save_col, cancel_col = st.columns(2)
+            with save_col:
+                save_clicked = st.form_submit_button("Save watchlists", type="primary", width="stretch")
+            with cancel_col:
+                cancel_clicked = st.form_submit_button("Cancel", width="stretch")
+        if cancel_clicked:
+            st.session_state["sv_watchlist_picker_open"] = False
+            st.rerun()
+        if save_clicked:
+            if not selected_lists:
+                st.warning("Select at least one watchlist.")
+                return
+            added, errors = [], []
+            for list_name in selected_lists:
+                try:
+                    db_add_watch(symbol, label, list_name)
+                    added.append(list_name)
+                except ValueError as exc:
+                    errors.append(f"{list_name}: {exc}")
+            st.session_state["sv_watchlist_picker_open"] = False
+            if added:
+                st.toast(f"{label} saved to {len(added)} watchlist(s).")
+            for error in errors:
+                st.warning(error)
+            st.rerun()
+
+    if hasattr(st, "dialog"):
+        @st.dialog("Add to watchlists", width="small")
+        def _watchlist_dialog():
+            _picker_contents()
+        _watchlist_dialog()
+    else:
+        with st.expander("Add to watchlists", expanded=True):
+            _picker_contents()
+
+
 def db_add_watch(symbol: str, label: str = "", watchlist_name: str = "Watchlist 1") -> None:
     with db_connection() as con:
         row = con.execute("SELECT id FROM saved_watchlists WHERE name=?", (watchlist_name,)).fetchone()
@@ -789,8 +870,8 @@ def db_add_watch(symbol: str, label: str = "", watchlist_name: str = "Watchlist 
         if exists:
             con.execute("UPDATE saved_watchlist_items SET label=? WHERE watchlist_id=? AND symbol=?", (label, watch_id, symbol))
             return
-        if count >= 100:
-            raise ValueError("Each watchlist can contain up to 100 stocks.")
+        if count >= 50:
+            raise ValueError("Each watchlist can contain up to 50 stocks.")
         con.execute(
             "INSERT INTO saved_watchlist_items(watchlist_id,symbol,label,added_at) VALUES(?,?,?,?)",
             (watch_id, symbol, label, datetime.now(timezone.utc).isoformat()),
@@ -1814,12 +1895,10 @@ def statement_period_frame(frame: pd.DataFrame, names: dict[str, list[str]]) -> 
     result = pd.DataFrame(series_map)
     result.index = pd.to_datetime(result.index, errors="coerce")
     result = result.loc[~result.index.isna()].sort_index(ascending=False)
-    unit = st.session_state.get("sv_display_unit", "Cr")
-    if frame.attrs.get("amount_unit") == "Cr":
-        multiplier = {"Cr": 1.0, "Mn": 10.0, "Bn": 0.01}.get(unit, 1.0)
-        return result * multiplier
-    scale = {"Cr": 10_000_000, "Mn": 1_000_000, "Bn": 1_000_000_000}.get(unit, 10_000_000)
-    return result / scale
+    # Financial statements are consistently presented in Crores (₹ Cr).
+    if str(frame.attrs.get("amount_unit", "")).strip().lower() == "cr":
+        return result
+    return result / 10_000_000
 
 
 def statement_bar_chart(frame: pd.DataFrame, metric: str, title: str) -> go.Figure | None:
@@ -1828,8 +1907,8 @@ def statement_bar_chart(frame: pd.DataFrame, metric: str, title: str) -> go.Figu
         return None
     values = series.dropna().sort_index()
     x_labels = [pd.Timestamp(x).strftime("%b %y") for x in values.index]
-    unit = st.session_state.get("sv_display_unit", "Cr")
-    scale = {"Cr": 10_000_000, "Mn": 1_000_000, "Bn": 1_000_000_000}.get(unit, 10_000_000)
+    unit = "Cr"
+    scale = 1.0 if str(frame.attrs.get("amount_unit", "")).strip().lower() == "cr" else 10_000_000.0
     scaled = values.values / scale
     fig = go.Figure(go.Bar(x=x_labels, y=scaled, text=[f"{v:,.2f}" for v in scaled], textposition="outside"))
     fig.update_layout(title=title, yaxis_title=f"INR {unit}", showlegend=False)
@@ -2169,6 +2248,152 @@ def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.F
                 if axis.rangemode is None:
                     axis.rangemode = "normal"
     return fig
+
+
+def segmented_choice(label: str, options: list[str], default: str, key: str) -> str:
+    """Use Streamlit's segmented control when available, with a radio fallback."""
+    if hasattr(st, "segmented_control"):
+        selected = st.segmented_control(
+            label, options=options, default=default, key=key,
+            label_visibility="collapsed", width="stretch",
+        )
+    else:
+        selected = st.radio(
+            label, options, index=options.index(default), horizontal=True,
+            key=key, label_visibility="collapsed",
+        )
+    return selected or default
+
+
+_SENTIMENT_POSITIVE = {
+    "growth", "profit", "surge", "rises", "rise", "upgrade", "record", "strong",
+    "gain", "gains", "expands", "wins", "beats", "approval", "approved", "launch",
+    "launches", "contract", "order", "orders", "recovery", "improves", "improved",
+    "outperform", "dividend", "buyback", "partnership", "investment", "breakthrough",
+}
+_SENTIMENT_NEGATIVE = {
+    "loss", "falls", "fall", "drop", "drops", "decline", "fraud", "probe", "weak",
+    "downgrade", "crash", "debt", "cuts", "cut", "misses", "miss", "warning", "ban",
+    "penalty", "default", "resigns", "resignation", "slump", "selloff", "recall",
+    "investigation", "lawsuit", "underperforms", "concern", "concerns", "delay",
+}
+
+def classify_news_sentiment(title: str, summary: str = "") -> tuple[str, int, int]:
+    """Transparent keyword heuristic on available headline/summary text."""
+    words = set(re.findall(r"[a-z]+", f"{title or ''} {summary or ''}".lower()))
+    positive_count = len(words & _SENTIMENT_POSITIVE)
+    negative_count = len(words & _SENTIMENT_NEGATIVE)
+    label = "Positive" if positive_count > negative_count else "Negative" if negative_count > positive_count else "Neutral"
+    return label, positive_count, negative_count
+
+
+def render_sentiment_badge(label: str) -> None:
+    tone = {"Positive": "positive", "Negative": "negative"}.get(label, "neutral")
+    st.markdown(f"<span class='sv-sentiment {tone}'>{label}</span>", unsafe_allow_html=True)
+
+
+_FINANCIAL_CHART_PALETTE = ["#56B4E9", "#3AC8A5", "#B49AFF", "#E6B85F", "#D98AB7", "#7FA7AA", "#98A7F8", "#D08C65"]
+
+def render_financial_metric_charts(
+    display: pd.DataFrame,
+    *,
+    currency: bool = True,
+    key_prefix: str = "financial",
+    chart_height: int = 245,
+    columns_count: int = 2,
+) -> None:
+    """Render every available financial metric as a compact chart card."""
+    if display is None or display.empty:
+        return
+    metrics = [name for name in display.columns if pd.to_numeric(display[name], errors="coerce").notna().any()]
+    if not metrics:
+        return
+    cols = st.columns(columns_count, gap="medium")
+    for index, metric_name in enumerate(metrics):
+        values = pd.to_numeric(display[metric_name], errors="coerce").dropna().sort_index()
+        if values.empty:
+            continue
+        labels = [pd.Timestamp(x).strftime("%b '%y") if not isinstance(x, str) else str(x) for x in values.index]
+        color = _FINANCIAL_CHART_PALETTE[index % len(_FINANCIAL_CHART_PALETTE)]
+        fig = go.Figure(go.Bar(
+            x=labels, y=values.to_numpy(dtype=float),
+            marker_color=color,
+            text=[f"{v:,.2f}" for v in values], textposition="outside",
+            cliponaxis=False,
+            hovertemplate=("<b>" + str(metric_name) + "</b><br>%{x}<br>" + ("₹" if currency else "") + "%{y:,.2f}" + (" Cr" if currency else "") + "<extra></extra>"),
+        ))
+        fig.update_layout(
+            title=dict(text=str(metric_name), x=0.02, xanchor="left", font=dict(size=13)),
+            height=chart_height, showlegend=False,
+            margin=dict(l=12, r=12, t=38, b=28),
+            bargap=0.28,
+        )
+        fig.update_yaxes(title_text="₹ Cr" if currency else "Ratio / %", tickformat=".2s" if currency else ".2f")
+        with cols[index % columns_count]:
+            with st.container(border=True):
+                render_chart(chart_layout(fig, chart_height, False), width="stretch", config={"displayModeBar": False})
+
+
+def raw_statement_as_crore(frame: pd.DataFrame) -> pd.DataFrame:
+    """Format raw provider statement currency cells as readable ₹ Cr strings."""
+    if frame is None or frame.empty:
+        return frame
+    result = frame.copy()
+    amount_unit = str(getattr(frame, "attrs", {}).get("amount_unit", "")).strip().lower()
+    scale = 1.0 if amount_unit == "cr" else 10_000_000.0
+    non_currency_terms = ("rate", "margin", "ratio", "percent", "percentage", "yield", "per share", "eps", "growth")
+    for row_label in result.index:
+        label = str(row_label).lower()
+        if any(term in label for term in non_currency_terms):
+            continue
+        for col in result.columns:
+            value = safe_num(result.loc[row_label, col])
+            if np.isfinite(value):
+                result.loc[row_label, col] = f"₹{value / scale:,.2f} Cr"
+    return result
+
+
+def render_return_distribution(returns: pd.Series, key_prefix: str) -> None:
+    """Explain daily-return frequency with loss/gain bins, a zero line and summary stats."""
+    values = pd.to_numeric(returns, errors="coerce").dropna().to_numpy(dtype=float)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        st.info("Daily return observations are unavailable.")
+        return
+    mean_value = float(np.mean(values))
+    median_value = float(np.median(values))
+    volatility = float(np.std(values, ddof=1)) if values.size > 1 else 0.0
+    best = float(np.max(values))
+    worst = float(np.min(values))
+    stat_cols = st.columns(5)
+    stat_cols[0].metric("Mean daily return", f"{mean_value:+.2%}")
+    stat_cols[1].metric("Median daily return", f"{median_value:+.2%}")
+    stat_cols[2].metric("Daily volatility", f"{volatility:.2%}")
+    stat_cols[3].metric("Best day", f"{best:+.2%}")
+    stat_cols[4].metric("Worst day", f"{worst:+.2%}")
+    low, high = float(np.min(values)), float(np.max(values))
+    if low == high:
+        low, high = low - 0.005, high + 0.005
+    edges = np.linspace(low, high, 36)
+    counts, edges = np.histogram(values, bins=edges)
+    centers = (edges[:-1] + edges[1:]) / 2
+    colors = ["#EF777D" if center < 0 else "#43C99C" for center in centers]
+    custom = np.column_stack([edges[:-1], edges[1:]])
+    fig = go.Figure(go.Bar(
+        x=centers, y=counts, marker_color=colors, customdata=custom,
+        hovertemplate="Return range: %{customdata[0]:+.2%} to %{customdata[1]:+.2%}<br>Trading days: %{y}<extra></extra>",
+        name="Trading days", opacity=0.92,
+    ))
+    fig.add_vline(x=0, line_color="#E9EFF7", line_width=1.4, line_dash="dash", annotation_text="0%", annotation_position="top")
+    fig.update_layout(
+        title="Daily return distribution",
+        xaxis_title="Daily return (%)", yaxis_title="Number of trading days",
+        xaxis_tickformat=".0%", height=375,
+        margin=dict(l=54, r=24, t=54, b=50), bargap=0.05,
+        showlegend=False,
+    )
+    render_chart(chart_layout(fig, 375, False), width="stretch", config={"displayModeBar": False})
+    st.caption(f"Based on {values.size:,} daily observations. Bars left of zero are negative sessions; bars right of zero are positive sessions. {key_prefix}.")
 
 
 def _dynamic_price_range(values: Any, pad_fraction: float = 0.045) -> list[float] | None:
@@ -3131,7 +3356,6 @@ def render_research_forecasting(symbol: str) -> None:
             with st.expander("Forecast data availability"):
                 for warning_text in saved["warnings"]:
                     st.write("• " + warning_text)
-        st.warning("Forecasts are statistical estimates from historical price data. The long-term cases are heuristic scenarios based on provider-reported fundamentals and price history, not guaranteed returns or personalized investment advice.")
     elif saved and saved.get("key") != forecast_key:
         st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
 
@@ -3205,12 +3429,11 @@ def render_research_valuation(symbol: str) -> None:
 def render_research_risk(symbol: str) -> None:
     """Render historical risk statistics and charts inline in Research."""
     st.markdown("### Risk Analysis")
-    period = st.selectbox(
-        "Risk lookback",
-        ["6mo", "1y", "2y", "5y", "10y"],
-        index=3,
-        key=f"sv_research_risk_period_{_slug(symbol)}",
+    risk_period_label = segmented_choice(
+        "Risk lookback", ["6M", "1Y", "2Y", "5Y", "10Y"], "5Y",
+        f"sv_research_risk_period_{_slug(symbol)}",
     )
+    period = {"6M": "6mo", "1Y": "1y", "2Y": "2y", "5Y": "5y", "10Y": "10y"}[risk_period_label]
     frame = fetch_or_warn(symbol, period) if symbol else None
     if frame is not None:
         # Stock-only risk statistics. Benchmark selection is intentionally hidden
@@ -3242,9 +3465,7 @@ def render_research_risk(symbol: str) -> None:
             figure.update_layout(title="Historical drawdown profile", yaxis_tickformat=".0%")
             render_chart(chart_layout(figure, 390), width="stretch")
 
-            histogram = go.Figure(go.Histogram(x=returns, nbinsx=55, name="Daily return"))
-            histogram.update_layout(title="Daily return distribution", xaxis_tickformat=".0%")
-            render_chart(chart_layout(histogram, 330), width="stretch")
+            render_return_distribution(returns, "Risk Analysis")
             st.caption("Historical risk is backward-looking. VaR/CVaR are sample statistics, not a maximum-loss guarantee.")
     else:
         st.info("Risk analysis is unavailable because sufficient price history was not returned.")
@@ -3980,8 +4201,10 @@ elif page == "Explore Stocks":
         header_change = (header_price / header_prev - 1) if np.isfinite(header_price) and np.isfinite(header_prev) and header_prev else np.nan
         with header_right:
             if st.button("＋ Watchlist", key="sv_stock_watch_shortcut", width="content"):
-                db_add_watch(exchange_symbol, company_name, st.session_state.get("sv_selected_watchlist", "Watchlist 1"))
-                st.toast(f"{company_name} added to Watchlist", icon="✅")
+                st.session_state["sv_watchlist_picker_open"] = True
+                st.rerun()
+        if st.session_state.get("sv_watchlist_picker_open", False):
+            render_watchlist_picker(exchange_symbol, company_name)
         price_color = C["green"] if np.isfinite(header_change) and header_change >= 0 else C["red"]
         st.markdown(
             f"<div style='display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:5px 0 13px'>"
@@ -4096,17 +4319,38 @@ elif page == "Explore Stocks":
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
-            chart_period_options = {"1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"), "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk")}
+            chart_period_options = {"1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"), "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk")}
             chart_toolbar, back_col = st.columns([4.5, 1.0], gap="small")
             with chart_toolbar:
-                detailed_period = st.radio("Detailed chart period", list(chart_period_options), index=4, horizontal=True, key=f"sv_detailed_chart_period_{_slug(exchange_symbol)}", label_visibility="collapsed")
+                detailed_period = segmented_choice(
+                    "Chart period", ["1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"],
+                    "6M", f"sv_detailed_chart_period_{_slug(exchange_symbol)}",
+                )
+                custom_chart_dates = None
+                if detailed_period == "Custom Range":
+                    _today = datetime.now().date()
+                    custom_chart_dates = st.date_input(
+                        "Custom chart range", value=(_today - timedelta(days=365), _today),
+                        key=f"sv_detailed_chart_custom_dates_{_slug(exchange_symbol)}",
+                    )
             with back_col:
                 st.button(
                     "← Overview", key="sv_detailed_chart_back", width="stretch",
                     on_click=_set_stock_detail_tab, args=("Overview",),
                 )
-            history_period, history_interval = chart_period_options[detailed_period]
+            if detailed_period == "Custom Range":
+                history_period, history_interval = "max", "1d"
+            else:
+                history_period, history_interval = chart_period_options[detailed_period]
             detailed_frame = get_history(exchange_symbol, history_period, history_interval)
+            if detailed_period == "Custom Range" and not detailed_frame.empty and isinstance(custom_chart_dates, (tuple, list)) and len(custom_chart_dates) == 2:
+                _custom_start, _custom_end = custom_chart_dates
+                _custom_index = pd.DatetimeIndex(pd.to_datetime(detailed_frame.index, errors="coerce"))
+                if _custom_index.tz is not None:
+                    _custom_index = _custom_index.tz_localize(None)
+                detailed_frame = detailed_frame.copy()
+                detailed_frame.index = _custom_index
+                detailed_frame = detailed_frame.loc[(detailed_frame.index.date >= _custom_start) & (detailed_frame.index.date <= _custom_end)]
             if not detailed_frame.empty:
                 detailed_frame = prepare_chart_bars(detailed_frame)
                 if not detailed_frame.empty:
@@ -4379,22 +4623,8 @@ elif page == "Explore Stocks":
                     ratios = ratios.tail(5).sort_index()
                     display = ratios.T.copy()
                     display.columns = [pd.Timestamp(x).strftime("%b '%y") for x in display.columns]
-                    left, right = st.columns([1.55, 1.0], gap="medium")
-                    with left:
-                        st.dataframe(display, width="stretch", column_config={c: st.column_config.NumberColumn(format="%.2f") for c in display.columns})
-                    with right:
-                        selected_ratio = st.selectbox("Chart indicator", list(ratios.columns), key=f"sv_detail_ratio_metric_{_slug(exchange_symbol)}")
-                        vals = ratios[selected_ratio].dropna().sort_index()
-                        fig = go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index], y=vals.values, text=[f"{v:.2f}" for v in vals.values], textposition="outside", marker_color="#0b9be4"))
-                        fig.update_layout(title=selected_ratio, height=270, showlegend=False, margin=dict(l=8,r=8,t=38,b=18))
-                        render_chart(chart_layout(fig, 270, False), width="stretch", config={"displayModeBar": False})
-                    bottom_metrics = [x for x in ["ROE", "Operating profit margin", "Debt / equity"] if x in ratios.columns]
-                    bottom_cols = st.columns(3)
-                    for col, metric_name in zip(bottom_cols, bottom_metrics):
-                        vals = ratios[metric_name].dropna().sort_index()
-                        mini = go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index], y=vals.values, text=[f"{v:.2f}" for v in vals.values], textposition="outside"))
-                        mini.update_layout(title=metric_name, height=225, showlegend=False, margin=dict(l=4,r=4,t=34,b=18))
-                        render_chart(chart_layout(mini, 225, False), width="stretch", config={"displayModeBar": False})
+                    st.dataframe(display, width="stretch", column_config={c: st.column_config.NumberColumn(format="%.2f") for c in display.columns})
+                    render_financial_metric_charts(ratios.tail(5), currency=False, key_prefix=f"detail_ratios_{_slug(exchange_symbol)}", chart_height=245, columns_count=2)
             else:
                 frequency = "quarterly" if statement_choice == "Quarterly P&L" else "annual"
                 statements = get_statements(exchange_symbol, frequency, reporting_basis.lower())
@@ -4417,108 +4647,21 @@ elif page == "Explore Stocks":
                     display = display.iloc[:5]
                     table = display.T.copy()
                     table.columns = [pd.Timestamp(x).strftime("%b '%y") for x in table.columns]
-                    left, right = st.columns([1.6, 1.0], gap="medium")
-                    with left:
-                        table.insert(0, "Indicator", table.index)
-                        st.dataframe(table, width="stretch", hide_index=True, column_config={c: st.column_config.NumberColumn(format="%.2f") for c in table.columns if c != "Indicator"})
-                    with right:
-                        metric_names = list(display.columns)
-                        selected_metric = st.selectbox("Chart indicator", metric_names, key=f"sv_detail_fin_chart_{statement_choice}_{_slug(exchange_symbol)}")
-                        values = display[selected_metric].dropna().sort_index()
-                        fig = go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in values.index], y=values.values, text=[f"{v:,.2f}" for v in values.values], textposition="outside", marker_color="#00a86b"))
-                        fig.update_layout(title=selected_metric, height=270, showlegend=False, margin=dict(l=8,r=8,t=38,b=18))
-                        render_chart(chart_layout(fig, 270, False), width="stretch", config={"displayModeBar": False})
-                    chart_names = [name for name in bottom_defaults if name in display.columns][:3]
-                    bottom_cols = st.columns(3)
-                    for col, metric_name in zip(bottom_cols, chart_names):
-                        values = display[metric_name].dropna().sort_index()
-                        mini = go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in values.index], y=values.values, text=[f"{v:,.2f}" for v in values.values], textposition="outside"))
-                        mini.update_layout(title=metric_name, height=225, showlegend=False, margin=dict(l=4,r=4,t=34,b=18))
-                        render_chart(chart_layout(mini, 225, False), width="stretch", config={"displayModeBar": False})
-                with st.expander("Raw provider statement"):
+                    table.insert(0, "Indicator", table.index)
+                    st.dataframe(table, width="stretch", hide_index=True, column_config={c: st.column_config.NumberColumn(format="₹%.2f Cr") for c in table.columns if c != "Indicator"})
+                    render_financial_metric_charts(display, currency=True, key_prefix=f"detail_fin_{statement_choice}_{_slug(exchange_symbol)}", chart_height=245, columns_count=2)
+                with st.expander("Raw provider statement · values in ₹ Cr"):
                     if statement.empty: st.info("No raw statement returned.")
-                    else: st.dataframe(statement, width="stretch")
-            st.caption(f"Statement currency values are scaled to the selected INR {st.session_state.get('sv_display_unit', 'Cr')} display unit. Provider-reported figures only; confirm reporting basis with company filings.")
+                    else: st.dataframe(raw_statement_as_crore(statement), width="stretch")
+            st.caption("Financial statement amounts are displayed in ₹ Crores (Cr). Provider-reported figures only; confirm reporting basis with company filings.")
 
         elif detail_tab == "Shareholding":
-            st.markdown("### Shareholding summary")
-            partner_latest, partner_history, partner_isin = partner_shareholding(exchange_symbol)
-            insider = safe_num(info.get("heldPercentInsiders"))
-            institutions = safe_num(info.get("heldPercentInstitutions"))
-            ownership_parts = []
-            if partner_latest:
-                promoter = safe_num(partner_latest.get("promoterPct"))
-                fii = safe_num(partner_latest.get("fiiPct"))
-                dii = safe_num(partner_latest.get("diiPct"))
-                mutual_fund = safe_num(partner_latest.get("mutualFundPct"))
-                public = safe_num(partner_latest.get("publicPct"))
-                # MF is a subset of DII in this source; show DII excluding MF
-                # to avoid double counting in the donut.
-                if np.isfinite(promoter): ownership_parts.append(("Promoter", promoter))
-                if np.isfinite(fii): ownership_parts.append(("FII", fii))
-                if np.isfinite(mutual_fund): ownership_parts.append(("Mutual Funds", mutual_fund))
-                if np.isfinite(dii) and np.isfinite(mutual_fund): ownership_parts.append(("Other DII", max(0.0, dii - mutual_fund)))
-                elif np.isfinite(dii): ownership_parts.append(("DII", dii))
-                if np.isfinite(public): ownership_parts.append(("Public", public))
-                others = safe_num(partner_latest.get("othersPct"))
-                if np.isfinite(others): ownership_parts.append(("Others", others))
-            else:
-                if np.isfinite(insider) and 0 <= insider <= 1:
-                    ownership_parts.append(("Insider holders · not promoter filing", insider * 100))
-                if np.isfinite(institutions) and 0 <= institutions <= 1:
-                    ownership_parts.append(("Institutional holders · combined", institutions * 100))
-                if ownership_parts:
-                    remainder = max(0.0, 100.0 - sum(v for _, v in ownership_parts))
-                    ownership_parts.append(("Other / public · residual", remainder))
-            top_left, top_right = st.columns([0.8, 1.7], gap="large")
-            with top_left:
-                if ownership_parts:
-                    donut = go.Figure(go.Pie(labels=[x[0] for x in ownership_parts], values=[x[1] for x in ownership_parts], hole=.62, textinfo="label+percent", sort=False))
-                    donut.update_layout(height=260, showlegend=False, margin=dict(l=4,r=4,t=18,b=4))
-                    render_chart(donut, width="stretch", config={"displayModeBar": False})
-                else:
-                    st.info("Ownership split unavailable from this provider.")
-            with top_right:
-                try:
-                    holders = ticker_obj.institutional_holders
-                except Exception:
-                    holders = pd.DataFrame()
-                if isinstance(holders, pd.DataFrame) and not holders.empty:
-                    holder_view = holders.copy()
-                    holder_view.columns = [str(c) for c in holder_view.columns]
-                    st.markdown("**Reported institutional holders**")
-                    st.dataframe(holder_view, width="stretch", hide_index=True)
-                else:
-                    st.info("Named shareholders are not available from the selected provider.")
-                if partner_latest:
-                    st.caption(f"Source: authenticated partner shareholding feed · ISIN {partner_isin} · quarter ended {partner_latest.get('quarterEnd', 'date unavailable')} · updated {partner_latest.get('updatedAt', 'timestamp unavailable')}. Named shareholder breakdowns are shown only when separately supplied by the provider.")
-                else:
-                    st.caption("For exchange-filed promoter/FII/DII/MF holdings, configure MFAPIS_API_KEY. Without it, only limited Yahoo ownership fields may be shown and are clearly labelled as proxies.")
-            st.markdown("---")
-            hist_cols = st.columns(3)
-            hist_specs = [("Historical promoter holding", "promoterPct", "Promoter"),
-                          ("Historical FII holding", "fiiPct", "FII"),
-                          ("Historical MF holding", "mutualFundPct", "Mutual Funds")]
-            for col, (title, field, series_name) in zip(hist_cols, hist_specs):
-                with col:
-                    st.markdown(f"**{title}**")
-                    if not partner_history.empty and {"quarterEnd", field}.issubset(partner_history.columns):
-                        hist_values = partner_history[["quarterEnd", field]].copy()
-                        hist_values[field] = pd.to_numeric(hist_values[field], errors="coerce")
-                        hist_values["quarterEnd"] = pd.to_datetime(hist_values["quarterEnd"], errors="coerce")
-                        hist_values = hist_values.dropna().sort_values("quarterEnd")
-                        if not hist_values.empty:
-                            hist_fig = go.Figure(go.Bar(x=hist_values["quarterEnd"].dt.strftime("%b '%y"), y=hist_values[field], text=hist_values[field].map(lambda v: f"{v:.2f}%"), textposition="outside", name=series_name))
-                            hist_fig.update_layout(height=190, showlegend=False, margin=dict(l=8,r=8,t=8,b=8), yaxis_title="Holding %")
-                            render_chart(chart_layout(hist_fig, 190, False), width="stretch", config={"displayModeBar": False})
-                        else:
-                            st.caption("Quarterly history unavailable")
-                    else:
-                        st.caption("Quarterly history unavailable · configure the optional partner API key")
-            if partner_latest:
-                st.caption(f"Exchange-reported ownership snapshot · quarter ended {partner_latest.get('quarterEnd', '—')} · source {partner_latest.get('source', 'provider')}. FII, mutual fund and DII values are provider classifications; MF is separated from DII in the donut to avoid double counting.")
-            else:
-                st.caption("Yahoo ownership fields are not equivalent to exchange-filed promoter/FII/DII/MF classifications. For the full Trendlyne-style dashboard, configure MFAPIS_API_KEY; otherwise quarterly ownership details remain unavailable.")
+            st.markdown("### Shareholding analysis")
+            st.markdown(
+                "<div class='sv-under-development'><div class='title'>Shareholding analysis · Under Development</div>"
+                "<div class='note'>Promoter, FII, DII and mutual-fund ownership data will appear here when the verified exchange-level dataset is ready.</div></div>",
+                unsafe_allow_html=True,
+            )
 
         elif detail_tab == "News":
             st.markdown("### Company news")
@@ -4529,10 +4672,15 @@ elif page == "Explore Stocks":
                     headlines=fetch_rss_entries(feed_url,10)
                 if not headlines: st.info("No company headlines were returned for this query.")
                 for item in headlines:
+                    sentiment, positive_count, negative_count = classify_news_sentiment(item.get("title", ""), item.get("summary", ""))
                     with st.container(border=True):
-                        st.markdown(f"**{item.get('title','Untitled headline')}**")
-                        st.caption(f"{item.get('source','Publisher unavailable')} · {item.get('published','Date unavailable')}")
-                        if item.get("link"): st.markdown(f"[Read original article]({item['link']})")
+                        news_cols = st.columns([5, 1])
+                        with news_cols[0]:
+                            st.markdown(f"**{item.get('title','Untitled headline')}**")
+                            st.caption(f"{item.get('source','Publisher unavailable')} · {item.get('published','Date unavailable')}")
+                            if item.get("link"): st.markdown(f"[Read original article]({item['link']})")
+                        with news_cols[1]:
+                            render_sentiment_badge(sentiment)
             except Exception as exc:
                 st.warning(f"Company news is currently unavailable: {exc}")
 
@@ -4540,7 +4688,13 @@ elif page == "Explore Stocks":
             st.markdown("### Events")
             event_type = st.radio("Event category", ["Dividend", "Bonus", "Rights", "Board Meetings"], horizontal=True, key=f"sv_events_category_{_slug(exchange_symbol)}", label_visibility="collapsed")
             action_map = {"Dividend": "DIVIDEND", "Bonus": "BONUS", "Rights": "RIGHTS"}
-            if event_type in action_map:
+            if event_type == "Bonus":
+                st.markdown(
+                    "<div class='sv-under-development'><div class='title'>Bonus records · Under Development</div>"
+                    "<div class='note'>Verified bonus issue announcements and record dates will appear here when the exchange corporate-actions feed is ready.</div></div>",
+                    unsafe_allow_html=True,
+                )
+            elif event_type in action_map:
                 event_rows = partner_corporate_actions(exchange_symbol, action_map[event_type])
                 if event_rows:
                     rows = []
@@ -4583,95 +4737,6 @@ elif page == "Explore Stocks":
                     st.caption("Source: exchange board-meeting calendar via authenticated provider.")
                 else:
                     st.info("Board-meeting records are unavailable. Configure MFAPIS_API_KEY for the exchange meeting calendar.")
-        elif detail_tab == "Financials":
-            st.markdown("### Financials")
-            frequency_label=st.radio("Reporting period",["Quarterly","Annual"],horizontal=True,key=f"sv_detail_fin_frequency_{_slug(exchange_symbol)}")
-            statement_type=st.radio("Statement",["Profit & Loss","Cash Flow","Balance Sheet"],horizontal=True,key=f"sv_detail_fin_type_{_slug(exchange_symbol)}")
-            financials=get_statements(exchange_symbol,"quarterly" if frequency_label=="Quarterly" else "annual")
-            mapping={"Profit & Loss":"Income statement","Cash Flow":"Cash flow","Balance Sheet":"Balance sheet"}
-            statement=financials.get(mapping[statement_type],pd.DataFrame())
-            metric_defs={
-                "Profit & Loss":{"Revenue":["Total Revenue","Operating Revenue"],"Operating profit":["Operating Income","EBIT"],"Net profit":["Net Income","Net Income Common Stockholders"]},
-                "Cash Flow":{"Operating cash flow":["Operating Cash Flow"],"Investing cash flow":["Investing Cash Flow"],"Financing cash flow":["Financing Cash Flow"],"Free cash flow":["Free Cash Flow"]},
-                "Balance Sheet":{"Total assets":["Total Assets"],"Total debt":["Total Debt"],"Equity":["Stockholders Equity","Total Equity Gross Minority Interest"],"Working capital":["Working Capital"]}}
-            compact=statement_period_frame(statement,metric_defs[statement_type])
-            if compact.empty:
-                st.info("The selected financial statement is not available from the current provider.")
-            else:
-                metric_names=list(compact.columns)
-                selected_metric=st.selectbox("Financial metric",metric_names,key=f"sv_detail_fin_metric_{_slug(exchange_symbol)}")
-                values=compact[selected_metric].dropna().sort_index()
-                fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b %y") for x in values.index],y=values.values,text=[f"{v:,.2f}" for v in values.values],textposition="outside"))
-                fig.update_layout(title=selected_metric,yaxis_title=f"INR {st.session_state.get('sv_display_unit','Cr')}",showlegend=False)
-                render_chart(chart_layout(fig,340,False),width="stretch")
-                with st.expander("View financial figures"):
-                    table=compact.T.copy(); table.columns=[pd.Timestamp(x).strftime("%b %y") for x in table.columns]
-                    st.dataframe(table,width="stretch")
-            st.caption("Provider-reported figures. Standalone/consolidated reporting basis is not consistently exposed by the current connection; verify against company filings.")
-            if st.button("Open full Fundamental Analysis",key="sv_detail_full_fundamental"):
-                st.session_state.sv_page="Fundamental Analysis"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
-
-        elif detail_tab == "Shareholding":
-            st.markdown("### Shareholding")
-            insider=safe_num(info.get("heldPercentInsiders")); institutions=safe_num(info.get("heldPercentInstitutions"))
-            parts=[]
-            if np.isfinite(insider): parts.append(("Insiders / promoters proxy",max(0,insider*100)))
-            if np.isfinite(institutions): parts.append(("Institutional holders",max(0,institutions*100)))
-            if parts:
-                remainder=max(0,100-sum(v for _,v in parts)); parts.append(("Other / public float (approx.)",remainder))
-                left,right=st.columns([1,1.5])
-                with left:
-                    fig=go.Figure(go.Pie(labels=[x[0] for x in parts],values=[x[1] for x in parts],hole=.62,textinfo="label+percent"))
-                    fig.update_layout(title="Available ownership split",height=320,margin=dict(l=5,r=5,t=42,b=5))
-                    render_chart(fig,width="stretch",config={"displayModeBar":False})
-                with right:
-                    try: holders=ticker_obj.institutional_holders
-                    except Exception: holders=pd.DataFrame()
-                    if isinstance(holders,pd.DataFrame) and not holders.empty:
-                        st.markdown("**Reported institutional holders**")
-                        st.dataframe(holders,width="stretch",hide_index=True)
-                    else: st.info("Named institutional holders are not available from the current provider.")
-            else:
-                st.info("Shareholding percentages are unavailable for this stock from the current provider.")
-            st.caption("The available feed does not reliably provide Indian quarterly promoter, FII, DII and mutual-fund categories. This panel does not invent those values or historical trends.")
-            with st.expander("Additional ownership information"):
-                try: major=ticker_obj.major_holders
-                except Exception: major=pd.DataFrame()
-                if isinstance(major,pd.DataFrame) and not major.empty: st.dataframe(major,width="stretch")
-                else: st.info("No additional ownership breakdown returned.")
-
-        elif detail_tab == "News":
-            st.markdown("### Company news")
-            company_query=re.sub(r"[^A-Za-z0-9 +&.-]"," ",str(company_name)).strip().replace(" ","+")
-            feed_url=f"https://news.google.com/rss/search?q={company_query}+stock+India&hl=en-IN&gl=IN&ceid=IN:en"
-            try:
-                with st.spinner("Retrieving company headlines…"):
-                    headlines=fetch_rss_entries(feed_url,10)
-                if not headlines: st.info("No company headlines were returned for this query.")
-                for item in headlines:
-                    with st.container(border=True):
-                        st.markdown(f"**{item.get('title','Untitled headline')}**")
-                        st.caption(f"{item.get('source','Publisher unavailable')} · {item.get('published','Date unavailable')}")
-                        if item.get("link"): st.markdown(f"[Read original article]({item['link']})")
-            except Exception as exc:
-                st.warning(f"Company news is currently unavailable: {exc}")
-
-        elif detail_tab == "Events":
-            st.markdown("### Corporate actions & events")
-            try:
-                actions=ticker_obj.actions
-            except Exception:
-                actions=pd.DataFrame()
-            if isinstance(actions,pd.DataFrame) and not actions.empty:
-                event_rows=[]
-                for idx,row in actions.tail(30).sort_index(ascending=False).iterrows():
-                    dividends=safe_num(row.get("Dividends",0)); splits=safe_num(row.get("Stock Splits",0))
-                    if (np.isfinite(dividends) and dividends>0) or (np.isfinite(splits) and splits>0):
-                        event_rows.append({"Date":pd.Timestamp(idx).strftime("%d %b %Y"),"Dividend per share":inr(dividends) if dividends>0 else "—","Stock split":nfmt(splits) if splits>0 else "—"})
-                if event_rows: st.dataframe(pd.DataFrame(event_rows),width="stretch",hide_index=True)
-                else: st.info("No dividend or split events were returned in the provider's recent action history.")
-            else:
-                st.info("Corporate action history is unavailable from the current provider.")
     else:
         st.warning("Enter a valid company ticker to open its research workspace.")
 
@@ -4792,21 +4857,8 @@ elif page == "Fundamental Analysis":
             else:
                 display=ratios.copy(); display.index=[pd.Timestamp(x).strftime("%b '%y") for x in display.index]
                 st.markdown("**INDICATOR**")
-                left,right=st.columns([1.5,1])
-                with left:
-                    st.dataframe(display.T.rename_axis("Indicator"),width="stretch",column_config={c:st.column_config.NumberColumn(format="%.2f") for c in display.index})
-                with right:
-                    metric=st.selectbox("Historical ratio",list(ratios.columns),key="fund_ratio_main_metric")
-                    fig=go.Figure(go.Bar(x=display.index,y=display[metric],text=[f"{v:.2f}" for v in display[metric]],textposition="outside"))
-                    fig.update_layout(title=metric,height=310,showlegend=False)
-                    render_chart(chart_layout(fig,310,False),width="stretch")
-                selected=[m for m in ["ROE","Operating profit margin","Debt / equity"] if m in ratios.columns]
-                if selected:
-                    cols=st.columns(min(3,len(selected)))
-                    for col,metric in zip(cols,selected):
-                        fig=go.Figure(go.Bar(x=display.index,y=display[metric],text=[f"{v:.2f}" for v in display[metric]],textposition="outside"))
-                        fig.update_layout(title=metric,height=280,showlegend=False)
-                        render_chart(chart_layout(fig,280,False),width="stretch")
+                st.dataframe(display.T.rename_axis("Indicator"),width="stretch",column_config={c:st.column_config.NumberColumn(format="%.2f") for c in display.index})
+                render_financial_metric_charts(ratios.tail(5), currency=False, key_prefix="fund_ratios", chart_height=245, columns_count=2)
                 st.caption("Historical ratios are calculated only from rows exposed by the provider. Missing metrics are omitted; ratios may differ from exchange filings.")
         else:
             frequency="quarterly" if period_choice=="Quarterly P&L" else "annual"
@@ -4825,27 +4877,12 @@ elif page == "Fundamental Analysis":
             if display.empty: st.info("The selected statement rows are unavailable from the current provider.")
             else:
                 table=display.T.copy(); table.columns=[pd.Timestamp(x).strftime("%b '%y") for x in table.columns]
-                left,right=st.columns([1.5,1])
-                with left: st.dataframe(table,width="stretch",column_config={c:st.column_config.NumberColumn(format="%.2f") for c in table.columns})
-                with right:
-                    choices=list(display.columns)
-                    chosen=st.selectbox("Trend chart",choices,key=f"fund_statement_chart_{period_choice}")
-                    vals=display[chosen].dropna().sort_index()
-                    fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index],y=vals.values,text=[f"{v:,.2f}" for v in vals.values],textposition="outside"))
-                    fig.update_layout(title=chosen,height=310,showlegend=False)
-                    render_chart(chart_layout(fig,310,False),width="stretch")
-                if len(display.columns)>1:
-                    other=[x for x in display.columns if x!=chosen][:3]
-                    cols=st.columns(min(3,len(other)))
-                    for col,name in zip(cols,other):
-                        vals=display[name].dropna().sort_index()
-                        fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b '%y") for x in vals.index],y=vals.values))
-                        fig.update_layout(title=name,height=240,showlegend=False)
-                        render_chart(chart_layout(fig,240,False),width="stretch")
-            with st.expander("Raw provider statement"):
+                st.dataframe(table,width="stretch",column_config={c:st.column_config.NumberColumn(format="₹%.2f Cr") for c in table.columns})
+                render_financial_metric_charts(display, currency=True, key_prefix=f"fund_stmt_{period_choice}", chart_height=245, columns_count=2)
+            with st.expander("Raw provider statement · values in ₹ Cr"):
                 if statement.empty: st.info("No raw statement returned.")
-                else: st.dataframe(statement,width="stretch")
-            st.caption(f"Statement figures are provider-reported and converted to INR {st.session_state.get('sv_display_unit', 'Cr')} for display. The provider does not reliably expose a standalone/consolidated selector; reporting basis must be checked against company filings.")
+                else: st.dataframe(raw_statement_as_crore(statement),width="stretch")
+            st.caption("Statement amounts are displayed in ₹ Crores (Cr). Provider-reported figures; reporting basis must be checked against company filings.")
         with st.expander("Company profile"):
             st.write(info.get("longBusinessSummary") or "No company description is available from the provider.")
             st.caption(f"Sector: {info.get('sector') or '—'} · Industry: {info.get('industry') or '—'} · Website: {info.get('website') or '—'}")
@@ -5041,7 +5078,6 @@ elif page == "AI Forecasting":
                 cols[1].metric("Baseline MAE", pct(result["baseline_mae"], False))
                 cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
                 cols[3].metric("Holdout observations", f"{result['test_count']:,}")
-        st.warning("Forecasts are statistical estimates from historical price data. The long-term cases are heuristic scenarios based on provider-reported fundamentals and price history, not guaranteed returns or personalized investment advice.")
     elif saved and saved.get("key") != forecast_key:
         st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
 
@@ -5120,7 +5156,8 @@ elif page == "Risk Analysis":
     with a:
         symbol = symbol_input("risk_symbol", DEFAULT_SYMBOL)
     with b:
-        period = st.selectbox("Lookback period", ["6mo", "1y", "2y", "5y", "10y"], index=3)
+        risk_period_label = segmented_choice("Lookback period", ["6M", "1Y", "2Y", "5Y", "10Y"], "5Y", "sv_risk_lookback_period")
+        period = {"6M": "6mo", "1Y": "1y", "2Y": "2y", "5Y": "5y", "10Y": "10y"}[risk_period_label]
     frame = fetch_or_warn(symbol, period) if symbol else None
     if frame is not None:
         benchmark_name = st.selectbox("Benchmark", list(INDEXES.keys()), index=0)
@@ -5152,9 +5189,7 @@ elif page == "Risk Analysis":
             figure.update_layout(title="Historical drawdown profile", yaxis_tickformat=".0%")
             render_chart(chart_layout(figure, 390), width="stretch")
 
-            histogram = go.Figure(go.Histogram(x=returns, nbinsx=55, name="Daily return"))
-            histogram.update_layout(title="Daily return distribution", xaxis_tickformat=".0%")
-            render_chart(chart_layout(histogram, 330), width="stretch")
+            render_return_distribution(returns, "Risk Analysis")
             st.caption("Historical risk is backward-looking. VaR/CVaR are sample statistics, not a maximum-loss guarantee.")
 
 
@@ -5322,7 +5357,7 @@ elif page == "Watchlist & Alerts":
         selected_name = current_name
         st.session_state.sv_selected_watchlist = selected_name
         watch_count = len(db_get_watchlist(selected_name))
-        st.caption(f"{selected_name} · {watch_count} / 100 stocks · {len(db_get_watchlist_names())} / 20 watchlists")
+        st.caption(f"{selected_name} · {watch_count} / 50 stocks · {len(db_get_watchlist_names())} / 20 watchlists")
 
         manage_col, status_col = st.columns([1, 5])
         with manage_col:
@@ -5567,8 +5602,6 @@ elif page == "News & Sentiment":
         st.session_state["sv_news_search_query"] = query
         safe_query = re.sub(r"[^A-Za-z0-9 +&.-]", " ", query).strip().replace(" ", "+")
         feed_url = f"https://news.google.com/rss/search?q={safe_query}+India+stocks&hl=en-IN&gl=IN&ceid=IN:en"
-        positive_terms = {"growth", "profit", "surge", "rises", "upgrade", "record", "strong", "gain", "expands", "wins", "beats"}
-        negative_terms = {"loss", "falls", "drop", "decline", "fraud", "probe", "weak", "downgrade", "crash", "debt", "cuts"}
         try:
             with st.spinner("Fetching publisher headlines…"):
                 entries = fetch_rss_entries(feed_url, limit)
@@ -5576,10 +5609,7 @@ elif page == "News & Sentiment":
                 st.info("No RSS entries were returned for this query.")
             for entry in entries:
                 title = str(entry.get("title", "Untitled headline"))
-                words = set(re.findall(r"[a-z]+", title.lower()))
-                positive_count = len(words & positive_terms)
-                negative_count = len(words & negative_terms)
-                sentiment = "Positive" if positive_count > negative_count else "Negative" if negative_count > positive_count else "Neutral"
+                sentiment, positive_count, negative_count = classify_news_sentiment(title, entry.get("summary", ""))
                 source = entry.get("source", "Publisher unavailable")
                 with st.container(border=True):
                     left, right = st.columns([5, 1])
@@ -5589,7 +5619,7 @@ elif page == "News & Sentiment":
                         if entry.get("link"):
                             st.markdown(f"[Open original article]({entry['link']})")
                     with right:
-                        st.markdown(f"**{sentiment.upper()}**")
+                        render_sentiment_badge(sentiment)
                     st.caption(
                         f"Positive keyword matches: {positive_count} · Negative keyword matches: {negative_count}"
                     )
