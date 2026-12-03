@@ -58,8 +58,8 @@ _LIVE_SEARCH_HTML = r"""<!doctype html>
 <style>
 :root { color-scheme: dark; font-family: Manrope, Arial, sans-serif; }
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: transparent; color: #e9eff7; overflow: visible; }
-.wrap { width: 100%; padding: 0 1px 3px; position: relative; overflow: visible; }
+html, body { margin: 0; padding: 0; background: transparent; color: #e9eff7; overflow: hidden !important; height: auto !important; min-height: 0 !important; }
+.wrap { width: 100%; height: auto; min-height: 0; padding: 0 1px 3px; position: relative; overflow: visible; }
 .label { display:block; color:#e9eff7; font-size:13px; margin:0 0 7px; font-weight:600; }
 .line { display:flex; gap:10px; align-items:center; }
 .input-wrap { flex:1; min-width:0; }
@@ -68,7 +68,7 @@ input:focus { border-color:#3ac8a5; box-shadow:0 0 0 1px #3ac8a5; }
 button.search { flex:0 0 116px; height:41px; border:0; border-radius:9px; background:#3ac8a5; color:#06140f; font-weight:800; font-size:13px; cursor:pointer; }
 button.search:hover { filter:brightness(1.06); }
 .hint { color:#91a0b4; font-size:10px; margin-top:5px; }
-.suggestions { display:none; position:relative; z-index:99999; margin-top:5px; width:100%; max-height:260px; overflow-y:auto; background:#171e29; border:1px solid #344154; border-radius:11px; box-shadow:0 12px 28px rgba(0,0,0,.55); }
+.suggestions { display:none; position:relative; z-index:99999; margin-top:5px; width:100%; max-height:220px; overflow-y:auto; overscroll-behavior:contain; background:#171e29; border:1px solid #344154; border-radius:11px; box-shadow:0 12px 28px rgba(0,0,0,.55); }
 .suggestions.open { display:block; }
 .option { width:100%; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 12px; background:transparent; border:0; border-bottom:1px solid #263244; color:#e9eff7; text-align:left; cursor:pointer; font:inherit; }
 .option:last-child { border-bottom:0; }
@@ -125,8 +125,12 @@ button.search:hover { filter:brightness(1.06); }
       return {...o, _score:score};
     }).filter(o => o._score > 0).sort((a,b) => b._score-a._score).slice(0,7);
   }
+  const wrap = document.querySelector('.wrap');
   function updateHeight() {
-    const h = Math.max(96, Math.ceil(document.documentElement.scrollHeight + 5));
+    // Measure only the component's own content. documentElement.scrollHeight can
+    // inherit Streamlit's tall iframe viewport and create a huge empty panel.
+    const contentHeight = wrap ? Math.ceil(wrap.getBoundingClientRect().height + 8) : 112;
+    const h = Math.max(104, Math.min(340, contentHeight));
     window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setFrameHeight', height:h}, '*');
   }
   function render() {
@@ -197,8 +201,13 @@ button.search:hover { filter:brightness(1.06); }
     if (!focused && input.value !== requestedQuery && input.value === '') input.value = requestedQuery;
     render();
   });
+  if (window.ResizeObserver && wrap) {
+    const resizeObserver = new ResizeObserver(() => requestAnimationFrame(updateHeight));
+    resizeObserver.observe(wrap);
+  }
+  window.addEventListener('resize', updateHeight);
   window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:componentReady', apiVersion:1}, '*');
-  updateHeight();
+  requestAnimationFrame(updateHeight);
 })();
 </script>
 </body>
