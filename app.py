@@ -42,7 +42,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.4.0"
+APP_VERSION = "4.5.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -438,6 +438,10 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 
 .sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:8px 0 7px; }}
 div[class*="st-key-sv_main_tab_"] button {{ min-height:2.8rem; border-radius:10px; font-size:.9rem; font-weight:850; letter-spacing:.02em; }}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] {{ gap:0!important; border-bottom:1px solid var(--sv-border); align-items:stretch; }}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label {{ border-radius:0!important; padding:8px 12px!important; margin:0!important; border-bottom:2px solid transparent; background:transparent!important; }}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label > div:first-child {{ display:none!important; }}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) {{ border-bottom-color:#159ed2!important; color:#43b8eb!important; }}
 [data-testid="stPlotlyChart"] {{ width:100% !important; min-width:0 !important; contain:layout paint; }}
 [data-testid="stPlotlyChart"] > div {{ width:100% !important; min-width:0 !important; }}
 
@@ -2151,70 +2155,324 @@ if page == "Market Dashboard":
 # 2. EXPLORE STOCKS
 # =============================================================================
 elif page == "Explore Stocks":
-    page_header("COMPANY INTELLIGENCE / SINGLE STOCK", "Explore stocks", "Company profile, market snapshot, price structure and provider-reported fundamentals.")
-    col_symbol, col_period = st.columns([1, 2])
-    with col_symbol:
-        symbol = symbol_input("explore_symbol", DEFAULT_SYMBOL)
-    with col_period:
-        period = st.selectbox("History window", ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y"], index=4, key="explore_period")
-    frame = fetch_or_warn(symbol, period) if symbol else None
-    if frame is not None:
-        info = get_company_info(symbol)
-        last = float(frame.Close.iloc[-1])
-        one_year = get_history(symbol, "1y")
-        intraday = get_history(symbol, "1d", "5m")
-        day_frame = intraday if not intraday.empty else frame.tail(1)
-        today_high = float(day_frame.High.max()) if not day_frame.empty else np.nan
-        today_low = float(day_frame.Low.min()) if not day_frame.empty else np.nan
-        open_price = float(day_frame.Open.iloc[0]) if not day_frame.empty else safe_num(info.get("regularMarketOpen"))
-        prev_close = safe_num(info.get("regularMarketPreviousClose"))
-        if not np.isfinite(prev_close) and len(frame) > 1: prev_close = float(frame.Close.iloc[-2])
-        total_volume = float(day_frame.Volume.sum()) if not day_frame.empty else np.nan
-        if not intraday.empty and intraday.Volume.sum() > 0:
-            typical = (intraday.High + intraday.Low + intraday.Close) / 3
-            avg_traded = float((typical * intraday.Volume).sum() / intraday.Volume.sum())
-            last_bar_volume = float(intraday.Volume.iloc[-1])
-            last_time = pd.Timestamp(intraday.index[-1]).strftime("%d %b %Y · %H:%M")
-        else:
-            avg_traded, last_bar_volume = np.nan, np.nan
-            last_time = pd.Timestamp(frame.index[-1]).strftime("%d %b %Y")
-        traded_value = avg_traded * total_volume if np.isfinite(avg_traded) and np.isfinite(total_volume) else np.nan
-        week_high = safe_num(info.get("fiftyTwoWeekHigh")); week_low = safe_num(info.get("fiftyTwoWeekLow"))
-        if not np.isfinite(week_high) and not one_year.empty: week_high = float(one_year.High.max())
-        if not np.isfinite(week_low) and not one_year.empty: week_low = float(one_year.Low.min())
-        st.markdown(f"### {info.get('longName') or symbol}")
-        left, right = st.columns([1.05, 1], gap="large")
-        with left:
-            st.markdown("<div style='color:#35a9e8;font-weight:700;margin-bottom:14px'>Live market snapshot</div>", unsafe_allow_html=True)
-            a,b=st.columns(2)
-            a.markdown(f"**Today's low**\n\n{inr(today_low)}")
-            b.markdown(f"**Today's high**\n\n{inr(today_high)}")
-            st.markdown("<style>.sv-range-track{height:4px;background:#4b515c;border-radius:8px;position:relative;margin:10px 0 15px;width:100%;}.sv-range-marker{position:absolute;top:-5px;transform:translateX(-50%);width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #ef5362;}.sv-range-label{display:none}</style>",unsafe_allow_html=True)
-            st.markdown(range_bar_html(last,today_low,today_high,"Today's range"),unsafe_allow_html=True)
-            a,b=st.columns(2); a.markdown(f"**52 weeks low**\n\n{inr(week_low)}"); b.markdown(f"**52 weeks high**\n\n{inr(week_high)}")
-            st.markdown(range_bar_html(last,week_low,week_high,"52-week range"),unsafe_allow_html=True)
-            a,b=st.columns(2); a.markdown(f"**Open**\n\n{inr(open_price)}"); b.markdown(f"**Prev. close**\n\n{inr(prev_close)}")
-            a,b=st.columns(2); a.markdown(f"**Average traded price***\n\n{inr(avg_traded)}"); b.markdown(f"**Volume (shares)**\n\n{short_count(total_volume)}")
-            a,b=st.columns(2); a.markdown(f"**Price range**\n\n{inr(today_low)} – {inr(today_high)}"); b.markdown(f"**Total traded value***\n\n₹{short_num(traded_value)}")
-            a,b=st.columns(2); a.markdown(f"**Last traded date**\n\n{last_time}"); b.markdown(f"**Last bar quantity**\n\n{short_count(last_bar_volume)}")
-        with right:
-            st.markdown("<div style='color:#35a9e8;font-weight:700;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
-            fundamental_fields=[("Market cap",short_num(info.get("marketCap"))),("ROE",pct(info.get("returnOnEquity"),False)),("P/E ratio",nfmt(info.get("trailingPE"))),("P/B ratio",nfmt(info.get("priceToBook"))),("Industry P/E",nfmt(info.get("industryPE"))),("Dividend yield",dividend_yield_display(info,last))]
-            for i in range(0,len(fundamental_fields),2):
-                a,b=st.columns(2); a.markdown(f"**{fundamental_fields[i][0]}**\n\n{fundamental_fields[i][1]}"); b.markdown(f"**{fundamental_fields[i+1][0]}**\n\n{fundamental_fields[i+1][1]}")
-        st.caption("Source: Yahoo Finance via yfinance. Average traded price is an approximate 5-minute-bar VWAP; last bar quantity is not exchange-reported last-trade quantity. Provider data may be delayed.")
-        show_recommendation_panel(frame)
-        overlays=["SMA20","SMA50"]
-        render_chart(technical_chart(frame,f"{symbol} · price structure",overlays,True),width="stretch")
-        data_note(frame)
-        with st.expander("Company profile and classification"):
-            a,b=st.columns([1.4,1])
-            a.write(info.get("longBusinessSummary") or "A company description is unavailable from the provider.")
-            b.write(f"**Sector:** {info.get('sector') or '—'}\n\n**Industry:** {info.get('industry') or '—'}\n\n**Exchange:** {info.get('exchange') or '—'}\n\n**Website:** {info.get('website') or '—'}")
-        with st.form("explore_add_watch"):
-            label=st.text_input("Watchlist label (optional)",value=info.get("longName") or "")
-            if st.form_submit_button("＋ Add to watchlist",type="primary"):
-                db_add_watch(symbol,label); st.success(f"{symbol} added to your watchlist.")
+    # Company workspace follows the supplied reference: quote header, eight
+    # company-specific tabs, main price chart/actions, market depth, then the
+    # two-column market snapshot and fundamentals. Other app pages remain
+    # available from the Stocks navigation menu.
+    raw_symbol = symbol_input("explore_symbol", DEFAULT_SYMBOL)
+    if raw_symbol:
+        base_symbol = raw_symbol.rsplit(".", 1)[0] if raw_symbol.endswith((".NS", ".BO")) else raw_symbol
+        default_exchange = "BSE" if raw_symbol.endswith(".BO") else "NSE"
+        if "sv_explore_exchange" not in st.session_state:
+            st.session_state.sv_explore_exchange = default_exchange
+        header_left, header_mid, header_right = st.columns([4.1, 2.1, 2.4], gap="medium")
+        with header_left:
+            info = get_company_info(raw_symbol)
+            company_name = info.get("longName") or info.get("shortName") or base_symbol
+            back_col, company_col = st.columns([0.35, 5.0], vertical_alignment="center")
+            if back_col.button("←", key="sv_stock_back_to_markets", help="Back to Markets"):
+                st.session_state.sv_page = "Market Dashboard"
+                st.session_state.sv_primary_tab = "Markets"
+                st.rerun()
+            company_col.markdown(f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>", unsafe_allow_html=True)
+        with header_mid:
+            st.radio("Exchange", ["NSE", "BSE"], horizontal=True, key="sv_explore_exchange", label_visibility="collapsed")
+        exchange_symbol = f"{base_symbol}.NS" if st.session_state.sv_explore_exchange == "NSE" else f"{base_symbol}.BO"
+        info = get_company_info(exchange_symbol) or info
+        ticker_obj = yf.Ticker(exchange_symbol)
+        header_frame = get_history(exchange_symbol, "5d")
+        header_price = float(header_frame.Close.iloc[-1]) if not header_frame.empty else safe_num(info.get("regularMarketPrice"))
+        header_prev = float(header_frame.Close.iloc[-2]) if len(header_frame) > 1 else safe_num(info.get("regularMarketPreviousClose"))
+        header_change = (header_price / header_prev - 1) if np.isfinite(header_price) and np.isfinite(header_prev) and header_prev else np.nan
+        with header_right:
+            b1, b2 = st.columns(2)
+            if b1.button("◈ Option chain", key="sv_stock_option_chain_shortcut", width="stretch"):
+                st.session_state["sv_stock_detail_tab"] = "F&O"
+                st.rerun()
+            if b2.button("＋ Watchlist", key="sv_stock_watch_shortcut", width="stretch"):
+                db_add_watch(exchange_symbol, company_name)
+                st.toast(f"{company_name} added to Watchlist", icon="✅")
+        price_color = C["green"] if np.isfinite(header_change) and header_change >= 0 else C["red"]
+        st.markdown(
+            f"<div style='display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:5px 0 13px'>"
+            f"<span style='color:{C['muted']};font-size:11px;font-weight:800'>{exchange_symbol}</span>"
+            f"<span style='font-size:1.55rem;font-weight:800;font-family:DM Mono,monospace'>{inr(header_price)}</span>"
+            f"<span style='color:{price_color};font-weight:750'>{pct(header_change)}</span></div>",
+            unsafe_allow_html=True,
+        )
+
+        stock_sections = ["Overview", "Research", "F&O", "Technicals", "Financials", "Shareholding", "News", "Events"]
+        if "sv_stock_detail_tab" not in st.session_state:
+            st.session_state.sv_stock_detail_tab = "Overview"
+        detail_tab = st.radio("Company workspace", stock_sections, horizontal=True,
+                              key="sv_stock_detail_tab", label_visibility="collapsed")
+        st.markdown("<div style='height:3px;border-bottom:1px solid #2c394b;margin:-5px 0 12px'></div>", unsafe_allow_html=True)
+
+        if detail_tab == "Overview":
+            overview_periods = {"1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"), "1Y": ("1y", "1d"), "5Y": ("5y", "1wk")}
+            control, return_col = st.columns([3.0, 1.0])
+            with control:
+                chart_period = st.radio("Price history", list(overview_periods), index=4, horizontal=True, key="sv_stock_overview_period", label_visibility="collapsed")
+            chart_range, chart_interval = overview_periods[chart_period]
+            price_frame = get_history(exchange_symbol, chart_range, chart_interval)
+            if price_frame.empty:
+                price_frame = get_history(exchange_symbol, "1y", "1d")
+            if not price_frame.empty:
+                five_year = get_history(exchange_symbol, "5y", "1wk")
+                five_year_return = (float(five_year.Close.iloc[-1] / five_year.Close.iloc[0] - 1)
+                                    if len(five_year) > 1 and five_year.Close.iloc[0] else np.nan)
+                with return_col:
+                    st.markdown(f"<div style='text-align:right;font-size:10px;color:{C['muted']};font-weight:800'>5 YEAR RETURN</div><div style='text-align:right;color:{C['green']};font-weight:800'>{pct(five_year_return)}</div>", unsafe_allow_html=True)
+                price_fig = go.Figure(go.Scatter(
+                    x=price_frame.index, y=price_frame.Close, mode="lines", name="Price",
+                    line=dict(color="#21bd82", width=2), fill="tozeroy",
+                    fillcolor="rgba(33,189,130,0.18)",
+                    hovertemplate="%{x|%d %b %Y}<br>₹%{y:,.2f}<extra></extra>"))
+                price_fig.update_layout(title=None, height=310, showlegend=False,
+                    margin=dict(l=10,r=10,t=12,b=16), xaxis_rangeslider_visible=False,
+                    yaxis_title=None, xaxis_title=None)
+                render_chart(chart_layout(price_fig, 310, False), width="stretch", config={"displayModeBar": False})
+                chart_actions = st.columns([1, 1, 2.2, 2.2])
+                if chart_actions[0].button("Detailed chart", key="sv_stock_detailed_chart", width="stretch"):
+                    st.session_state.sv_page = "Technical Analysis"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
+                if chart_actions[1].button("Trade from charts", key="sv_stock_trade_chart", width="stretch"):
+                    st.session_state.sv_page = "Trading Planner"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
+                chart_actions[2].caption("Historical prices from Yahoo Finance · may be delayed")
+            else:
+                st.info("Historical price chart is unavailable for this exchange/symbol.")
+
+            action_cols = st.columns([1, 1, 1.15, 1.15, 1.15])
+            if action_cols[0].button("Buy", key="sv_stock_buy_action", type="primary", width="stretch"):
+                st.session_state["planner_side"] = "Long"
+                st.session_state.pop("planner_direction", None)
+                st.session_state.sv_page = "Trading Planner"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
+            if action_cols[1].button("Sell", key="sv_stock_sell_action", width="stretch"):
+                st.session_state["planner_side"] = "Short"
+                st.session_state.pop("planner_direction", None)
+                st.session_state.sv_page = "Trading Planner"; st.session_state.sv_primary_tab = "Stocks"; st.rerun()
+            with action_cols[2]:
+                with st.popover("Set alert", use_container_width=True):
+                    with st.form("sv_stock_quick_alert_form"):
+                        alert_measure = st.selectbox("Alert type", ["price", "rsi"], key="sv_stock_alert_measure")
+                        alert_condition = st.selectbox("Condition", ["above", "below"], key="sv_stock_alert_condition")
+                        alert_value = st.number_input("Threshold", min_value=0.01, value=float(header_price) if np.isfinite(header_price) and header_price > 0 else 100.0, key="sv_stock_alert_value")
+                        if st.form_submit_button("Save alert", type="primary"):
+                            db_create_alert(exchange_symbol, alert_measure, alert_condition, float(alert_value))
+                            st.success("Alert saved to Watchlist.")
+            if action_cols[3].button("Start SIP", key="sv_stock_sip_action", width="stretch"):
+                st.info("SIP scheduling requires a connected broker or mutual-fund provider. No investment instruction has been submitted.")
+            if action_cols[4].button("Create GTT", key="sv_stock_gtt_action", width="stretch"):
+                st.info("GTT order placement requires a connected broker. This research app does not place orders.")
+
+            st.markdown("<div style='height:9px'></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='background:{C['surface2']};padding:13px 15px;border-left:3px solid {C['blue']};border-radius:7px;color:{C['blue']};font-weight:700'>▦  Start SIP in {company_name} <span style='float:right'>›</span></div>", unsafe_allow_html=True)
+            st.markdown("### Market depth")
+            depth_left, depth_right = st.columns(2)
+            with depth_left:
+                st.markdown("**BUYERS**")
+                st.caption("Orders　　 Quantity　　 Price")
+            with depth_right:
+                st.markdown("**SELLERS**")
+                st.caption("Price　　 Quantity　　 Orders")
+            st.info("Level-2 market depth is not supplied by the current Yahoo Finance connection. Bid/ask quantities are not estimated or fabricated.")
+
+            latest_daily = get_history(exchange_symbol, "1d", "5m")
+            one_year = get_history(exchange_symbol, "1y", "1d")
+            day_frame = latest_daily if not latest_daily.empty else price_frame.tail(1)
+            today_high = float(day_frame.High.max()) if not day_frame.empty else np.nan
+            today_low = float(day_frame.Low.min()) if not day_frame.empty else np.nan
+            open_price = float(day_frame.Open.iloc[0]) if not day_frame.empty else safe_num(info.get("regularMarketOpen"))
+            prev_close = safe_num(info.get("regularMarketPreviousClose"))
+            if not np.isfinite(prev_close) and len(price_frame) > 1: prev_close = float(price_frame.Close.iloc[-2])
+            total_volume = float(day_frame.Volume.sum()) if not day_frame.empty else np.nan
+            if not latest_daily.empty and latest_daily.Volume.sum() > 0:
+                typical = (latest_daily.High + latest_daily.Low + latest_daily.Close) / 3
+                avg_traded = float((typical * latest_daily.Volume).sum() / latest_daily.Volume.sum())
+                last_bar_volume = float(latest_daily.Volume.iloc[-1])
+                last_time = pd.Timestamp(latest_daily.index[-1]).strftime("%d %b %Y · %H:%M")
+            else:
+                avg_traded, last_bar_volume = np.nan, np.nan
+                last_time = pd.Timestamp(price_frame.index[-1]).strftime("%d %b %Y") if not price_frame.empty else "—"
+            traded_value = avg_traded * total_volume if np.isfinite(avg_traded) and np.isfinite(total_volume) else np.nan
+            week_high = safe_num(info.get("fiftyTwoWeekHigh")); week_low = safe_num(info.get("fiftyTwoWeekLow"))
+            if not np.isfinite(week_high) and not one_year.empty: week_high = float(one_year.High.max())
+            if not np.isfinite(week_low) and not one_year.empty: week_low = float(one_year.Low.min())
+            st.markdown("---")
+            left, right = st.columns([1.05, 1.0], gap="large")
+            with left:
+                st.markdown("<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Live market snapshot</div>", unsafe_allow_html=True)
+                a,b=st.columns(2); a.markdown(f"**Today's low**\n\n{inr(today_low)}"); b.markdown(f"**Today's high**\n\n{inr(today_high)}")
+                st.markdown(range_bar_html(header_price,today_low,today_high,"Today's range"),unsafe_allow_html=True)
+                a,b=st.columns(2); a.markdown(f"**52 weeks low**\n\n{inr(week_low)}"); b.markdown(f"**52 weeks high**\n\n{inr(week_high)}")
+                st.markdown(range_bar_html(header_price,week_low,week_high,"52-week range"),unsafe_allow_html=True)
+                a,b=st.columns(2); a.markdown(f"**Open**\n\n{inr(open_price)}"); b.markdown(f"**Prev. close**\n\n{inr(prev_close)}")
+                a,b=st.columns(2); a.markdown(f"**Average traded price***\n\n{inr(avg_traded)}"); b.markdown(f"**Volume (shares)**\n\n{short_count(total_volume)}")
+                a,b=st.columns(2); a.markdown(f"**Price range**\n\n{inr(today_low)} – {inr(today_high)}"); b.markdown(f"**Total traded value***\n\n₹{short_num(traded_value)}")
+                a,b=st.columns(2); a.markdown(f"**Last traded date**\n\n{last_time}"); b.markdown(f"**Last bar quantity**\n\n{short_count(last_bar_volume)}")
+            with right:
+                st.markdown("<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
+                fields=[("Market cap",short_num(info.get("marketCap"))), ("ROE",pct(info.get("returnOnEquity"),False)),
+                        ("P/E ratio",nfmt(info.get("trailingPE"))), ("P/B ratio",nfmt(info.get("priceToBook"))),
+                        ("Industry P/E",nfmt(info.get("industryPE"))), ("Dividend yield",dividend_yield_display(info,header_price))]
+                for i in range(0,len(fields),2):
+                    a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
+            st.caption("Yahoo Finance via yfinance; delayed/provider data. Average traded price is an approximate 5-minute-bar VWAP. Last bar quantity is not exchange-reported last-trade quantity.")
+
+        elif detail_tab == "Research":
+            research_history = get_history(exchange_symbol, "2y")
+            if not research_history.empty:
+                show_recommendation_panel(research_history)
+                action_cols = st.columns(3)
+                if action_cols[0].button("AI Forecasting", key="sv_company_open_forecast", width="stretch"):
+                    st.session_state.sv_page="AI Forecasting"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+                if action_cols[1].button("Valuation", key="sv_company_open_valuation", width="stretch"):
+                    st.session_state.sv_page="Valuation Centre"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+                if action_cols[2].button("Risk analysis", key="sv_company_open_risk", width="stretch"):
+                    st.session_state.sv_page="Risk Analysis"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+            else:
+                st.info("Research recommendation is unavailable because sufficient historical data were not returned.")
+            st.markdown("### Company overview")
+            st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
+            st.caption(f"Sector: {info.get('sector') or '—'} · Industry: {info.get('industry') or '—'} · Exchange: {info.get('exchange') or '—'}")
+
+        elif detail_tab == "F&O":
+            st.markdown("### Futures & Options")
+            try:
+                ticker_obj = yf.Ticker(exchange_symbol)
+                expiries = list(ticker_obj.options or [])
+                if not expiries:
+                    st.info("An options chain is not available for this symbol from the current provider. F&O eligibility and derivatives data are not inferred.")
+                else:
+                    expiry = st.selectbox("Expiry", expiries, key=f"sv_fno_expiry_{_slug(exchange_symbol)}")
+                    chain = ticker_obj.option_chain(expiry)
+                    calls, puts = st.columns(2)
+                    with calls:
+                        st.markdown("**CALLS**")
+                        if isinstance(chain.calls,pd.DataFrame) and not chain.calls.empty: st.dataframe(chain.calls,width="stretch",hide_index=True)
+                        else: st.info("No call contracts returned.")
+                    with puts:
+                        st.markdown("**PUTS**")
+                        if isinstance(chain.puts,pd.DataFrame) and not chain.puts.empty: st.dataframe(chain.puts,width="stretch",hide_index=True)
+                        else: st.info("No put contracts returned.")
+            except Exception as exc:
+                st.info(f"Option-chain data could not be retrieved from the current provider: {exc}")
+
+        elif detail_tab == "Technicals":
+            technical_history = get_history(exchange_symbol, "3y")
+            if technical_history.empty:
+                st.info("Technical chart data are unavailable for this symbol.")
+            else:
+                default_overlays=["SMA20","SMA50"]
+                overlay_choices=st.multiselect("Moving averages",["SMA20","SMA50","SMA200","EMA20","EMA50"],default=default_overlays,key=f"sv_detail_overlays_{_slug(exchange_symbol)}")
+                render_chart(technical_chart(technical_history,f"{exchange_symbol} · price structure",overlay_choices,True),width="stretch")
+                latest_ind=add_indicators(technical_history).iloc[-1]
+                st.markdown("**Technical snapshot**")
+                rsi_label="Overbought" if latest_ind.RSI>=70 else "Oversold" if latest_ind.RSI<=30 else "Neutral"
+                macd_label="Bullish momentum" if latest_ind.MACD>latest_ind.MACDSignal else "Bearish momentum"
+                st.write(f"RSI: **{nfmt(latest_ind.RSI)} · {rsi_label}**　 MACD: **{macd_label}**　 Close vs SMA50: **{'Above' if latest_ind.Close>latest_ind.SMA50 else 'Below / unavailable'}**　 Close vs SMA200: **{'Above' if pd.notna(latest_ind.SMA200) and latest_ind.Close>latest_ind.SMA200 else 'Below / unavailable'}**")
+                if st.button("Open full Technical Analysis",key="sv_detail_full_technical"):
+                    st.session_state.sv_page="Technical Analysis"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+
+        elif detail_tab == "Financials":
+            st.markdown("### Financials")
+            frequency_label=st.radio("Reporting period",["Quarterly","Annual"],horizontal=True,key=f"sv_detail_fin_frequency_{_slug(exchange_symbol)}")
+            statement_type=st.radio("Statement",["Profit & Loss","Cash Flow","Balance Sheet"],horizontal=True,key=f"sv_detail_fin_type_{_slug(exchange_symbol)}")
+            financials=get_statements(exchange_symbol,"quarterly" if frequency_label=="Quarterly" else "annual")
+            mapping={"Profit & Loss":"Income statement","Cash Flow":"Cash flow","Balance Sheet":"Balance sheet"}
+            statement=financials.get(mapping[statement_type],pd.DataFrame())
+            metric_defs={
+                "Profit & Loss":{"Revenue":["Total Revenue","Operating Revenue"],"Operating profit":["Operating Income","EBIT"],"Net profit":["Net Income","Net Income Common Stockholders"]},
+                "Cash Flow":{"Operating cash flow":["Operating Cash Flow"],"Investing cash flow":["Investing Cash Flow"],"Financing cash flow":["Financing Cash Flow"],"Free cash flow":["Free Cash Flow"]},
+                "Balance Sheet":{"Total assets":["Total Assets"],"Total debt":["Total Debt"],"Equity":["Stockholders Equity","Total Equity Gross Minority Interest"],"Working capital":["Working Capital"]}}
+            compact=statement_period_frame(statement,metric_defs[statement_type])
+            if compact.empty:
+                st.info("The selected financial statement is not available from the current provider.")
+            else:
+                metric_names=list(compact.columns)
+                selected_metric=st.selectbox("Financial metric",metric_names,key=f"sv_detail_fin_metric_{_slug(exchange_symbol)}")
+                values=compact[selected_metric].dropna().sort_index()
+                fig=go.Figure(go.Bar(x=[pd.Timestamp(x).strftime("%b %y") for x in values.index],y=values.values,text=[f"{v:,.2f}" for v in values.values],textposition="outside"))
+                fig.update_layout(title=selected_metric,yaxis_title=f"INR {st.session_state.get('sv_display_unit','Cr')}",showlegend=False)
+                render_chart(chart_layout(fig,340,False),width="stretch")
+                with st.expander("View financial figures"):
+                    table=compact.T.copy(); table.columns=[pd.Timestamp(x).strftime("%b %y") for x in table.columns]
+                    st.dataframe(table,width="stretch")
+            st.caption("Provider-reported figures. Standalone/consolidated reporting basis is not consistently exposed by the current connection; verify against company filings.")
+            if st.button("Open full Fundamental Analysis",key="sv_detail_full_fundamental"):
+                st.session_state.sv_page="Fundamental Analysis"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+
+        elif detail_tab == "Shareholding":
+            st.markdown("### Shareholding")
+            insider=safe_num(info.get("heldPercentInsiders")); institutions=safe_num(info.get("heldPercentInstitutions"))
+            parts=[]
+            if np.isfinite(insider): parts.append(("Insiders / promoters proxy",max(0,insider*100)))
+            if np.isfinite(institutions): parts.append(("Institutional holders",max(0,institutions*100)))
+            if parts:
+                remainder=max(0,100-sum(v for _,v in parts)); parts.append(("Other / public float (approx.)",remainder))
+                left,right=st.columns([1,1.5])
+                with left:
+                    fig=go.Figure(go.Pie(labels=[x[0] for x in parts],values=[x[1] for x in parts],hole=.62,textinfo="label+percent"))
+                    fig.update_layout(title="Available ownership split",height=320,margin=dict(l=5,r=5,t=42,b=5))
+                    render_chart(fig,width="stretch",config={"displayModeBar":False})
+                with right:
+                    try: holders=ticker_obj.institutional_holders
+                    except Exception: holders=pd.DataFrame()
+                    if isinstance(holders,pd.DataFrame) and not holders.empty:
+                        st.markdown("**Reported institutional holders**")
+                        st.dataframe(holders,width="stretch",hide_index=True)
+                    else: st.info("Named institutional holders are not available from the current provider.")
+            else:
+                st.info("Shareholding percentages are unavailable for this stock from the current provider.")
+            st.caption("The available feed does not reliably provide Indian quarterly promoter, FII, DII and mutual-fund categories. This panel does not invent those values or historical trends.")
+            with st.expander("Additional ownership information"):
+                try: major=ticker_obj.major_holders
+                except Exception: major=pd.DataFrame()
+                if isinstance(major,pd.DataFrame) and not major.empty: st.dataframe(major,width="stretch")
+                else: st.info("No additional ownership breakdown returned.")
+
+        elif detail_tab == "News":
+            st.markdown("### Company news")
+            company_query=re.sub(r"[^A-Za-z0-9 +&.-]"," ",str(company_name)).strip().replace(" ","+")
+            feed_url=f"https://news.google.com/rss/search?q={company_query}+stock+India&hl=en-IN&gl=IN&ceid=IN:en"
+            try:
+                with st.spinner("Retrieving company headlines…"):
+                    headlines=fetch_rss_entries(feed_url,10)
+                if not headlines: st.info("No company headlines were returned for this query.")
+                for item in headlines:
+                    with st.container(border=True):
+                        st.markdown(f"**{item.get('title','Untitled headline')}**")
+                        st.caption(f"{item.get('source','Publisher unavailable')} · {item.get('published','Date unavailable')}")
+                        if item.get("link"): st.markdown(f"[Read original article]({item['link']})")
+            except Exception as exc:
+                st.warning(f"Company news is currently unavailable: {exc}")
+
+        elif detail_tab == "Events":
+            st.markdown("### Corporate actions & events")
+            try:
+                actions=ticker_obj.actions
+            except Exception:
+                actions=pd.DataFrame()
+            if isinstance(actions,pd.DataFrame) and not actions.empty:
+                event_rows=[]
+                for idx,row in actions.tail(30).sort_index(ascending=False).iterrows():
+                    dividends=safe_num(row.get("Dividends",0)); splits=safe_num(row.get("Stock Splits",0))
+                    if (np.isfinite(dividends) and dividends>0) or (np.isfinite(splits) and splits>0):
+                        event_rows.append({"Date":pd.Timestamp(idx).strftime("%d %b %Y"),"Dividend per share":inr(dividends) if dividends>0 else "—","Stock split":nfmt(splits) if splits>0 else "—"})
+                if event_rows: st.dataframe(pd.DataFrame(event_rows),width="stretch",hide_index=True)
+                else: st.info("No dividend or split events were returned in the provider's recent action history.")
+            else:
+                st.info("Corporate action history is unavailable from the current provider.")
+            try:
+                earnings=yf.Ticker(exchange_symbol).get_earnings_dates(limit=8)
+            except Exception:
+                earnings=pd.DataFrame()
+            if isinstance(earnings,pd.DataFrame) and not earnings.empty:
+                st.markdown("**Provider earnings calendar**")
+                st.dataframe(earnings,width="stretch")
+            else:
+                st.caption("An earnings calendar is not available for this symbol from the current provider.")
+    else:
+        st.warning("Enter a valid company ticker to open its research workspace.")
 
 # =============================================================================
 # 3. TECHNICAL ANALYSIS
@@ -2752,7 +3010,8 @@ elif page == "Trading Planner":
             st.warning("ATR is unavailable for this symbol; stop distance cannot be calculated.")
         else:
             left, middle, right = st.columns(3)
-            direction = left.selectbox("Position direction", ["Long", "Short"])
+            planner_default_side = st.session_state.get("planner_side", "Long")
+            direction = left.selectbox("Position direction", ["Long", "Short"], index=0 if planner_default_side == "Long" else 1, key="planner_direction")
             atr_multiple = middle.slider("ATR stop multiple", 0.5, 5.0, 2.0, 0.25)
             reward_multiple = right.slider("Reward multiple", 1.0, 5.0, 2.0, 0.25)
             stop = entry - float(atr) * atr_multiple if direction == "Long" else entry + float(atr) * atr_multiple
