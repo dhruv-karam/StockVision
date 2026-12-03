@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
 from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor, RandomForestRegressor
@@ -41,10 +42,165 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.2.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
+
+# Self-contained browser autocomplete component. JavaScript filters immediately
+# on every keystroke; debounced query events let Python enrich suggestions with
+# Yahoo Finance search results without requiring an extra package.
+_LIVE_SEARCH_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+:root { color-scheme: dark; font-family: Manrope, Arial, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; color: #e9eff7; overflow: hidden; }
+.wrap { width: 100%; padding: 0 1px 3px; position: relative; }
+.label { display:block; color:#e9eff7; font-size:13px; margin:0 0 7px; font-weight:600; }
+.line { display:flex; gap:10px; align-items:center; }
+.input-wrap { flex:1; min-width:0; }
+input { width:100%; height:41px; border-radius:9px; border:1px solid #4a5362; background:#24262a; color:#f3f6fa; padding:0 13px; font-size:14px; outline:none; }
+input:focus { border-color:#3ac8a5; box-shadow:0 0 0 1px #3ac8a5; }
+button.search { flex:0 0 116px; height:41px; border:0; border-radius:9px; background:#3ac8a5; color:#06140f; font-weight:800; font-size:13px; cursor:pointer; }
+button.search:hover { filter:brightness(1.06); }
+.hint { color:#91a0b4; font-size:10px; margin-top:5px; }
+.suggestions { display:none; position:relative; z-index:20; margin-top:5px; width:100%; max-height:160px; overflow-y:auto; background:#171e29; border:1px solid #344154; border-radius:11px; box-shadow:0 12px 28px rgba(0,0,0,.38); }
+.suggestions.open { display:block; }
+.option { width:100%; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 12px; background:transparent; border:0; border-bottom:1px solid #263244; color:#e9eff7; text-align:left; cursor:pointer; font:inherit; }
+.option:last-child { border-bottom:0; }
+.option:hover, .option.active { background:#253346; }
+.option-main { min-width:0; }
+.option-name { font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.option-sub { color:#91a0b4; font-size:10px; margin-top:2px; }
+.kind { flex:0 0 auto; color:#3ac8a5; font-size:9px; letter-spacing:.08em; text-transform:uppercase; }
+.empty { padding:10px 12px; color:#91a0b4; font-size:11px; }
+@media (max-width:520px) { button.search { flex-basis:82px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <label class="label" for="sv-search-input">Search stocks, companies, indices or market topics</label>
+  <div class="line">
+    <div class="input-wrap"><input id="sv-search-input" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. Viviana Power, RELIANCE, NIFTY Defence, banking sector…" /></div>
+    <button class="search" id="sv-search-button" type="button">Search</button>
+  </div>
+  <div class="hint">Suggestions update as you type · Select a result to open its research page</div>
+  <div class="suggestions" id="sv-suggestions" role="listbox"></div>
+</div>
+<script>
+(function () {
+  const input = document.getElementById('sv-search-input');
+  const box = document.getElementById('sv-suggestions');
+  const button = document.getElementById('sv-search-button');
+  let options = [];
+  let queryTimer = null;
+  let selectedIndex = -1;
+  let lastQuerySent = null;
+  let currentArgsQuery = '';
+  let focused = false;
+
+  function sendValue(value) {
+    window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setComponentValue', value:value, dataType:'json'}, '*');
+  }
+  function sendQuery() {
+    const q = input.value.trim();
+    if (q === lastQuerySent) return;
+    lastQuerySent = q;
+    sendValue({action:'query', query:q});
+  }
+  function filtered() {
+    const q = input.value.trim().toLowerCase();
+    if (!q) return [];
+    const words = q.split(/\s+/).filter(Boolean);
+    return options.map((o, i) => ({...o, _i:i})).map(o => {
+      const hay = (o.label + ' ' + (o.subtitle || '') + ' ' + (o.value || '')).toLowerCase();
+      let score = 0;
+      if (hay.startsWith(q)) score += 100;
+      if ((o.label || '').toLowerCase().startsWith(q)) score += 80;
+      for (const w of words) if (hay.includes(w)) score += 10;
+      return {...o, _score:score};
+    }).filter(o => o._score > 0).sort((a,b) => b._score-a._score).slice(0,7);
+  }
+  function render() {
+    const matches = filtered();
+    box.innerHTML = '';
+    selectedIndex = -1;
+    if (!input.value.trim()) { box.classList.remove('open'); return; }
+    if (!matches.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'Keep typing to search companies, tickers, indices and topics.';
+      box.appendChild(empty);
+    } else {
+      matches.forEach((item, idx) => {
+        const row = document.createElement('button');
+        row.type = 'button'; row.className = 'option'; row.setAttribute('role','option');
+        const main = document.createElement('div'); main.className = 'option-main';
+        const name = document.createElement('div'); name.className = 'option-name'; name.textContent = item.label;
+        const sub = document.createElement('div'); sub.className = 'option-sub'; sub.textContent = item.subtitle || item.value || '';
+        main.appendChild(name); main.appendChild(sub);
+        const kind = document.createElement('span'); kind.className = 'kind'; kind.textContent = item.kind || 'Result';
+        row.appendChild(main); row.appendChild(kind);
+        row.addEventListener('mousedown', function (e) { e.preventDefault(); choose(item); });
+        box.appendChild(row);
+      });
+    }
+    box.classList.add('open');
+  }
+  function choose(item) {
+    input.value = item.label || item.value || '';
+    box.classList.remove('open');
+    sendValue({action:'select', item:item, query:input.value});
+  }
+  function submit() {
+    const matches = filtered();
+    if (matches.length) choose(matches[0]);
+    else {
+      box.classList.remove('open');
+      sendValue({action:'submit', query:input.value.trim()});
+    }
+  }
+  input.addEventListener('input', function () {
+    render();
+    clearTimeout(queryTimer);
+    queryTimer = setTimeout(sendQuery, 300);
+  });
+  input.addEventListener('focus', function () { focused = true; render(); });
+  input.addEventListener('blur', function () { focused = false; setTimeout(() => box.classList.remove('open'), 120); });
+  input.addEventListener('keydown', function (e) {
+    const rows = Array.from(box.querySelectorAll('.option'));
+    if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); selectedIndex = Math.min(selectedIndex+1, rows.length-1); rows.forEach((r,i)=>r.classList.toggle('active',i===selectedIndex)); }
+    else if (e.key === 'ArrowUp' && rows.length) { e.preventDefault(); selectedIndex = Math.max(selectedIndex-1,0); rows.forEach((r,i)=>r.classList.toggle('active',i===selectedIndex)); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (selectedIndex >= 0 && rows[selectedIndex]) rows[selectedIndex].dispatchEvent(new MouseEvent('mousedown',{bubbles:true})); else submit(); }
+    else if (e.key === 'Escape') box.classList.remove('open');
+  });
+  button.addEventListener('click', submit);
+
+  window.addEventListener('message', function (event) {
+    const data = event.data || {};
+    if (data.type !== 'streamlit:render') return;
+    const args = data.args || {};
+    options = Array.isArray(args.options) ? args.options : [];
+    const requestedQuery = args.query || '';
+    currentArgsQuery = requestedQuery;
+    if (!focused && input.value !== requestedQuery && input.value === '') input.value = requestedQuery;
+    render();
+  });
+  window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:componentReady', apiVersion:1}, '*');
+  window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:setFrameHeight', height:104}, '*');
+})();
+</script>
+</body>
+</html>"""
+
+_LIVE_SEARCH_DIR = Path(os.getenv("STOCKVISION_SEARCH_COMPONENT_DIR", str(Path(__import__("tempfile").gettempdir()) / "stockvision_live_search_component")))
+_LIVE_SEARCH_DIR.mkdir(parents=True, exist_ok=True)
+(_LIVE_SEARCH_DIR / "index.html").write_text(_LIVE_SEARCH_HTML, encoding="utf-8")
+sv_live_search_component = components.declare_component("stockvision_live_search", path=str(_LIVE_SEARCH_DIR))
 
 DEFAULT_UNIVERSE = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS",
@@ -662,6 +818,7 @@ def resolve_company_or_index(query: str) -> tuple[str, str] | None:
     return aliases.get(cleaned)
 
 
+@st.cache_data(ttl=600, show_spinner=False)
 def find_yahoo_equity_symbols(query: str) -> list[tuple[str, str]]:
     """Best-effort Yahoo symbol search. Failure falls back to the topic/news route."""
     try:
@@ -1152,89 +1309,165 @@ for _start in range(0, len(selected_pages), 4):
 st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
 st.markdown("---")
 
-# Global search and appearance controls live in the main page.
-control_cols = st.columns([3.2, 1.15, 1.0], gap="medium")
-with control_cols[0]:
-    search_col, search_button_col = st.columns([4.3, 1.0], gap="small")
-    with search_col:
-        global_search = st.text_input(
-            "Search stocks, companies, indices or market topics",
-            value=st.session_state.get("sv_global_search_input", st.session_state.sv_global_symbol),
-            key="sv_global_search_input",
-            placeholder="e.g. Reliance Industries, NIFTY 50, defence sector outlook…",
-            help="Search a company name, NSE ticker, index or research topic.",
-        )
-    with search_button_col:
-        st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
-        if st.button("Search", key="sv_global_search_submit", type="primary", width="stretch"):
-            query = global_search.strip()
-            resolved = resolve_company_or_index(query)
-            if resolved and resolved[0] == "company":
-                st.session_state.sv_global_symbol = resolved[1].replace(".NS", "").replace(".BO", "")
-                st.session_state.sv_nav_group = "MARKET"
-                st.session_state.sv_page = "Explore Stocks"
-                st.session_state["sv_last_page_market"] = "Explore Stocks"
-                st.rerun()
-            elif resolved and resolved[0] == "index":
-                st.session_state["sv_dashboard_index_pick"] = [resolved[1]]
-                st.session_state.sv_nav_group = "MARKET"
-                st.session_state.sv_page = "Market Dashboard"
-                st.session_state["sv_last_page_market"] = "Market Dashboard"
-                st.rerun()
-            else:
-                # If this resembles a single ticker, research it; otherwise treat it as a topic.
-                compact = query.upper().replace(" ", "")
-                topical_terms = {
-                    "sector", "outlook", "performance", "news", "market", "banking", "bank",
-                    "pharma", "defence", "defense", "forecast", "economy", "inflation", "policy",
-                    "results", "stocks", "finance", "financial", "auto", "it", "fmcg", "metal",
-                    "energy", "realty", "infrastructure", "consumption", "manufacturing", "share", "price",
-                }
-                query_words = set(re.findall(r"[a-z]+", query.lower()))
-                is_topic = bool(query_words & topical_terms)
-                if not is_topic and not re.search(r"\s", query) and re.fullmatch(r"[A-Z0-9&_.^=-]{1,32}", compact):
-                    try:
-                        st.session_state.sv_global_symbol = normalize_symbol(compact).replace(".NS", "").replace(".BO", "")
-                        st.session_state.sv_nav_group = "MARKET"
-                        st.session_state.sv_page = "Explore Stocks"
-                        st.session_state["sv_last_page_market"] = "Explore Stocks"
-                        st.rerun()
-                    except ValueError:
-                        pass
-                matches = [] if is_topic else find_yahoo_equity_symbols(query)
-                if matches:
-                    st.session_state["sv_global_search_matches"] = matches
-                    st.session_state["sv_global_search_query"] = query
-                else:
-                    st.session_state["sv_news_search_query"] = query
-                    st.session_state["news_query_input"] = query
-                    st.session_state.sv_nav_group = "WORKSPACE"
-                    st.session_state.sv_page = "News & Sentiment"
-                    st.session_state["sv_last_page_workspace"] = "News & Sentiment"
-                    st.rerun()
+# Google-style global search with instant client filtering and debounced Yahoo enrichment.
+def build_live_search_options(query: str) -> list[dict[str, Any]]:
+    options: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
 
-    if st.session_state.get("sv_global_search_matches") and st.session_state.get("sv_global_search_query") == global_search.strip():
-        labels = [f"{name} · {symbol}" for name, symbol in st.session_state["sv_global_search_matches"]]
-        chosen = st.selectbox("Matching companies", labels, key="sv_global_search_result_choice")
-        if st.button("Open selected company", key="sv_global_search_open"):
-            idx = labels.index(chosen)
-            st.session_state.sv_global_symbol = st.session_state["sv_global_search_matches"][idx][1].replace(".NS", "").replace(".BO", "")
+    for name, symbol in COMPANY_DIRECTORY.items():
+        key = ("company", symbol)
+        if key in seen:
+            continue
+        seen.add(key)
+        options.append({
+            "label": name,
+            "subtitle": f"NSE · {symbol.replace('.NS', '')}",
+            "value": symbol,
+            "symbol": symbol,
+            "kind": "Company",
+            "type": "company",
+        })
+
+    for category, category_items in INDEX_CATALOG.items():
+        for name, symbol in category_items.items():
+            key = ("index", name)
+            if key in seen:
+                continue
+            seen.add(key)
+            options.append({
+                "label": name.replace(" · ETF PROXY", " (ETF proxy)"),
+                "subtitle": category + (f" · {symbol}" if symbol else " · Official symbol unavailable from current provider"),
+                "value": name,
+                "symbol": symbol,
+                "kind": "Index",
+                "type": "index",
+            })
+
+    topics = [
+        ("Banking sector", "Sector research"), ("IT sector", "Sector research"),
+        ("Defence sector", "Sector research"), ("Pharma sector", "Sector research"),
+        ("Auto sector", "Sector research"), ("FMCG sector", "Sector research"),
+        ("Metal sector", "Sector research"), ("Energy sector", "Sector research"),
+        ("Infrastructure sector", "Sector research"), ("Market outlook", "Market research"),
+        ("Indian economy", "Market research"), ("Results and earnings", "Company research"),
+    ]
+    for label, subtitle in topics:
+        options.append({"label": label, "subtitle": subtitle, "value": label, "kind": "Topic", "type": "topic"})
+
+    q = str(query or "").strip()
+    if len(q) >= 2:
+        # Remote search is cached for ten minutes; suggestions still filter locally
+        # on every keystroke, while Yahoo results are refreshed after a short debounce.
+        lowered = q.lower()
+        known_names = [o["label"].lower() for o in options]
+        if not any(name.startswith(lowered) for name in known_names):
+            try:
+                for name, symbol in find_yahoo_equity_symbols(q):
+                    key = ("company", symbol)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    options.insert(0, {
+                        "label": name,
+                        "subtitle": f"Yahoo Finance match · {symbol}",
+                        "value": symbol,
+                        "symbol": symbol,
+                        "kind": "Company",
+                        "type": "company",
+                    })
+            except Exception:
+                pass
+    return options
+
+
+def route_live_search_selection(item: dict[str, Any]) -> None:
+    item_type = str(item.get("type", ""))
+    if item_type == "company":
+        symbol = str(item.get("symbol") or item.get("value") or "")
+        if symbol:
+            st.session_state.sv_global_symbol = symbol.replace(".NS", "").replace(".BO", "")
             st.session_state.sv_nav_group = "MARKET"
             st.session_state.sv_page = "Explore Stocks"
             st.session_state["sv_last_page_market"] = "Explore Stocks"
-            st.session_state.pop("sv_global_search_matches", None)
-            st.rerun()
+    elif item_type == "index":
+        index_name = str(item.get("value") or item.get("label") or "")
+        st.session_state["sv_dashboard_index_pick"] = [index_name]
+        st.session_state["sv_dashboard_index_search_name"] = index_name
+        st.session_state.sv_nav_group = "MARKET"
+        st.session_state.sv_page = "Market Dashboard"
+        st.session_state["sv_last_page_market"] = "Market Dashboard"
+    else:
+        query = str(item.get("value") or item.get("label") or "")
+        st.session_state["sv_news_search_query"] = query
+        st.session_state["news_query_input"] = query
+        st.session_state.sv_nav_group = "WORKSPACE"
+        st.session_state.sv_page = "News & Sentiment"
+        st.session_state["sv_last_page_workspace"] = "News & Sentiment"
 
-    suggestion_query = global_search.strip().lower()
-    if suggestion_query:
-        suggestions = [name for name in list(COMPANY_DIRECTORY) + list(INDEXES) if suggestion_query in name.lower()][:5]
-        if suggestions:
-            st.caption("Suggestions: " + " · ".join(suggestions))
+
+control_cols = st.columns([3.2, 1.0], gap="medium")
+with control_cols[0]:
+    search_query = st.session_state.get("sv_live_search_query", "")
+    search_options = build_live_search_options(search_query)
+    live_search_event = sv_live_search_component(
+        options=search_options,
+        query=search_query,
+        key="sv_live_search_component",
+        default=None,
+    )
+
+    if isinstance(live_search_event, dict):
+        action = live_search_event.get("action")
+        event_query = str(live_search_event.get("query", "")).strip()
+        if action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
+            st.session_state["sv_live_search_query"] = event_query
+            st.rerun()
+        elif action in {"select", "submit"}:
+            event_key = (action, event_query, str((live_search_event.get("item") or {}).get("value", "")))
+            if st.session_state.get("sv_live_search_processed") != event_key:
+                st.session_state["sv_live_search_processed"] = event_key
+                if action == "select" and isinstance(live_search_event.get("item"), dict):
+                    item = live_search_event["item"]
+                    st.session_state["sv_live_search_query"] = str(item.get("label") or event_query)
+                    route_live_search_selection(item)
+                    st.rerun()
+                elif event_query:
+                    resolved = resolve_company_or_index(event_query)
+                    if resolved and resolved[0] == "company":
+                        route_live_search_selection({"type": "company", "symbol": resolved[1], "value": resolved[1], "label": event_query})
+                        st.session_state["sv_live_search_query"] = event_query
+                        st.rerun()
+                    elif resolved and resolved[0] == "index":
+                        route_live_search_selection({"type": "index", "value": resolved[1], "label": event_query})
+                        st.session_state["sv_live_search_query"] = event_query
+                        st.rerun()
+                    else:
+                        compact = event_query.upper().replace(" ", "")
+                        topical_terms = {
+                            "sector", "outlook", "performance", "news", "market", "banking", "bank",
+                            "pharma", "defence", "defense", "forecast", "economy", "inflation", "policy",
+                            "results", "stocks", "finance", "financial", "auto", "it", "fmcg", "metal",
+                            "energy", "realty", "infrastructure", "consumption", "manufacturing", "share", "price",
+                        }
+                        is_topic = bool(set(re.findall(r"[a-z]+", event_query.lower())) & topical_terms)
+                        if not is_topic and re.fullmatch(r"[A-Z0-9&_.^=-]{1,32}", compact):
+                            try:
+                                route_live_search_selection({"type": "company", "symbol": normalize_symbol(compact), "value": normalize_symbol(compact), "label": event_query})
+                                st.session_state["sv_live_search_query"] = event_query
+                                st.rerun()
+                            except ValueError:
+                                pass
+                        st.session_state["sv_news_search_query"] = event_query
+                        st.session_state["news_query_input"] = event_query
+                        st.session_state.sv_nav_group = "WORKSPACE"
+                        st.session_state.sv_page = "News & Sentiment"
+                        st.session_state["sv_last_page_workspace"] = "News & Sentiment"
+                        st.session_state["sv_live_search_query"] = event_query
+                        st.rerun()
 
 with control_cols[1]:
     st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
     st.markdown("<span class='sv-pill'>READ-ONLY RESEARCH</span>", unsafe_allow_html=True)
-
 
 
 page = st.session_state.sv_page
