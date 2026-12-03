@@ -158,13 +158,10 @@ NAV_GROUPS = {
 }
 
 # ------------------------------- THEME ---------------------------------------
-if st.session_state.get("sv_theme_version") != APP_VERSION:
-    # One-time migration: Light is the new default after the UI refresh.
-    st.session_state.sv_theme = "Light"
-    st.session_state["sv_theme_radio"] = "Light"
-    st.session_state.sv_theme_version = APP_VERSION
-elif "sv_theme" not in st.session_state:
-    st.session_state.sv_theme = "Light"
+# Dark mode is the sole application theme; the appearance selector is removed.
+st.session_state.sv_theme = "Dark"
+st.session_state.pop("sv_theme_radio", None)
+st.session_state.sv_theme_version = APP_VERSION
 if "sv_page" not in st.session_state:
     st.session_state.sv_page = "Market Dashboard"
 if "sv_global_symbol" not in st.session_state:
@@ -1235,15 +1232,6 @@ with control_cols[0]:
             st.caption("Suggestions: " + " · ".join(suggestions))
 
 with control_cols[1]:
-    theme_choice = st.radio(
-        "Appearance", ["Light", "Dark"], index=0 if not DARK else 1,
-        horizontal=True, key="sv_theme_radio",
-    )
-    if theme_choice != st.session_state.sv_theme:
-        st.session_state.sv_theme = theme_choice
-        st.rerun()
-
-with control_cols[2]:
     st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
     st.markdown("<span class='sv-pill'>READ-ONLY RESEARCH</span>", unsafe_allow_html=True)
 
