@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.18.0"
+APP_VERSION = "4.19.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -115,7 +115,9 @@ button.search:hover { filter:brightness(1.06); }
   }
   function sendQuery() {
     const q = input.value.trim();
-    if (q === lastQuerySent) return;
+    // Do not let a delayed keystroke event reopen suggestions after a result
+    // has been selected. Typing a genuinely new query clears dismissedQuery.
+    if ((dismissedQuery && q === dismissedQuery) || q === lastQuerySent) return;
     lastQuerySent = q;
     sendValue({action:'query', query:q});
   }
@@ -175,8 +177,12 @@ button.search:hover { filter:brightness(1.06); }
     requestAnimationFrame(updateHeight);
   }
   function choose(item) {
+    clearTimeout(queryTimer);
     input.value = item.label || item.value || '';
     dismissedQuery = input.value.trim();
+    // Mark the selected label as already sent so no stale debounce can
+    // overwrite the selected state after Streamlit navigates to the result.
+    lastQuerySent = dismissedQuery;
     focused = false;
     box.classList.remove('open');
     box.innerHTML = '';
@@ -901,7 +907,7 @@ def save_display_unit(value: str) -> None:
         con.execute("INSERT INTO app_settings(setting_key,setting_value) VALUES('display_unit',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (unit,))
 
 
-DASHBOARD_INDEX_LIMIT = 8
+DASHBOARD_INDEX_LIMIT = 3
 DASHBOARD_INDEX_DEFAULTS = [
     "NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX",
     "NIFTY NEXT 50", "NIFTY MIDCAP 50", "NIFTY AUTO", "NIFTY PHARMA",
@@ -917,7 +923,7 @@ def available_dashboard_indices() -> list[str]:
 
 
 def get_dashboard_index_preferences() -> list[str]:
-    """Load the ordered set of up to eight dashboard pins from SQLite."""
+    """Load the ordered set of up to three dashboard pins from SQLite."""
     with db_connection() as con:
         row = con.execute(
             "SELECT setting_value FROM app_settings WHERE setting_key='dashboard_indices'"
@@ -942,11 +948,11 @@ def get_dashboard_index_preferences() -> list[str]:
 
 
 def save_dashboard_index_preferences(names: list[str]) -> None:
-    """Persist an ordered set of one to eight unique, supported index pins."""
+    """Persist an ordered set of one to three unique, supported index pins."""
     available = set(available_dashboard_indices())
     clean = [str(name) for name in names]
     if not clean or len(clean) > DASHBOARD_INDEX_LIMIT or len(set(clean)) != len(clean):
-        raise ValueError("Pin between one and eight different indices.")
+        raise ValueError("Pin between one and three different indices.")
     if any(name not in available for name in clean):
         raise ValueError("One or more selected indices are no longer available.")
     with db_connection() as con:
@@ -967,7 +973,7 @@ def toggle_dashboard_index_pin(name: str) -> tuple[bool, str]:
         save_dashboard_index_preferences(pinned)
         return True, f"{name} removed from dashboard pins."
     if len(pinned) >= DASHBOARD_INDEX_LIMIT:
-        return False, "You can pin up to eight indices. Unpin one before adding another."
+        return False, "You can pin up to three indices. Unpin one before adding another."
     pinned.append(name)
     save_dashboard_index_preferences(pinned)
     return True, f"{name} pinned to the dashboard."
@@ -1242,6 +1248,72 @@ def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.Dat
     # Some yfinance releases return empty/malformed Ticker.history frames while
     # the download endpoint still serves the same instrument and interval.
     return _history_from_yfinance_download(symbol, period, interval)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_index_quote_summary(symbol: str) -> tuple[float | None, float | None, float | None]:
+    """Return provider-sourced latest level, point change and percent change."""
+    if not symbol:
+        return None, None, None
+    try:
+        frame = get_history(symbol, "5d")
+        if frame is None or frame.empty or "Close" not in frame:
+            return None, None, None
+        close = pd.to_numeric(frame["Close"], errors="coerce").dropna()
+        if close.empty:
+            return None, None, None
+        latest = float(close.iloc[-1])
+        if len(close) < 2 or float(close.iloc[-2]) == 0:
+            return latest, None, None
+        change = latest - float(close.iloc[-2])
+        percent = change / float(close.iloc[-2]) * 100.0
+        return latest, change, percent
+    except Exception:
+        return None, None, None
+
+
+def render_market_index_ticker_ribbon() -> None:
+    """Render a continuously scrolling ribbon for the first four of the eight featured indices."""
+    items = DASHBOARD_INDEX_DEFAULTS[:4]
+    cards: list[str] = []
+    for name in items:
+        symbol = INDEXES.get(name)
+        latest, change, percent = get_index_quote_summary(symbol or "")
+        if latest is None:
+            value_text, change_text, change_class = "—", "Quote unavailable", "neutral"
+        else:
+            value_text = f"{latest:,.2f}"
+            if change is None or percent is None:
+                change_text, change_class = "Change unavailable", "neutral"
+            else:
+                change_text = f"{change:+,.2f} ({percent:+.2f}%)"
+                change_class = "positive" if change >= 0 else "negative"
+        cards.append(
+            f"<div class='sv-ticker-card'><div class='sv-ticker-name'>{name}</div>"
+            f"<div class='sv-ticker-value'>{value_text}</div>"
+            f"<div class='sv-ticker-change {change_class}'>{change_text}</div></div>"
+        )
+    if not cards:
+        return
+    track = "".join(cards)
+    st.markdown(
+        "<style>"
+        ".sv-market-ticker{width:100%;overflow:hidden;border:1px solid var(--sv-border);"
+        "border-radius:12px;background:var(--sv-surface);margin:0 0 16px;padding:9px 0;position:relative;}"
+        ".sv-market-ticker-track{display:flex;width:max-content;animation:svTickerMove 32s linear infinite;}"
+        ".sv-market-ticker:hover .sv-market-ticker-track{animation-play-state:paused;}"
+        ".sv-ticker-card{min-width:205px;padding:2px 20px;border-right:1px solid var(--sv-border);}"
+        ".sv-ticker-name{font-size:.65rem;font-weight:850;letter-spacing:.09em;color:var(--sv-muted);text-transform:uppercase;}"
+        ".sv-ticker-value{font-family:'DM Mono',monospace;font-size:1.08rem;font-weight:700;color:var(--sv-text);margin-top:4px;}"
+        ".sv-ticker-change{font-family:'DM Mono',monospace;font-size:.72rem;margin-top:3px;}"
+        ".sv-ticker-change.positive{color:#32B58D;} .sv-ticker-change.negative{color:#E36A80;}"
+        ".sv-ticker-change.neutral{color:var(--sv-muted);}"
+        "@keyframes svTickerMove{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}"
+        "@media(prefers-reduced-motion:reduce){.sv-market-ticker-track{animation:none;}}"
+        "</style>"
+        f"<div class='sv-market-ticker' aria-label='Live market index ticker'><div class='sv-market-ticker-track'>{track}{track}</div></div>",
+        unsafe_allow_html=True,
+    )
 
 
 def selected_period_return(frame: pd.DataFrame, period_label: str, previous_close: Any = np.nan) -> float:
@@ -3133,6 +3205,7 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # 1. MARKET DASHBOARD
 # =============================================================================
 if page == "Market Dashboard":
+    render_market_index_ticker_ribbon()
     dashboard_view = st.session_state.get("sv_dashboard_view", "Overview")
     if dashboard_view != "Index performance":
         page_header(
@@ -3157,6 +3230,13 @@ if page == "Market Dashboard":
 
     snapshot_names = get_dashboard_index_preferences()
     if dashboard_view == "Overview":
+        _pin_entry_left, _pin_entry_right = st.columns([0.72, 0.28], vertical_alignment="center")
+        with _pin_entry_left:
+            st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
+        with _pin_entry_right:
+            if st.button("📌 Select / Pin Indices", key="sv_open_index_pin_explorer", type="primary", width="stretch"):
+                st.session_state.sv_dashboard_view = "Index performance"
+                st.rerun()
         section("Benchmark snapshot", "Your pinned indices, in pin order. Unavailable quotes are shown as missing rather than omitted.")
         for _row_start in range(0, len(snapshot_names), 4):
             _snapshot_columns = st.columns(4)
@@ -3266,7 +3346,7 @@ if page == "Market Dashboard":
             with st.popover("📌 Pin indices", use_container_width=True):
                 _pins = get_dashboard_index_preferences()
                 st.caption(f"Pinned on dashboard · {len(_pins)} / {DASHBOARD_INDEX_LIMIT}")
-                st.caption("Pin an index from the list below. Use the arrows to change dashboard order.")
+                st.caption("Tap the pin beside any index to add or remove it. Use the arrows here to reorder your pinned indices.")
                 for _pin_pos, _pin_name in enumerate(_pins):
                     _pin_label = next((x["label"] for x in INDIAN_INDEX_EXPLORER + GLOBAL_INDEX_EXPLORER if x["name"] == _pin_name), _pin_name)
                     _pin_cols = st.columns([0.58, 0.14, 0.14, 0.14], vertical_alignment="center")
@@ -3369,7 +3449,7 @@ if page == "Market Dashboard":
                 with _row[1]:
                     _is_pinned = _item["name"] in _pinned_now
                     if st.button(
-                        "📌" if _is_pinned else "＋",
+                        "📌" if _is_pinned else "📍",
                         key=f"sv_market_pin_row_{_region}_{_item['name']}",
                         help="Unpin from dashboard" if _is_pinned else "Pin to dashboard",
                     ):
@@ -3478,14 +3558,54 @@ if page == "Market Dashboard":
         selected_index = None
         index_symbol = None
         if source_mode == "Selected index":
-            category = st.selectbox("Index category", list(INDEX_CATALOG.keys()), key="heatmap_index_category")
-            with st.spinner("Checking which indices have complete constituent lists…"):
-                index_names = get_heatmap_available_indices(category)
+            with st.spinner("Loading the supported index list and latest provider quotes…"):
+                heatmap_index_symbols: dict[str, str] = {}
+                for _index_category, _category_items in INDEX_CATALOG.items():
+                    for _available_name in get_heatmap_available_indices(_index_category):
+                        _available_symbol = _category_items.get(_available_name)
+                        if _available_symbol:
+                            heatmap_index_symbols[_available_name] = _available_symbol
+
+                heatmap_index_quotes: dict[str, tuple[float | None, float | None, float | None]] = {}
+                with ThreadPoolExecutor(max_workers=8) as _index_quote_pool:
+                    _quote_jobs = {
+                        _index_quote_pool.submit(get_index_quote_summary, _symbol): _name
+                        for _name, _symbol in heatmap_index_symbols.items()
+                    }
+                    for _job in as_completed(_quote_jobs):
+                        _name = _quote_jobs[_job]
+                        try:
+                            heatmap_index_quotes[_name] = _job.result()
+                        except Exception:
+                            heatmap_index_quotes[_name] = (None, None, None)
+
+            index_names = list(heatmap_index_symbols.keys())
+            heatmap_index_labels: dict[str, str] = {}
+            for _name in index_names:
+                _latest, _change, _percent = heatmap_index_quotes.get(_name, (None, None, None))
+                if _latest is None:
+                    heatmap_index_labels[_name] = f"{_name} · Quote unavailable"
+                elif _change is None or _percent is None:
+                    heatmap_index_labels[_name] = f"{_name} · {_latest:,.2f} · Change unavailable"
+                else:
+                    heatmap_index_labels[_name] = f"{_name} · {_latest:,.2f} · {_change:+,.2f} ({_percent:+.2f}%)"
+
             if not index_names:
-                st.warning("No indices in this category currently have a complete, retrievable constituent list. Choose another category or use a saved watchlist.")
+                st.warning("No indices currently have a complete, retrievable constituent list. Use a saved watchlist or retry after the index-membership feed updates.")
             else:
-                selected_index = st.selectbox("Choose index", index_names, key="heatmap_selected_index")
-                index_symbol = INDEX_CATALOG[category].get(selected_index)
+                _stored_heatmap_index = st.session_state.get("heatmap_selected_index")
+                if _stored_heatmap_index not in index_names:
+                    st.session_state.pop("heatmap_selected_index", None)
+                    _stored_heatmap_index = None
+                _default_heatmap_index = _stored_heatmap_index if _stored_heatmap_index in index_names else ("NIFTY 50" if "NIFTY 50" in index_names else index_names[0])
+                selected_index = st.selectbox(
+                    "Choose index",
+                    options=index_names,
+                    index=index_names.index(_default_heatmap_index),
+                    format_func=lambda _name: heatmap_index_labels.get(_name, _name),
+                    key="heatmap_selected_index",
+                )
+                index_symbol = heatmap_index_symbols.get(selected_index)
                 heat_symbols = get_index_constituents(selected_index, index_symbol) if index_symbol else []
                 expected = EXPECTED_INDEX_CONSTITUENTS.get(selected_index)
                 if selected_index == "NIFTY 500" and len(heat_symbols) != 500:
@@ -3549,20 +3669,19 @@ if page == "Market Dashboard":
             st.markdown(f"**Constituents loaded: {len(heat_df):,} / {expected_total:,}** · Quotes: {quote_count:,} · Market-cap values: {cap_count:,}")
             if selected_index == "NIFTY 500" and len(heat_df) != 500:
                 st.error("Incomplete NIFTY 500 constituent universe. A partial map is not labelled NIFTY 500.")
-            sector_options = ["All sectors"] + sorted(heat_df.Sector.dropna().unique().tolist())
-            sector_pick = st.selectbox("Sector filter", sector_options, key="market_heatmap_sector")
-            view_df = heat_df if sector_pick == "All sectors" else heat_df[heat_df.Sector == sector_pick]
-            if not view_df.empty:
-                plot_returns = pd.to_numeric(view_df["Return"], errors="coerce").fillna(0.0)
-                return_labels = [f"{value:+.2f}%" if np.isfinite(value) else "Quote unavailable" for value in view_df["Return"]]
-                price_labels = [f"₹{value:,.2f}" if np.isfinite(value) else "Unavailable" for value in view_df["Price"]]
+            # Keep the full index universe in the treemap; sector is retained
+            # as hover metadata, but the separate sector filter has been removed.
+            if not heat_df.empty:
+                plot_returns = pd.to_numeric(heat_df["Return"], errors="coerce").fillna(0.0)
+                return_labels = [f"{value:+.2f}%" if np.isfinite(value) else "Quote unavailable" for value in heat_df["Return"]]
+                price_labels = [f"₹{value:,.2f}" if np.isfinite(value) else "Unavailable" for value in heat_df["Price"]]
                 customdata = np.column_stack([
-                    view_df["Company"].astype(str), view_df["Sector"].astype(str),
+                    heat_df["Company"].astype(str), heat_df["Sector"].astype(str),
                     np.array(return_labels, dtype=object), np.array(price_labels, dtype=object),
                 ])
                 fig = go.Figure(go.Treemap(
-                    labels=view_df["Ticker"], parents=[""] * len(view_df),
-                    values=pd.to_numeric(view_df["Market cap"], errors="coerce").fillna(fallback_cap).clip(lower=1),
+                    labels=heat_df["Ticker"], parents=[""] * len(heat_df),
+                    values=pd.to_numeric(heat_df["Market cap"], errors="coerce").fillna(fallback_cap).clip(lower=1),
                     customdata=customdata,
                     marker=dict(colors=plot_returns * 100, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
                     texttemplate="<b>%{label}</b><br>%{customdata[2]}",
