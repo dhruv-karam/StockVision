@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.9.0"
+APP_VERSION = "4.10.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -3146,18 +3146,62 @@ elif page == "Explore Stocks":
             st.caption("Yahoo Finance via yfinance; delayed/provider data. Average traded price is an approximate 5-minute-bar VWAP. Last bar quantity is not exchange-reported last-trade quantity.")
 
         elif detail_tab == "Research":
+            # The full recommendation dashboard lives in this Research tab only.
+            # Other pages retain their specialist analysis without duplicating the call panel.
             research_history = get_history(exchange_symbol, "2y")
             if not research_history.empty:
-                show_recommendation_panel(research_history)
+                research_rec = recommendation_for_stock(research_history)
+                show_recommendation_panel(research_history, "Our recommendation")
+
+                # Keep the three research destinations together beneath the compact
+                # two-column recommendation panel, matching the user's reference.
                 action_cols = st.columns(3)
                 if action_cols[0].button("AI Forecasting", key="sv_company_open_forecast", width="stretch"):
-                    st.session_state.sv_page="AI Forecasting"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+                    st.session_state.sv_page = "AI Forecasting"
+                    st.session_state.sv_primary_tab = "Stocks"
+                    st.rerun()
                 if action_cols[1].button("Valuation", key="sv_company_open_valuation", width="stretch"):
-                    st.session_state.sv_page="Valuation Centre"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+                    st.session_state.sv_page = "Valuation Centre"
+                    st.session_state.sv_primary_tab = "Stocks"
+                    st.rerun()
                 if action_cols[2].button("Risk analysis", key="sv_company_open_risk", width="stretch"):
-                    st.session_state.sv_page="Risk Analysis"; st.session_state.sv_primary_tab="Stocks"; st.rerun()
+                    st.session_state.sv_page = "Risk Analysis"
+                    st.session_state.sv_primary_tab = "Stocks"
+                    st.rerun()
+
+                # A compact downloadable summary report complements the layout's
+                # Summary report link without adding another dashboard/card section.
+                if research_rec.get("action") != "UNAVAILABLE":
+                    report_lines = [
+                        f"STOCKVISION AI — Research summary",
+                        f"Company: {company_name}",
+                        f"Instrument: {exchange_symbol}",
+                        f"Exchange: {selected_exchange}",
+                        f"As of: {research_rec.get('call_date', datetime.now().strftime('%d %b %Y'))}",
+                        "",
+                        f"Research view: {research_rec.get('action', '—')}",
+                        f"Rationale: {research_rec.get('reason', '—')}",
+                        f"Latest available price: {inr(research_rec.get('spot'))}",
+                        f"Recommended entry: {inr(research_rec.get('entry'))}",
+                        f"Ideal entry range: {inr(research_rec.get('entry_low'))} - {inr(research_rec.get('entry_high'))}",
+                        f"Target price: {inr(research_rec.get('target'))}",
+                        f"Stop / exit level: {inr(research_rec.get('stop'))}",
+                        f"Potential profit per share: {inr(research_rec.get('potential_profit_per_share'))}",
+                        f"Potential return: {pct(research_rec.get('expected_return'), signed=False)}",
+                        "",
+                        "This is a rule-based research summary, not a personalized recommendation or order instruction.",
+                        "Provider data may be delayed or incomplete. Verify market data before making decisions.",
+                    ]
+                    st.download_button(
+                        "↗ Summary report",
+                        data="\n".join(report_lines),
+                        file_name=f"{_slug(exchange_symbol)}_research_summary.txt",
+                        mime="text/plain",
+                        key="sv_company_research_summary_download",
+                    )
             else:
                 st.info("Research recommendation is unavailable because sufficient historical data were not returned.")
+
             st.markdown("### Company overview")
             st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
             st.caption(f"Sector: {info.get('sector') or '—'} · Industry: {info.get('industry') or '—'} · Exchange: {info.get('exchange') or '—'}")
@@ -3617,7 +3661,6 @@ elif page == "Technical Analysis":
         rsi_text = "Overbought" if np.isfinite(rsi) and rsi >= 70 else "Oversold" if np.isfinite(rsi) and rsi <= 30 else "Neutral"
         macd_text = "Bullish momentum" if last.MACD > last.MACDSignal else "Bearish momentum"
         st.markdown(f"**Trend:** {trend}　·　**RSI:** {nfmt(rsi)} ({rsi_text})　·　**MACD:** {macd_text}　·　**MFI:** {nfmt(last.MFI)}　·　**ADX:** {nfmt(last.ADX)}　·　**ATR:** {inr(last.ATR)}")
-        show_recommendation_panel(frame, "Technical research view")
         with st.expander("Momentum charts and indicator guide"):
             fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=.08, row_heights=[.5,.5])
             fig.add_trace(go.Scatter(x=data.index,y=data.RSI,name="RSI 14",line=dict(color=C["purple"],width=1.8)),row=1,col=1)
@@ -3652,7 +3695,6 @@ elif page == "Fundamental Analysis":
             cols=st.columns(len(items))
             for col,(label,value) in zip(cols,items):
                 col.markdown(f"<div style='padding:3px 0 8px'><div style='font-size:11px;color:#91a0b4'>{label}</div><div style='font-size:19px;font-weight:700;color:#e9eff7'>{value}</div></div>",unsafe_allow_html=True)
-        if frame is not None and not frame.empty: show_recommendation_panel(frame,"Stock research view")
         st.markdown("---")
         period_choice=st.radio("Financial statements",["Quarterly P&L","Annual P&L","Cash Flow","Balance Sheet","Ratios"],horizontal=True,key="fund_statement_period_v5")
         if False:
@@ -3938,7 +3980,6 @@ elif page == "AI Forecasting":
                     )
         with st.expander("How these scenarios were estimated"):
             st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
-        show_recommendation_panel(daily, "Our recommendation")
         with st.expander("Forecast validation details"):
             all_items = [("Intraday", intraday_result)] if intraday_result is not None else []
             all_items += [(label, results[label]) for label in horizons]
@@ -4080,7 +4121,6 @@ elif page == "Trading Planner":
     if frame is not None:
         indicators = add_indicators(frame)
         latest = indicators.iloc[-1]
-        show_recommendation_panel(frame,"Stock research view")
         st.metric("Latest close", inr(latest.Close))
         left, middle, right = st.columns(3)
         entry = left.number_input("Planned entry · ₹", min_value=0.01, value=float(latest.Close), step=1.0)
