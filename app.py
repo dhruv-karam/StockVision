@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.16.0"
+APP_VERSION = "4.17.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -347,35 +347,6 @@ PAGES = [
     "Valuation Centre", "Risk Analysis", "Trading Planner",
     "AI Stock Scanner", "Watchlist & Alerts", "News & Sentiment", "Settings",
 ]
-
-# Six simple navigation groups. Dashboard subviews are routed through the
-# existing Market Dashboard page so the original data/features remain intact.
-# Exactly three primary tabs. Every existing page is nested under one of them.
-# The second-level selector keeps the main navigation uncluttered while retaining
-# access to all research, forecasting, risk, news and workspace features.
-NAV_TABS = {
-    "Markets": [
-        ("Market overview", "Market Dashboard", "Overview"),
-        ("Indices & sectors", "Market Dashboard", "Index performance"),
-        ("Market heatmap", "Market Dashboard", "Market heatmap"),
-    ],
-    "Stocks": [
-        ("Explore stocks", "Explore Stocks", None),
-        ("Company comparison", "Company Comparison", None),
-        ("Technical analysis", "Technical Analysis", None),
-        ("Fundamental analysis", "Fundamental Analysis", None),
-        ("AI forecasting", "AI Forecasting", None),
-        ("Valuation centre", "Valuation Centre", None),
-        ("Risk analysis", "Risk Analysis", None),
-        ("Trading planner", "Trading Planner", None),
-        ("AI stock scanner", "AI Stock Scanner", None),
-        ("News & sentiment", "News & Sentiment", None),
-    ],
-    "Watchlist": [
-        ("Watchlist & alerts", "Watchlist & Alerts", None),
-        ("Settings", "Settings", None),
-    ],
-}
 
 # ------------------------------- THEME ---------------------------------------
 # Dark mode is the sole application theme; the appearance selector is removed.
@@ -864,25 +835,80 @@ def save_display_unit(value: str) -> None:
     with db_connection() as con:
         con.execute("INSERT INTO app_settings(setting_key,setting_value) VALUES('display_unit',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (unit,))
 
+
+DASHBOARD_INDEX_LIMIT = 8
+DASHBOARD_INDEX_DEFAULTS = [
+    "NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX",
+    "NIFTY NEXT 50", "NIFTY MIDCAP 50", "NIFTY AUTO", "NIFTY PHARMA",
+]
+
+
+def available_dashboard_indices() -> list[str]:
+    """Return named index instruments with a configured Yahoo Finance symbol."""
+    return [
+        name for name, symbol in INDEXES.items()
+        if symbol and "ETF PROXY" not in name.upper() and "OFFICIAL INDEX" not in name.upper()
+    ]
+
+
+def get_dashboard_index_preferences() -> list[str]:
+    """Load eight unique dashboard indices from SQLite, repairing stale settings."""
+    with db_connection() as con:
+        row = con.execute(
+            "SELECT setting_value FROM app_settings WHERE setting_key='dashboard_indices'"
+        ).fetchone()
+    available = available_dashboard_indices()
+    saved: list[str] = []
+    if row:
+        try:
+            decoded = json.loads(str(row[0]))
+            if isinstance(decoded, list):
+                saved = [str(value) for value in decoded]
+        except (TypeError, ValueError, json.JSONDecodeError):
+            saved = []
+    chosen: list[str] = []
+    for name in saved + DASHBOARD_INDEX_DEFAULTS + available:
+        if name in available and name not in chosen:
+            chosen.append(name)
+        if len(chosen) == DASHBOARD_INDEX_LIMIT:
+            break
+    return chosen
+
+
+def save_dashboard_index_preferences(names: list[str]) -> None:
+    """Persist exactly eight distinct, currently supported index selections."""
+    available = set(available_dashboard_indices())
+    clean = [str(name) for name in names]
+    if len(clean) != DASHBOARD_INDEX_LIMIT or len(set(clean)) != DASHBOARD_INDEX_LIMIT:
+        raise ValueError("Choose eight different indices, one for each position.")
+    if any(name not in available for name in clean):
+        raise ValueError("One or more selected indices are no longer available.")
+    with db_connection() as con:
+        con.execute(
+            "INSERT INTO app_settings(setting_key,setting_value) VALUES('dashboard_indices',?) "
+            "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+            (json.dumps(clean),),
+        )
+
 if "sv_display_unit" not in st.session_state:
     st.session_state.sv_display_unit = get_display_unit()
 
 
 # ------------------------------- DATA LAYER ----------------------------------
 def normalize_symbol(raw: Any) -> str:
-    """Normalize a Yahoo Finance symbol while respecting explicit exchange prefixes."""
+    """Normalize a company ticker to an NSE-listed equity symbol."""
     value = str(raw or "").strip().upper().replace(" ", "")
     if not value:
-        raise ValueError("Enter an NSE or BSE ticker symbol, for example RELIANCE or RELIANCE.BO.")
+        raise ValueError("Enter an NSE ticker symbol, for example RELIANCE or RELIANCE.NS.")
     if value.startswith("MCX:") or value.endswith(".MCX"):
-        raise ValueError("Enter an NSE or BSE equity ticker.")
+        raise ValueError("Enter an NSE-listed equity ticker.")
+    if value.startswith("BSE:") or value.endswith(".BO"):
+        raise ValueError("Only NSE-listed companies are available in this app workspace.")
     if not re.fullmatch(r"[A-Z0-9&_.^=-]{1,48}", value):
         raise ValueError("Ticker contains unsupported characters.")
     if value.startswith("NSE:"):
         return value.split(":", 1)[1] + ".NS"
-    if value.startswith("BSE:"):
-        return value.split(":", 1)[1] + ".BO"
-    if value.startswith("^") or value.endswith((".NS", ".BO")) or "=" in value or "." in value:
+    if value.startswith("^") or value.endswith(".NS") or "=" in value or "." in value:
         return value
     return f"{value}.NS"
 
@@ -1068,14 +1094,48 @@ def clean_ohlcv_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
     return data[required]
 
 
+def _history_from_yfinance_download(symbol: str, period: str, interval: str) -> pd.DataFrame:
+    """Fallback to yf.download and normalize either flat or MultiIndex columns."""
+    try:
+        downloaded = yf.download(
+            tickers=[str(symbol)], period=period, interval=interval,
+            auto_adjust=True, actions=False, progress=False, threads=False,
+            group_by="column", timeout=25,
+        )
+        if downloaded is None or downloaded.empty:
+            return pd.DataFrame()
+        frame = downloaded.copy()
+        if isinstance(frame.columns, pd.MultiIndex):
+            extracted: dict[str, pd.Series] = {}
+            for field in ("Open", "High", "Low", "Close", "Volume"):
+                matches = [
+                    column for column in frame.columns
+                    if any(str(part).strip().lower() == field.lower() for part in column)
+                ]
+                if matches:
+                    series = frame[matches[0]]
+                    if isinstance(series, pd.DataFrame):
+                        series = series.iloc[:, 0]
+                    extracted[field] = series
+            frame = pd.DataFrame(extracted, index=downloaded.index)
+        return clean_ohlcv_frame(frame)
+    except Exception:
+        return pd.DataFrame()
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
     if not symbol or not str(symbol).strip():
         return pd.DataFrame()
     if get_partner_api_key() and interval == "1d":
-        partner_frame = partner_equity_history(str(symbol), period)
-        if not partner_frame.empty:
-            return clean_ohlcv_frame(partner_frame)
+        try:
+            partner_frame = partner_equity_history(str(symbol), period)
+            if not partner_frame.empty:
+                cleaned_partner = clean_ohlcv_frame(partner_frame)
+                if not cleaned_partner.empty:
+                    return cleaned_partner
+        except Exception:
+            pass
     try:
         frame = yf.Ticker(symbol).history(
             period=period,
@@ -1083,9 +1143,14 @@ def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.Dat
             auto_adjust=True,
             actions=False,
         )
-        return clean_ohlcv_frame(frame)
+        cleaned = clean_ohlcv_frame(frame)
+        if not cleaned.empty:
+            return cleaned
     except Exception:
-        return pd.DataFrame()
+        pass
+    # Some yfinance releases return empty/malformed Ticker.history frames while
+    # the download endpoint still serves the same instrument and interval.
+    return _history_from_yfinance_download(symbol, period, interval)
 
 
 def selected_period_return(frame: pd.DataFrame, period_label: str, previous_close: Any = np.nan) -> float:
@@ -1460,8 +1525,8 @@ def symbol_input(key: str, default: str = "RELIANCE") -> str:
         "Exchange ticker",
         value=default,
         key=key,
-        placeholder="RELIANCE.NS or RELIANCE.BO",
-        help="Search or enter an NSE (.NS) or BSE (.BO) equity ticker.",
+        placeholder="RELIANCE or RELIANCE.NS",
+        help="Search or enter an NSE-listed equity ticker.",
     )
     try:
         return normalize_symbol(raw)
@@ -1478,9 +1543,6 @@ def resolve_company_or_index(query: str) -> tuple[str, str] | None:
     for company, symbol in COMPANY_DIRECTORY.items():
         if cleaned == company.lower() or cleaned == symbol.lower() or cleaned == symbol.replace(".NS", "").lower():
             return "company", symbol
-        bse_symbol = symbol.replace(".NS", ".BO")
-        if cleaned in {f"{company} bse".lower(), bse_symbol.lower()}:
-            return "company", bse_symbol
     for name, symbol in INDEXES.items():
         if cleaned == name.lower() or cleaned == name.replace(" · ETF PROXY", "").lower():
             return "index", name
@@ -1499,17 +1561,17 @@ def resolve_company_or_index(query: str) -> tuple[str, str] | None:
 
 @st.cache_data(ttl=600, show_spinner=False)
 def find_yahoo_equity_symbols(query: str) -> list[tuple[str, str]]:
-    """Search NSE and BSE symbols via Yahoo plus optional authenticated symbol master."""
+    """Search NSE-listed company equities only via Yahoo and optional symbol master."""
     matches: list[tuple[str, str]] = []
     try:
         search_class = getattr(yf, "Search", None)
         if search_class is not None:
-            response = search_class(query, max_results=20)
+            response = search_class(query, max_results=30)
             quotes = getattr(response, "quotes", []) or []
             for quote in quotes:
                 symbol = str(quote.get("symbol", "")).upper()
                 qtype = str(quote.get("quoteType", "")).upper()
-                if symbol.endswith((".NS", ".BO")) and qtype in {"EQUITY", "ETF"}:
+                if symbol.endswith(".NS") and qtype == "EQUITY":
                     name = str(quote.get("shortname") or quote.get("longname") or symbol)
                     matches.append((name, symbol))
     except Exception:
@@ -1518,13 +1580,9 @@ def find_yahoo_equity_symbols(query: str) -> list[tuple[str, str]]:
         for item in partner_symbol_master(query):
             name = str(item.get("companyName") or "").strip()
             nse_symbol = str(item.get("nseSymbol") or "").strip()
-            bse_code = str(item.get("bseScripCode") or "").strip()
-            if not name:
-                continue
-            if nse_symbol:
-                matches.append((f"{name} (NSE)", f"{nse_symbol}.NS"))
-            if bse_code:
-                matches.append((f"{name} (BSE)", f"{bse_code}.BO"))
+            if name and nse_symbol:
+                symbol = nse_symbol if nse_symbol.upper().endswith(".NS") else f"{nse_symbol}.NS"
+                matches.append((f"{name} (NSE)", symbol.upper()))
     except Exception:
         pass
     return list(dict.fromkeys(matches))[:20]
@@ -1563,7 +1621,7 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
     _CHART_RENDER_INDEX += 1
     explicit_key = kwargs.pop("key", None)
     data_identity = _chart_identity(fig)
-    versioned_identity = f"v4152_{data_identity}"
+    versioned_identity = f"v4170_{data_identity}"
     if explicit_key:
         # Versioned key remounts charts created before the interaction fix.
         chart_key = f"{explicit_key}_{versioned_identity}"
@@ -1601,7 +1659,7 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
         dragmode=False,
         selections=[],
         selectionrevision=f"sv_no_selection_{versioned_identity}",
-        uirevision=f"sv_chart_stable_v4_15_2_{versioned_identity}",
+        uirevision=f"sv_chart_stable_v4_17_0_{versioned_identity}",
     )
     for axis_name in list(fig.layout):
         if re.fullmatch(r"xaxis\d*", str(axis_name)):
@@ -2770,55 +2828,6 @@ def _set_primary_tab(primary: str) -> None:
         st.session_state.sv_dashboard_view = dashboard_view
 
 
-def _apply_secondary_navigation(primary: str) -> None:
-    """Route the selected workspace to its existing page implementation."""
-    widget_key = f"sv_workspace_{_slug(primary)}"
-    selected_label = st.session_state.get(widget_key)
-    selected_item = next(
-        (item for item in NAV_TABS.get(primary, []) if item[0] == selected_label),
-        None,
-    )
-    if selected_item is None:
-        return
-    _, target_page, dashboard_view = selected_item
-    st.session_state.sv_primary_tab = primary
-    st.session_state.sv_page = target_page
-    if dashboard_view is not None:
-        st.session_state.sv_dashboard_view = dashboard_view
-
-
-def _render_secondary_navigation(primary: str) -> None:
-    """Show a compact page selector wherever a primary area has sub-pages."""
-    if primary == "Markets":
-        # The Markets page already has a dedicated horizontal view selector.
-        return
-
-    nav_items = NAV_TABS.get(primary, [])
-    if not nav_items:
-        return
-
-    widget_key = f"sv_workspace_{_slug(primary)}"
-    current_page = st.session_state.get("sv_page", PRIMARY_DEFAULTS[primary][0])
-    current_item = next(
-        (item for item in nav_items if item[1] == current_page),
-        nav_items[0],
-    )
-    labels = [item[0] for item in nav_items]
-
-    # Sync the selector when a page is opened from global search, a company link,
-    # or the primary navigation buttons. This assignment happens before widget
-    # creation, so Streamlit's session-state rules are respected.
-    st.session_state[widget_key] = current_item[0]
-    st.selectbox(
-        "Workspace",
-        options=labels,
-        key=widget_key,
-        on_change=_apply_secondary_navigation,
-        args=(primary,),
-        help="Open any research page in this section.",
-    )
-
-
 # Keep the selected top-level tab synchronized with global search and company links.
 current_page = st.session_state.get("sv_page", "Market Dashboard")
 st.session_state.sv_primary_tab = PAGE_TO_PRIMARY.get(current_page, "Markets")
@@ -2830,20 +2839,24 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
     seen: set[tuple[str, str]] = set()
 
     for name, symbol in COMPANY_DIRECTORY.items():
-        for listing_symbol, exchange_label in ((symbol, "NSE"), (symbol.replace(".NS", ".BO"), "BSE")):
-            key = ("company", listing_symbol)
-            if key in seen:
-                continue
-            seen.add(key)
-            options.append({
-                "label": f"{name} ({exchange_label})",
-                "subtitle": f"{exchange_label} · {listing_symbol}",
-                "value": listing_symbol,
-                "symbol": listing_symbol,
-                "kind": "Company",
-                "type": "company",
-                "exchange": exchange_label,
-            })
+        # The global company finder is intentionally NSE-only; do not add a
+        # duplicate .BO listing when a company also trades on BSE.
+        listing_symbol = str(symbol).upper()
+        if not listing_symbol.endswith(".NS"):
+            continue
+        key = ("company", listing_symbol)
+        if key in seen:
+            continue
+        seen.add(key)
+        options.append({
+            "label": f"{name} (NSE)",
+            "subtitle": f"NSE · {listing_symbol}",
+            "value": listing_symbol,
+            "symbol": listing_symbol,
+            "kind": "Company",
+            "type": "company",
+            "exchange": "NSE",
+        })
 
     for category, category_items in INDEX_CATALOG.items():
         for name, symbol in category_items.items():
@@ -2873,18 +2886,20 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
 
     q = str(query or "").strip()
     if len(q) >= 2:
-        # Enrich local instant matches with remote NSE/BSE results.
+        # Enrich local instant matches with NSE-listed equity results only.
         try:
             for name, symbol in find_yahoo_equity_symbols(q):
+                symbol = str(symbol).upper()
+                if not symbol.endswith(".NS"):
+                    continue
                 key = ("company", symbol)
                 if key in seen:
                     continue
                 seen.add(key)
-                exchange_label = "BSE" if symbol.endswith(".BO") else "NSE"
                 options.insert(0, {
-                    "label": f"{name} ({exchange_label})",
-                    "subtitle": f"Yahoo Finance · {exchange_label} · {symbol}",
-                    "value": symbol, "symbol": symbol, "kind": "Company", "type": "company", "exchange": exchange_label,
+                    "label": f"{name} (NSE)",
+                    "subtitle": f"Yahoo Finance · NSE · {symbol}",
+                    "value": symbol, "symbol": symbol, "kind": "Company", "type": "company", "exchange": "NSE",
                 })
         except Exception:
             pass
@@ -2894,15 +2909,12 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
 def route_live_search_selection(item: dict[str, Any]) -> None:
     item_type = str(item.get("type", ""))
     if item_type == "company":
-        symbol = str(item.get("symbol") or item.get("value") or "")
-        if symbol:
+        symbol = str(item.get("symbol") or item.get("value") or "").upper().strip()
+        if symbol and symbol.endswith(".NS"):
             st.session_state.sv_global_symbol = symbol
-            exchange_value = str(item.get("exchange") or ("BSE" if symbol.endswith(".BO") else "NSE"))
-            if exchange_value not in {"NSE", "BSE"}:
-                exchange_value = "NSE"
-            st.session_state.sv_global_exchange = exchange_value
-            # The Explore Stocks page reads this global symbol directly.
-            st.session_state["sv_explore_exchange"] = exchange_value
+            st.session_state.sv_global_exchange = "NSE"
+            # The Explore Stocks page is restricted to NSE listings.
+            st.session_state["sv_explore_exchange"] = "NSE"
             st.session_state["sv_explore_last_symbol"] = symbol
             st.session_state.sv_page = "Explore Stocks"
     elif item_type == "index":
@@ -3015,10 +3027,8 @@ for _column, _tab_name in zip(_tab_columns, ["Markets", "Stocks", "Watchlist"]):
             _set_primary_tab(_tab_name)
             st.rerun()
 
-# Secondary navigation restores access to every implemented research page.
-# Markets keeps its existing Overview / Index performance / Heatmap selector;
-# Stocks and Watchlist expose their workspaces here.
-_render_secondary_navigation(st.session_state.sv_primary_tab)
+# The secondary Workspace selector has been removed from the visible UI.
+# Existing research page implementations remain in the application code.
 
 st.markdown("---")
 
@@ -3043,25 +3053,56 @@ if page == "Market Dashboard":
         unsafe_allow_html=True,
     )
 
-    snapshot_names = ["NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX"]
-    index_results: list[tuple[str, pd.DataFrame]] = []
-    for index_name in snapshot_names:
-        ticker = INDEXES.get(index_name)
-        frame = get_history(ticker, "5d") if ticker else pd.DataFrame()
-        if not frame.empty:
-            index_results.append((index_name, frame))
+    snapshot_options = available_dashboard_indices()
+    saved_snapshot_names = get_dashboard_index_preferences()
+    for _slot_no, _saved_name in enumerate(saved_snapshot_names, start=1):
+        _slot_key = f"sv_dashboard_index_slot_{_slot_no}"
+        if _slot_key not in st.session_state:
+            st.session_state[_slot_key] = _saved_name
 
-    section("Benchmark snapshot", "Latest available provider observations; timestamps can differ by instrument.")
-    if index_results:
-        columns = st.columns(min(4, len(index_results)))
-        for column, (name, frame) in zip(columns, index_results):
-            last = float(frame.Close.iloc[-1])
-            prior = float(frame.Close.iloc[-2]) if len(frame) > 1 else np.nan
-            change = last / prior - 1 if prior else np.nan
-            with column:
-                column.metric(name, nfmt(last), pct(change))
-    else:
-        empty_state("Benchmark observations are unavailable from the current provider.")
+    with st.popover("Customize 8 indices", use_container_width=False):
+        st.caption("Choose one index per position. Changing the positions changes the dashboard display order.")
+        with st.form("sv_dashboard_index_preferences_form"):
+            selected_slots: list[str] = []
+            for _row_start in (1, 5):
+                _slot_cols = st.columns(4)
+                for _offset, _slot_no in enumerate(range(_row_start, _row_start + 4)):
+                    _slot_key = f"sv_dashboard_index_slot_{_slot_no}"
+                    with _slot_cols[_offset]:
+                        selected_slots.append(
+                            st.selectbox(
+                                f"Position {_slot_no}",
+                                options=snapshot_options,
+                                key=_slot_key,
+                            )
+                        )
+            _save_dashboard_indices = st.form_submit_button("Save index layout", type="primary")
+        if _save_dashboard_indices:
+            if len(set(selected_slots)) != DASHBOARD_INDEX_LIMIT:
+                st.error("Select eight different indices. Each index can appear only once.")
+            else:
+                try:
+                    save_dashboard_index_preferences(selected_slots)
+                    st.success("Your eight-index dashboard layout has been saved.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+
+    snapshot_names = get_dashboard_index_preferences()
+    section("Benchmark snapshot", "Your eight selected indices, in the order saved above. Unavailable quotes are shown as missing rather than omitted.")
+    for _row_start in (0, 4):
+        _snapshot_columns = st.columns(4)
+        for _offset, _index_name in enumerate(snapshot_names[_row_start:_row_start + 4]):
+            _ticker = INDEXES.get(_index_name)
+            _frame = get_history(_ticker, "5d") if _ticker else pd.DataFrame()
+            with _snapshot_columns[_offset]:
+                if _frame is not None and not _frame.empty:
+                    _last = float(_frame.Close.iloc[-1])
+                    _prior = float(_frame.Close.iloc[-2]) if len(_frame) > 1 else np.nan
+                    _change = _last / _prior - 1 if np.isfinite(_prior) and _prior else np.nan
+                    _snapshot_columns[_offset].metric(_index_name, nfmt(_last), pct(_change))
+                else:
+                    _snapshot_columns[_offset].metric(_index_name, "—", "No provider data")
 
     dashboard_view = st.radio(
         "Dashboard section",
@@ -3325,9 +3366,9 @@ if page == "Market Dashboard":
 # 2. EXPLORE STOCKS
 # =============================================================================
 elif page == "Explore Stocks":
-    # Company workspace follows the supplied reference: quote header, eight
-    # company-specific tabs, main price chart/actions, market depth, then the
-    # two-column market snapshot and fundamentals. Other app pages remain
+    # Company research follows the quote header, company-specific tabs,
+    # main price chart/actions, then the two-column market snapshot and fundamentals.
+    # Other app pages remain
     # available from the Stocks navigation menu.
     # The global search at the top of the application is the single stock
     # selector. Do not render a second, redundant "Exchange ticker" input here.
@@ -3344,20 +3385,15 @@ elif page == "Explore Stocks":
             st.session_state.sv_explore_last_symbol = raw_symbol
         elif st.session_state.get("sv_explore_exchange") not in {"NSE", "BSE"}:
             st.session_state.sv_explore_exchange = default_exchange
-        header_left, header_mid, header_right = st.columns([4.1, 2.1, 2.4], gap="medium")
+        header_left, header_right = st.columns([6.2, 2.4], gap="medium")
         with header_left:
             info = get_company_info(raw_symbol)
             company_name = info.get("longName") or info.get("shortName") or base_symbol
-            back_col, company_col = st.columns([0.35, 5.0], vertical_alignment="center")
-            if back_col.button("←", key="sv_stock_back_to_markets", help="Back to Markets"):
-                st.session_state.sv_page = "Market Dashboard"
-                st.session_state.sv_primary_tab = "Markets"
-                st.rerun()
-            company_col.markdown(f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>", unsafe_allow_html=True)
-        with header_mid:
-            st.radio("Exchange", ["NSE", "BSE"], horizontal=True, key="sv_explore_exchange", label_visibility="collapsed")
-        selected_exchange = st.session_state.sv_explore_exchange
-        exchange_symbol = f"{base_symbol}.NS" if selected_exchange == "NSE" else f"{base_symbol}.BO"
+            # No empty back-button/logo placeholder beside the company name.
+            st.markdown(f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>", unsafe_allow_html=True)
+        selected_exchange = "NSE"
+        st.session_state.sv_explore_exchange = "NSE"
+        exchange_symbol = f"{base_symbol}.NS"
         info = get_company_info(exchange_symbol) or info
         ticker_obj = yf.Ticker(exchange_symbol)
         header_frame = get_history(exchange_symbol, "5d")
@@ -3439,16 +3475,6 @@ elif page == "Explore Stocks":
                         db_create_alert(exchange_symbol, alert_measure, alert_condition, float(alert_value))
                         st.success("Alert saved to Watchlist.")
 
-            st.markdown("### Market depth")
-            depth_left, depth_right = st.columns(2)
-            with depth_left:
-                st.markdown("**BUYERS**")
-                st.caption("Orders　　 Quantity　　 Price")
-            with depth_right:
-                st.markdown("**SELLERS**")
-                st.caption("Price　　 Quantity　　 Orders")
-            st.info("Level-2 market depth is not supplied by the current Yahoo Finance connection. Bid/ask quantities are not estimated or fabricated.")
-
             latest_daily = get_history(exchange_symbol, "1d", "5m")
             one_year = get_history(exchange_symbol, "1y", "1d")
             day_frame = latest_daily if not latest_daily.empty else price_frame.tail(1)
@@ -3489,8 +3515,6 @@ elif page == "Explore Stocks":
                         ("Industry P/E",nfmt(info.get("industryPE"))), ("Dividend yield",dividend_yield_display(info,header_price))]
                 for i in range(0,len(fields),2):
                     a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
-            st.caption("Yahoo Finance via yfinance; delayed/provider data. Average traded price is an approximate 5-minute-bar VWAP. Last bar quantity is not exchange-reported last-trade quantity.")
-
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
@@ -3518,56 +3542,76 @@ elif page == "Explore Stocks":
                     trading_days = list(dict.fromkeys(pd.DatetimeIndex(detailed_frame.index).date))[-5:]
                     detailed_frame = detailed_frame.loc[pd.Index(detailed_frame.index.date).isin(trading_days)]
                 chart_type = st.radio("Chart type", ["Candlestick", "Line"], horizontal=True, key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}", label_visibility="collapsed")
+                # Use ISO date strings for Plotly's date axis; this avoids browser
+                # timezone coercion that can push bars outside a manually fixed range.
+                _chart_x_values = [pd.Timestamp(value).strftime("%Y-%m-%dT%H:%M:%S") for value in detailed_frame.index]
+                chart_data = add_indicators(detailed_frame)
                 if chart_type == "Candlestick":
-                    _chart_x_values = [pd.Timestamp(value).to_pydatetime() for value in detailed_frame.index]
-                    detailed_fig = go.Figure(go.Candlestick(
-                        x=_chart_x_values, open=detailed_frame.Open.astype(float), high=detailed_frame.High.astype(float),
-                        low=detailed_frame.Low.astype(float), close=detailed_frame.Close.astype(float), name=company_name,
+                    detailed_fig = go.Figure()
+                    # Close-price fallback keeps the price path visible even on
+                    # Plotly/browser combinations that fail to paint candlestick glyphs.
+                    detailed_fig.add_trace(go.Scatter(
+                        x=_chart_x_values, y=detailed_frame.Close.astype(float),
+                        mode="lines", name="Close trend", showlegend=False,
+                        hoverinfo="skip", line=dict(width=1.15, color=C["muted"]),
+                        opacity=0.58, connectgaps=False,
+                    ))
+                    detailed_fig.add_trace(go.Candlestick(
+                        x=_chart_x_values,
+                        open=detailed_frame.Open.astype(float).to_numpy(),
+                        high=detailed_frame.High.astype(float).to_numpy(),
+                        low=detailed_frame.Low.astype(float).to_numpy(),
+                        close=detailed_frame.Close.astype(float).to_numpy(),
+                        name=company_name,
                         increasing_line_color=C["green"], decreasing_line_color=C["red"],
                         increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
-                        whiskerwidth=0.5, uid="stockvision-detailed-ohlc",
+                        whiskerwidth=0.5, uid="stockvision-detailed-ohlc-v4170",
                     ))
                     overlay_col, _ = st.columns([1, 3])
                     show_mas = overlay_col.multiselect("Moving averages", ["SMA 20", "SMA 50", "SMA 200"], default=["SMA 20", "SMA 50"], key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}")
-                    chart_data = add_indicators(detailed_frame)
                     ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 200": C["accent"]}
                     for ma_name in show_mas:
                         column_name = ma_name.replace(" ", "")
                         if column_name in chart_data and chart_data[column_name].notna().any():
-                            detailed_fig.add_trace(go.Scatter(x=_chart_x_values, y=chart_data[column_name].astype(float), name=ma_name, mode="lines", line=dict(width=1.5, color=ma_colors[ma_name]), connectgaps=False))
+                            detailed_fig.add_trace(go.Scatter(
+                                x=_chart_x_values, y=chart_data[column_name].astype(float).to_numpy(),
+                                name=ma_name, mode="lines",
+                                line=dict(width=1.5, color=ma_colors[ma_name]), connectgaps=False,
+                            ))
                     detailed_fig.update_layout(xaxis_rangeslider_visible=False, title=None, hovermode="x unified")
-                    chart_values = pd.concat([detailed_frame.Low, detailed_frame.High] + [chart_data[name.replace(" ", "")] for name in show_mas if name.replace(" ", "") in chart_data], axis=0)
+                    chart_value_series = [detailed_frame.Low, detailed_frame.High]
+                    chart_value_series.extend(
+                        chart_data[name.replace(" ", "")]
+                        for name in show_mas
+                        if name.replace(" ", "") in chart_data
+                    )
+                    chart_values = pd.concat(chart_value_series, axis=0)
                 else:
                     line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
-                    _chart_x_values = [pd.Timestamp(value).to_pydatetime() for value in detailed_frame.index]
-                    detailed_fig = go.Figure(go.Scatter(x=_chart_x_values, y=detailed_frame.Close.astype(float), mode="lines", name="Close", line=dict(color=line_color, width=2.2), connectgaps=False, fill="tozeroy", fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)"))
+                    detailed_fig = go.Figure(go.Scatter(
+                        x=_chart_x_values, y=detailed_frame.Close.astype(float).to_numpy(),
+                        mode="lines", name="Close",
+                        line=dict(color=line_color, width=2.2), connectgaps=False,
+                        fill="tozeroy",
+                        fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)",
+                    ))
                     detailed_fig.update_layout(title=None, hovermode="x unified")
                     chart_values = detailed_frame.Close
                 chart_range = _dynamic_price_range(chart_values)
                 if chart_range:
                     detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
-                detailed_fig.update_layout(height=650, margin=dict(l=56, r=28, t=22, b=48), xaxis_rangeslider_visible=False, showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False))
-                # Always compute the visible date window from the returned bars.
-                # This prevents a stale saved Plotly pan range (e.g. Jan-Nov 2000)
-                # from hiding current candles after scrolling or changing period.
-                _first_chart_time = pd.Timestamp(detailed_frame.index.min()).to_pydatetime()
-                _last_chart_time = pd.Timestamp(detailed_frame.index.max()).to_pydatetime()
-                if _first_chart_time == _last_chart_time:
-                    _last_chart_time = _last_chart_time + pd.Timedelta(days=1)
-                detailed_fig.update_xaxes(
-                    type="date", autorange=False,
-                    range=[_first_chart_time, _last_chart_time],
-                    rangebreaks=market_chart_rangebreaks(detailed_frame.index),
-                    rangeslider_visible=False,
+                detailed_fig.update_layout(
+                    height=650, margin=dict(l=56, r=28, t=28, b=48),
+                    xaxis_rangeslider_visible=False,
+                    showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False),
+                    uirevision=f"detail-v4170-{_slug(exchange_symbol)}-{detailed_period}-{len(detailed_frame)}-{float(detailed_frame.Close.iloc[-1]):.4f}",
                 )
-                detailed_fig.update_layout(uirevision=f"detail-{_slug(exchange_symbol)}-{detailed_period}-{_first_chart_time.date()}-{_last_chart_time.date()}")
+                # Let Plotly calculate the date domain from the actual returned
+                # points instead of retaining an old pan/zoom range or rangebreak.
+                detailed_fig.update_xaxes(type="date", autorange=True, rangeslider_visible=False, showgrid=False)
+                detailed_fig.update_yaxes(autorange=False if chart_range else True, zeroline=False)
                 detailed_fig = chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas))
-                detailed_fig.update_xaxes(
-                    type="date", autorange=False,
-                    range=[_first_chart_time, _last_chart_time],
-                    rangebreaks=market_chart_rangebreaks(detailed_frame.index),
-                    rangeslider_visible=False,
-                )
+                detailed_fig.update_xaxes(type="date", autorange=True, rangeslider_visible=False, showgrid=False)
                 render_chart(
                     detailed_fig,
                     width="stretch",
@@ -5049,15 +5093,4 @@ elif page == "Settings":
     st.write(f"**Broker orders:** Disabled")
 
 
-# -------------------------------- FOOTER --------------------------------------
-st.markdown("---")
-st.markdown(
-    f"<div style='display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:{C['muted']};font-size:.68rem'>"
-    "<span>STOCKVISION AI · INDIAN EQUITY RESEARCH</span>"
-    "<span>Public data mode · Research only · Verify source data before acting</span></div>",
-    unsafe_allow_html=True,
-)
-st.caption(
-    "This application is for informational and educational research only. "
-    "It is not investment advice, a solicitation, or a broker trading system."
-)
+# Global footer removed as requested.
