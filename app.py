@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.17.0"
+APP_VERSION = "4.18.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -308,6 +308,54 @@ INDEX_CATALOG = {
 INDEXES = {name: symbol for group in INDEX_CATALOG.values() for name, symbol in group.items()}
 INDEX_CATEGORIES = {name: category for category, items in INDEX_CATALOG.items() for name in items}
 
+# Explorer list mirrors a modern market-indices screen: searchable Indian and
+# global benchmarks, with key and sector-based groupings. Prices always come
+# from the provider; unavailable symbols remain visibly unavailable.
+INDIAN_INDEX_EXPLORER = [
+    {"name": "NIFTY 50", "label": "NIFTY", "symbol": "^NSEI", "group": "key"},
+    {"name": "SENSEX", "label": "SENSEX", "symbol": "^BSESN", "group": "key"},
+    {"name": "NIFTY BANK", "label": "BANKNIFTY", "symbol": "^NSEBANK", "group": "key"},
+    {"name": "INDIA VIX", "label": "INDIAVIX", "symbol": "^INDIAVIX", "group": "key"},
+    {"name": "NIFTY FINANCIAL SERVICES", "label": "FINNIFTY", "symbol": "^CNXFIN", "group": "key"},
+    {"name": "NIFTY MIDCAP 50", "label": "MIDCPNIFTY", "symbol": "^NSEMDCP50", "group": "key"},
+    {"name": "NIFTY 500", "label": "NIFTY 500", "symbol": "^CNX500", "group": "key"},
+    {"name": "NIFTY SMALLCAP 100", "label": "NIFTY SMALLCAP", "symbol": "^NSESML100", "group": "key"},
+    {"name": "NIFTY NEXT 50", "label": "NIFTY NEXT 50", "symbol": "^NSMIDCP", "group": "key"},
+    {"name": "NIFTY MIDCAP 100", "label": "NIFTY MIDCAP 100", "symbol": "^NSEMDCP100", "group": "key"},
+    {"name": "NIFTY IT", "label": "NIFTY IT", "symbol": "^CNXIT", "group": "sector"},
+    {"name": "NIFTY AUTO", "label": "NIFTY AUTO", "symbol": "^CNXAUTO", "group": "sector"},
+    {"name": "NIFTY PHARMA", "label": "NIFTY PHARMA", "symbol": "^CNXPHARMA", "group": "sector"},
+    {"name": "NIFTY FMCG", "label": "NIFTY FMCG", "symbol": "^CNXFMCG", "group": "sector"},
+    {"name": "NIFTY METAL", "label": "NIFTY METAL", "symbol": "^CNXMETAL", "group": "sector"},
+    {"name": "NIFTY REALTY", "label": "NIFTY REALTY", "symbol": "^CNXREALTY", "group": "sector"},
+    {"name": "NIFTY PSU BANK", "label": "NIFTY PSU BANK", "symbol": "^CNXPSUBANK", "group": "sector"},
+    {"name": "NIFTY PRIVATE BANK", "label": "NIFTY PRIVATE BANK", "symbol": "^CNXPVTBANK", "group": "sector"},
+    {"name": "NIFTY ENERGY", "label": "NIFTY ENERGY", "symbol": "^CNXENERGY", "group": "sector"},
+    {"name": "NIFTY INFRASTRUCTURE", "label": "NIFTY INFRA", "symbol": "^CNXINFRA", "group": "sector"},
+    {"name": "NIFTY MEDIA", "label": "NIFTY MEDIA", "symbol": "^CNXMEDIA", "group": "sector"},
+]
+
+GLOBAL_INDEX_CATALOG = {
+    "DOW JONES": "^DJI",
+    "S&P 500": "^GSPC",
+    "NASDAQ COMPOSITE": "^IXIC",
+    "FTSE 100": "^FTSE",
+    "DAX": "^GDAXI",
+    "CAC 40": "^FCHI",
+    "NIKKEI 225": "^N225",
+    "HANG SENG": "^HSI",
+    "SHANGHAI COMPOSITE": "000001.SS",
+    "ASX 200": "^AXJO",
+    "KOSPI": "^KS11",
+    "STRAITS TIMES": "^STI",
+}
+GLOBAL_INDEX_EXPLORER = [
+    {"name": name, "label": name, "symbol": symbol, "group": "key"}
+    for name, symbol in GLOBAL_INDEX_CATALOG.items()
+]
+INDEXES.update(GLOBAL_INDEX_CATALOG)
+INDEX_CATEGORIES.update({name: "Global" for name in GLOBAL_INDEX_CATALOG})
+
 COMPANY_DIRECTORY = {
     "Reliance Industries": "RELIANCE.NS",
     "Tata Consultancy Services": "TCS.NS",
@@ -430,6 +478,23 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-watch-price {{font-family:'DM Mono',monospace;font-weight:700;text-align:right;font-size:13px;}}
 .sv-watch-change {{font-family:'DM Mono',monospace;text-align:right;font-size:11px;margin-top:3px;}}
 .sv-search-top {{margin-bottom:12px;}}
+.sv-market-index-title {{font-size:1.9rem;font-weight:800;letter-spacing:-.045em;color:var(--sv-text);line-height:1.15;padding-top:2px;}}
+.sv-market-index-heading {{font-size:1.02rem;font-weight:800;color:var(--sv-text);margin:14px 0 8px;}}
+.sv-index-name {{font-size:1rem;font-weight:600;color:var(--sv-text);padding-top:8px;}}
+.sv-index-quote {{text-align:right;font-family:'DM Mono',monospace;font-size:1.02rem;font-weight:600;color:var(--sv-text);padding-top:2px;}}
+.sv-index-change {{text-align:right;font-family:'DM Mono',monospace;font-size:.82rem;margin-top:5px;}}
+.sv-index-change.negative {{color:#E36A80;}}
+.sv-index-change.positive {{color:#32B58D;}}
+.sv-index-change.neutral {{color:var(--sv-muted);}}
+.sv-index-divider {{height:1px;background:var(--sv-border);margin:10px 0 8px;width:100%;}}
+div[class*="st-key-sv_market_region_"] button {{width:100%;min-height:3rem;border:0!important;border-radius:0!important;background:transparent!important;color:#9aa5b4!important;font-size:1rem!important;font-weight:700!important;border-bottom:2px solid transparent!important;}}
+div[class*="st-key-sv_market_region_"] button[kind="primary"] {{color:#159fe0!important;border-bottom-color:#159fe0!important;box-shadow:none!important;}}
+div[class*="st-key-sv_market_filter_"] button {{min-height:2.25rem;border-radius:24px!important;border:1px solid #148fca!important;background:transparent!important;color:var(--sv-text)!important;font-size:.84rem!important;font-weight:650!important;}}
+div[class*="st-key-sv_market_filter_"] button[kind="primary"] {{background:#079fe3!important;border-color:#079fe3!important;color:#fff!important;}}
+div[class*="st-key-sv_market_index_back"] button {{min-height:2.5rem;border:0!important;background:transparent!important;font-size:1.5rem!important;padding:0 .25rem!important;}}
+div[class*="st-key-sv_market_pin_row_"] button {{min-height:2rem;border:0!important;background:transparent!important;color:#159fe0!important;font-size:1.05rem!important;padding:0 .25rem!important;}}
+div[class*="st-key-sv_market_index_search"] input {{min-height:3rem!important;border-radius:22px!important;padding-left:15px!important;font-size:1rem!important;}}
+div[class*="st-key-sv_market_pin_move_"] button,div[class*="st-key-sv_market_pin_remove_"] button {{min-height:1.9rem;padding:0 .35rem!important;}}
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
 .sv-brand span {{ color:var(--sv-accent); }}
@@ -844,7 +909,7 @@ DASHBOARD_INDEX_DEFAULTS = [
 
 
 def available_dashboard_indices() -> list[str]:
-    """Return named index instruments with a configured Yahoo Finance symbol."""
+    """Return all named Indian and global index instruments with provider symbols."""
     return [
         name for name, symbol in INDEXES.items()
         if symbol and "ETF PROXY" not in name.upper() and "OFFICIAL INDEX" not in name.upper()
@@ -852,12 +917,12 @@ def available_dashboard_indices() -> list[str]:
 
 
 def get_dashboard_index_preferences() -> list[str]:
-    """Load eight unique dashboard indices from SQLite, repairing stale settings."""
+    """Load the ordered set of up to eight dashboard pins from SQLite."""
     with db_connection() as con:
         row = con.execute(
             "SELECT setting_value FROM app_settings WHERE setting_key='dashboard_indices'"
         ).fetchone()
-    available = available_dashboard_indices()
+    available = set(available_dashboard_indices())
     saved: list[str] = []
     if row:
         try:
@@ -867,7 +932,8 @@ def get_dashboard_index_preferences() -> list[str]:
         except (TypeError, ValueError, json.JSONDecodeError):
             saved = []
     chosen: list[str] = []
-    for name in saved + DASHBOARD_INDEX_DEFAULTS + available:
+    source = saved if saved else DASHBOARD_INDEX_DEFAULTS + available_dashboard_indices()
+    for name in source:
         if name in available and name not in chosen:
             chosen.append(name)
         if len(chosen) == DASHBOARD_INDEX_LIMIT:
@@ -876,11 +942,11 @@ def get_dashboard_index_preferences() -> list[str]:
 
 
 def save_dashboard_index_preferences(names: list[str]) -> None:
-    """Persist exactly eight distinct, currently supported index selections."""
+    """Persist an ordered set of one to eight unique, supported index pins."""
     available = set(available_dashboard_indices())
     clean = [str(name) for name in names]
-    if len(clean) != DASHBOARD_INDEX_LIMIT or len(set(clean)) != DASHBOARD_INDEX_LIMIT:
-        raise ValueError("Choose eight different indices, one for each position.")
+    if not clean or len(clean) > DASHBOARD_INDEX_LIMIT or len(set(clean)) != len(clean):
+        raise ValueError("Pin between one and eight different indices.")
     if any(name not in available for name in clean):
         raise ValueError("One or more selected indices are no longer available.")
     with db_connection() as con:
@@ -889,6 +955,31 @@ def save_dashboard_index_preferences(names: list[str]) -> None:
             "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
             (json.dumps(clean),),
         )
+
+
+def toggle_dashboard_index_pin(name: str) -> tuple[bool, str]:
+    """Toggle an index pin; return (success, message)."""
+    pinned = get_dashboard_index_preferences()
+    if name in pinned:
+        if len(pinned) == 1:
+            return False, "Keep at least one index pinned to the dashboard."
+        pinned.remove(name)
+        save_dashboard_index_preferences(pinned)
+        return True, f"{name} removed from dashboard pins."
+    if len(pinned) >= DASHBOARD_INDEX_LIMIT:
+        return False, "You can pin up to eight indices. Unpin one before adding another."
+    pinned.append(name)
+    save_dashboard_index_preferences(pinned)
+    return True, f"{name} pinned to the dashboard."
+
+
+def move_dashboard_index_pin(position: int, direction: int) -> None:
+    """Move a pinned index one place up (-1) or down (+1), persisting its order."""
+    pinned = get_dashboard_index_preferences()
+    target = position + direction
+    if 0 <= position < len(pinned) and 0 <= target < len(pinned):
+        pinned[position], pinned[target] = pinned[target], pinned[position]
+        save_dashboard_index_preferences(pinned)
 
 if "sv_display_unit" not in st.session_state:
     st.session_state.sv_display_unit = get_display_unit()
@@ -3042,75 +3133,44 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # 1. MARKET DASHBOARD
 # =============================================================================
 if page == "Market Dashboard":
-    page_header(
-        "MARKET INTELLIGENCE / INDIA",
-        "Market overview",
-        "Indian benchmarks, selectable index comparisons and sector/thematic heatmaps.",
-    )
-    st.markdown(
-        f"<span class='sv-pill'>DATA SOURCE · {DATA_SOURCE.upper()}</span> "
-        f"<span class='sv-pill'>RETRIEVED · {datetime.now().strftime('%d %b %Y · %H:%M')}</span>",
-        unsafe_allow_html=True,
-    )
-
-    snapshot_options = available_dashboard_indices()
-    saved_snapshot_names = get_dashboard_index_preferences()
-    for _slot_no, _saved_name in enumerate(saved_snapshot_names, start=1):
-        _slot_key = f"sv_dashboard_index_slot_{_slot_no}"
-        if _slot_key not in st.session_state:
-            st.session_state[_slot_key] = _saved_name
-
-    with st.popover("Customize 8 indices", use_container_width=False):
-        st.caption("Choose one index per position. Changing the positions changes the dashboard display order.")
-        with st.form("sv_dashboard_index_preferences_form"):
-            selected_slots: list[str] = []
-            for _row_start in (1, 5):
-                _slot_cols = st.columns(4)
-                for _offset, _slot_no in enumerate(range(_row_start, _row_start + 4)):
-                    _slot_key = f"sv_dashboard_index_slot_{_slot_no}"
-                    with _slot_cols[_offset]:
-                        selected_slots.append(
-                            st.selectbox(
-                                f"Position {_slot_no}",
-                                options=snapshot_options,
-                                key=_slot_key,
-                            )
-                        )
-            _save_dashboard_indices = st.form_submit_button("Save index layout", type="primary")
-        if _save_dashboard_indices:
-            if len(set(selected_slots)) != DASHBOARD_INDEX_LIMIT:
-                st.error("Select eight different indices. Each index can appear only once.")
-            else:
-                try:
-                    save_dashboard_index_preferences(selected_slots)
-                    st.success("Your eight-index dashboard layout has been saved.")
-                    st.rerun()
-                except ValueError as exc:
-                    st.error(str(exc))
+    dashboard_view = st.session_state.get("sv_dashboard_view", "Overview")
+    if dashboard_view != "Index performance":
+        page_header(
+            "MARKET INTELLIGENCE / INDIA",
+            "Market overview",
+            "Indian benchmarks, selectable index comparisons and sector/thematic heatmaps.",
+        )
+        st.markdown(
+            f"<span class='sv-pill'>DATA SOURCE · {DATA_SOURCE.upper()}</span> "
+            f"<span class='sv-pill'>RETRIEVED · {datetime.now().strftime('%d %b %Y · %H:%M')}</span>",
+            unsafe_allow_html=True,
+        )
+        dashboard_view = st.radio(
+            "Dashboard section",
+            ["Overview", "Index performance", "Market heatmap"],
+            horizontal=True,
+            key="sv_dashboard_view",
+            label_visibility="collapsed",
+        )
+    else:
+        dashboard_view = "Index performance"
 
     snapshot_names = get_dashboard_index_preferences()
-    section("Benchmark snapshot", "Your eight selected indices, in the order saved above. Unavailable quotes are shown as missing rather than omitted.")
-    for _row_start in (0, 4):
-        _snapshot_columns = st.columns(4)
-        for _offset, _index_name in enumerate(snapshot_names[_row_start:_row_start + 4]):
-            _ticker = INDEXES.get(_index_name)
-            _frame = get_history(_ticker, "5d") if _ticker else pd.DataFrame()
-            with _snapshot_columns[_offset]:
-                if _frame is not None and not _frame.empty:
-                    _last = float(_frame.Close.iloc[-1])
-                    _prior = float(_frame.Close.iloc[-2]) if len(_frame) > 1 else np.nan
-                    _change = _last / _prior - 1 if np.isfinite(_prior) and _prior else np.nan
-                    _snapshot_columns[_offset].metric(_index_name, nfmt(_last), pct(_change))
-                else:
-                    _snapshot_columns[_offset].metric(_index_name, "—", "No provider data")
-
-    dashboard_view = st.radio(
-        "Dashboard section",
-        ["Overview", "Index performance", "Market heatmap"],
-        horizontal=True,
-        key="sv_dashboard_view",
-        label_visibility="collapsed",
-    )
+    if dashboard_view == "Overview":
+        section("Benchmark snapshot", "Your pinned indices, in pin order. Unavailable quotes are shown as missing rather than omitted.")
+        for _row_start in range(0, len(snapshot_names), 4):
+            _snapshot_columns = st.columns(4)
+            for _offset, _index_name in enumerate(snapshot_names[_row_start:_row_start + 4]):
+                _ticker = INDEXES.get(_index_name)
+                _frame = get_history(_ticker, "5d") if _ticker else pd.DataFrame()
+                with _snapshot_columns[_offset]:
+                    if _frame is not None and not _frame.empty:
+                        _last = float(_frame.Close.iloc[-1])
+                        _prior = float(_frame.Close.iloc[-2]) if len(_frame) > 1 else np.nan
+                        _change = _last / _prior - 1 if np.isfinite(_prior) and _prior else np.nan
+                        _snapshot_columns[_offset].metric(_index_name, nfmt(_last), pct(_change))
+                    else:
+                        _snapshot_columns[_offset].metric(_index_name, "—", "No provider data")
     if dashboard_view == "Overview":
         panel("Market performance", "Select indices to compare. The chart shows percentage change and the actual index points on hover.")
         all_comparable = [
@@ -3193,65 +3253,222 @@ if page == "Market Dashboard":
             st.info("Select one or more indices to compare on the chart.")
 
     elif dashboard_view == "Index performance":
-        panel("Index performance explorer", "Search across broad-market, banking, sectoral and thematic indices.")
-        category_options_list = ["All categories"] + list(INDEX_CATALOG.keys())
-        category = st.selectbox("Index category", category_options_list, key="dashboard_index_category")
-        if category == "All categories":
-            category_options = [name for group in INDEX_CATALOG.values() for name in group]
+        # Reference-style Market indices screen: region tabs, search, category
+        # chips, quote rows and one-tap dashboard pinning.
+        _head_back, _head_title, _head_pin = st.columns([0.09, 0.61, 0.30], vertical_alignment="center")
+        with _head_back:
+            if st.button("←", key="sv_market_index_back", help="Back to market overview"):
+                st.session_state.sv_dashboard_view = "Overview"
+                st.rerun()
+        with _head_title:
+            st.markdown("<div class='sv-market-index-title'>Market indices</div>", unsafe_allow_html=True)
+        with _head_pin:
+            with st.popover("📌 Pin indices", use_container_width=True):
+                _pins = get_dashboard_index_preferences()
+                st.caption(f"Pinned on dashboard · {len(_pins)} / {DASHBOARD_INDEX_LIMIT}")
+                st.caption("Pin an index from the list below. Use the arrows to change dashboard order.")
+                for _pin_pos, _pin_name in enumerate(_pins):
+                    _pin_label = next((x["label"] for x in INDIAN_INDEX_EXPLORER + GLOBAL_INDEX_EXPLORER if x["name"] == _pin_name), _pin_name)
+                    _pin_cols = st.columns([0.58, 0.14, 0.14, 0.14], vertical_alignment="center")
+                    with _pin_cols[0]:
+                        st.markdown(f"<div class='sv-index-name'>{_pin_label}</div>", unsafe_allow_html=True)
+                    with _pin_cols[1]:
+                        if st.button("↑", key=f"sv_market_pin_move_up_{_pin_pos}", disabled=_pin_pos == 0, help="Move up"):
+                            move_dashboard_index_pin(_pin_pos, -1)
+                            st.rerun()
+                    with _pin_cols[2]:
+                        if st.button("↓", key=f"sv_market_pin_move_down_{_pin_pos}", disabled=_pin_pos == len(_pins) - 1, help="Move down"):
+                            move_dashboard_index_pin(_pin_pos, 1)
+                            st.rerun()
+                    with _pin_cols[3]:
+                        if st.button("×", key=f"sv_market_pin_remove_{_pin_pos}", help="Unpin index"):
+                            _ok, _message = toggle_dashboard_index_pin(_pin_name)
+                            if _ok:
+                                st.rerun()
+                            else:
+                                st.warning(_message)
+
+        _region = st.session_state.get("sv_market_index_region", "Indian indices")
+        _region_cols = st.columns(2, gap="small")
+        with _region_cols[0]:
+            if st.button("Indian indices", key="sv_market_region_indian", type="primary" if _region == "Indian indices" else "secondary"):
+                st.session_state.sv_market_index_region = "Indian indices"
+                st.rerun()
+        with _region_cols[1]:
+            if st.button("Global indices", key="sv_market_region_global", type="primary" if _region == "Global indices" else "secondary"):
+                st.session_state.sv_market_index_region = "Global indices"
+                st.rerun()
+
+        _search_col, _search_spacer = st.columns([0.94, 0.06])
+        with _search_col:
+            _index_query = st.text_input(
+                "Search index", placeholder="⌕  Search index", key="sv_market_index_search",
+                label_visibility="collapsed",
+            ).strip().casefold()
+
+        _filter = st.session_state.get("sv_market_index_filter", "All")
+        _filter_cols = st.columns([0.18, 0.31, 0.40], gap="small")
+        for _col, _name, _key in zip(
+            _filter_cols,
+            ["All", "Key indices", "Sector-based indices"],
+            ["all", "key", "sector"],
+        ):
+            with _col:
+                if st.button(
+                    _name, key=f"sv_market_filter_{_key}",
+                    type="primary" if _filter == _name else "secondary",
+                ):
+                    st.session_state.sv_market_index_filter = _name
+                    st.rerun()
+
+        _catalogue = INDIAN_INDEX_EXPLORER if _region == "Indian indices" else GLOBAL_INDEX_EXPLORER
+        _visible_indexes = [
+            item for item in _catalogue
+            if (_filter == "All" or (_filter == "Key indices" and item["group"] == "key")
+                or (_filter == "Sector-based indices" and item["group"] == "sector"))
+            and (not _index_query or _index_query in item["label"].casefold() or _index_query in item["name"].casefold())
+        ]
+        _pinned_now = get_dashboard_index_preferences()
+
+        def _render_market_index_group(_items: list[dict[str, str]], _group_title: str) -> None:
+            if not _items:
+                return
+            st.markdown(f"<div class='sv-market-index-heading'>{_group_title}</div>", unsafe_allow_html=True)
+            _quotes: dict[str, dict[str, float | None]] = {}
+            with ThreadPoolExecutor(max_workers=8) as _quote_pool:
+                _quote_jobs = {
+                    _quote_pool.submit(get_history, _item["symbol"], "5d"): _item
+                    for _item in _items
+                }
+                for _job in as_completed(_quote_jobs):
+                    _item = _quote_jobs[_job]
+                    try:
+                        _frame = _job.result()
+                        if _frame is None or _frame.empty:
+                            _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
+                            continue
+                        _close = pd.to_numeric(_frame["Close"], errors="coerce").dropna()
+                        if _close.empty:
+                            _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
+                            continue
+                        _last_value = float(_close.iloc[-1])
+                        if len(_close) > 1 and float(_close.iloc[-2]) != 0:
+                            _difference = _last_value - float(_close.iloc[-2])
+                            _percentage = _difference / float(_close.iloc[-2]) * 100.0
+                        else:
+                            _difference = None
+                            _percentage = None
+                        _quotes[_item["name"]] = {"last": _last_value, "change": _difference, "percent": _percentage}
+                    except Exception:
+                        _quotes[_item["name"]] = {"last": None, "change": None, "percent": None}
+
+            for _row_no, _item in enumerate(_items):
+                _row = st.columns([0.61, 0.09, 0.30], vertical_alignment="center")
+                with _row[0]:
+                    st.markdown(f"<div class='sv-index-name'>{_item['label']}</div>", unsafe_allow_html=True)
+                with _row[1]:
+                    _is_pinned = _item["name"] in _pinned_now
+                    if st.button(
+                        "📌" if _is_pinned else "＋",
+                        key=f"sv_market_pin_row_{_region}_{_item['name']}",
+                        help="Unpin from dashboard" if _is_pinned else "Pin to dashboard",
+                    ):
+                        _ok, _message = toggle_dashboard_index_pin(_item["name"])
+                        if _ok:
+                            st.rerun()
+                        else:
+                            st.warning(_message)
+                with _row[2]:
+                    _quote = _quotes.get(_item["name"], {})
+                    _last_value = _quote.get("last")
+                    _difference = _quote.get("change")
+                    _percentage = _quote.get("percent")
+                    if _last_value is None:
+                        st.markdown("<div class='sv-index-quote'>—</div><div class='sv-index-change neutral'>Quote unavailable</div>", unsafe_allow_html=True)
+                    else:
+                        st.markdown(f"<div class='sv-index-quote'>{_last_value:.2f}</div>", unsafe_allow_html=True)
+                        if _difference is None or _percentage is None:
+                            st.markdown("<div class='sv-index-change neutral'>Change unavailable</div>", unsafe_allow_html=True)
+                        else:
+                            _direction = "positive" if _difference >= 0 else "negative"
+                            st.markdown(
+                                f"<div class='sv-index-change {_direction}'>{_difference:+.2f} ({_percentage:+.2f}%)</div>",
+                                unsafe_allow_html=True,
+                            )
+                st.markdown("<div class='sv-index-divider'></div>", unsafe_allow_html=True)
+
+        if not _visible_indexes:
+            st.info("No indices match this search and filter.")
+        elif _filter == "All":
+            _key_items = [item for item in _visible_indexes if item["group"] == "key"]
+            _sector_items = [item for item in _visible_indexes if item["group"] == "sector"]
+            _render_market_index_group(_key_items, "Key indices")
+            _render_market_index_group(_sector_items, "Sector-based indices")
+        elif _filter == "Key indices":
+            _render_market_index_group(_visible_indexes, "Key indices")
         else:
-            category_options = list(INDEX_CATALOG[category].keys())
-        saved_pick = st.session_state.get("sv_dashboard_index_pick", [])
-        defaults = [name for name in saved_pick if name in category_options]
-        if not defaults:
-            defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT"] if name in category_options] or category_options[:2]
-        selected_indexes = st.multiselect(
-            "Search and select indices", options=category_options, default=defaults,
-            key="dashboard_indexes_" + _slug(category),
-        )
-        period_choice = st.radio(
-            "History range", ["1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom"],
-            index=3, horizontal=True, key="dashboard_index_period_preset",
-        )
-        period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y", "All": "max", "Custom": "max"}
-        custom_range = None
-        if period_choice == "Custom":
-            custom_range = st.date_input(
-                "Custom date range", value=(datetime.now().date().replace(year=datetime.now().year - 1), datetime.now().date()),
-                key="dashboard_index_custom_dates",
+            _render_market_index_group(_visible_indexes, "Sector-based indices")
+
+        with st.expander("Historical index performance and comparison", expanded=False):
+            panel("Index performance explorer", "Compare historical returns across supported indices.")
+            category_options_list = ["All categories"] + list(INDEX_CATALOG.keys())
+            category = st.selectbox("Index category", category_options_list, key="dashboard_index_category")
+            if category == "All categories":
+                category_options = [name for group in INDEX_CATALOG.values() for name in group]
+            else:
+                category_options = list(INDEX_CATALOG[category].keys())
+            saved_pick = st.session_state.get("sv_dashboard_index_pick", [])
+            defaults = [name for name in saved_pick if name in category_options]
+            if not defaults:
+                defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT"] if name in category_options] or category_options[:2]
+            selected_indexes = st.multiselect(
+                "Search and select indices", options=category_options, default=defaults,
+                key="dashboard_indexes_" + _slug(category),
             )
-        series: dict[str, pd.Series] = {}
-        rows = []
-        for name in selected_indexes:
-            ticker = next((items[name] for items in INDEX_CATALOG.values() if name in items), None)
-            frame = get_history(ticker, period_map[period_choice]) if ticker else pd.DataFrame()
-            if period_choice == "Custom" and isinstance(custom_range, tuple) and len(custom_range) == 2:
-                start_date, end_date = custom_range
-                idx_dates = pd.to_datetime(frame.index).date if not frame.empty else []
+            period_choice = st.radio(
+                "History range", ["1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom"],
+                index=3, horizontal=True, key="dashboard_index_period_preset",
+            )
+            period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y", "All": "max", "Custom": "max"}
+            custom_range = None
+            if period_choice == "Custom":
+                custom_range = st.date_input(
+                    "Custom date range", value=(datetime.now().date().replace(year=datetime.now().year - 1), datetime.now().date()),
+                    key="dashboard_index_custom_dates",
+                )
+            series: dict[str, pd.Series] = {}
+            rows = []
+            for name in selected_indexes:
+                ticker = next((items[name] for items in INDEX_CATALOG.values() if name in items), None)
+                frame = get_history(ticker, period_map[period_choice]) if ticker else pd.DataFrame()
+                if period_choice == "Custom" and isinstance(custom_range, tuple) and len(custom_range) == 2:
+                    start_date, end_date = custom_range
+                    idx_dates = pd.to_datetime(frame.index).date if not frame.empty else []
+                    if not frame.empty:
+                        frame = frame.loc[(idx_dates >= start_date) & (idx_dates <= end_date)]
                 if not frame.empty:
-                    frame = frame.loc[(idx_dates >= start_date) & (idx_dates <= end_date)]
-            if not frame.empty:
-                series[name] = frame.Close / frame.Close.iloc[0] * 100
-                rows.append({
-                    "Index": name,
-                    "Latest value": float(frame.Close.iloc[-1]),
-                    "Period return": float(frame.Close.iloc[-1] / frame.Close.iloc[0] - 1),
-                    "Latest observation": pd.Timestamp(frame.index[-1]).strftime("%d %b %Y"),
-                    "Data symbol": ticker,
+                    series[name] = frame.Close / frame.Close.iloc[0] * 100
+                    rows.append({
+                        "Index": name,
+                        "Latest value": float(frame.Close.iloc[-1]),
+                        "Period return": float(frame.Close.iloc[-1] / frame.Close.iloc[0] - 1),
+                        "Latest observation": pd.Timestamp(frame.index[-1]).strftime("%d %b %Y"),
+                        "Data symbol": ticker,
+                    })
+            if series:
+                render_chart(line_chart(series, f"Normalized index performance · {period_choice} · first observation = 100", "Index"), width="stretch")
+                summary = pd.DataFrame(rows).sort_values("Period return", ascending=False)
+                st.dataframe(summary, width="stretch", hide_index=True, column_config={
+                    "Latest value": st.column_config.NumberColumn(format="localized"),
+                    "Period return": st.column_config.NumberColumn(format="%.2%"),
                 })
-        if series:
-            render_chart(line_chart(series, f"Normalized index performance · {period_choice} · first observation = 100", "Index"), width="stretch")
-            summary = pd.DataFrame(rows).sort_values("Period return", ascending=False)
-            st.dataframe(summary, width="stretch", hide_index=True, column_config={
-                "Latest value": st.column_config.NumberColumn(format="localized"),
-                "Period return": st.column_config.NumberColumn(format="%.2%"),
-            })
-            export_csv(summary, "stockvision_index_comparison.csv", "Export index comparison")
-        else:
-            st.warning("No observations were returned for the selected indices and period. Some index codes may not be available from Yahoo Finance.")
-        st.caption(
-            "Yahoo Finance index symbols are not a complete NSE index feed. NIFTY INDIA DEFENCE is shown as the MODEFENCE.NS ETF proxy, "
-            "not the official index level. Check the source symbol before interpreting proxy performance."
-        )
+                export_csv(summary, "stockvision_index_comparison.csv", "Export index comparison")
+            else:
+                st.warning("No observations were returned for the selected indices and period. Some index codes may not be available from Yahoo Finance.")
+            st.caption(
+                "Yahoo Finance index symbols are not a complete NSE index feed. NIFTY INDIA DEFENCE is shown as the MODEFENCE.NS ETF proxy, "
+                "not the official index level. Check the source symbol before interpreting proxy performance."
+            )
 
 
     elif dashboard_view == "Market heatmap":
