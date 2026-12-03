@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.19.0"
+APP_VERSION = "4.20.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -460,6 +460,14 @@ p,label {{ color:var(--sv-text); }}
 [data-testid="stMetricLabel"] p {{ color:var(--sv-muted)!important; font-size:.68rem!important; font-weight:800!important; letter-spacing:.08em; text-transform:uppercase; }}
 [data-testid="stMetricValue"] {{ font-family:'DM Mono',monospace; font-size:1.45rem!important; font-weight:500; letter-spacing:-.035em; }}
 [data-testid="stMetricDelta"] {{ font-family:'DM Mono',monospace; font-size:.76rem!important; }}
+div[class*="st-key-sv_home_edit_indices_tile"] button {{
+ width:100%!important;min-height:106px!important;height:106px!important;box-sizing:border-box!important;
+ display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;
+ white-space:pre-line!important;background:var(--sv-surface)!important;color:var(--sv-text)!important;
+ border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:14px 12px!important;
+ font-size:.88rem!important;font-weight:800!important;box-shadow:none!important;
+}}
+div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(--sv-accent)!important;transform:translateY(-1px);}}
 .stButton>button,.stDownloadButton>button {{ border:1px solid var(--sv-border); border-radius:9px; min-height:2.45rem; font-weight:750; transition:all .15s ease; }}
 .stButton>button:hover,.stDownloadButton>button:hover {{ border-color:var(--sv-accent); transform:translateY(-1px); }}
 .stButton>button[kind="primary"] {{ background:var(--sv-accent); border-color:var(--sv-accent); color:#06140F; }}
@@ -907,11 +915,12 @@ def save_display_unit(value: str) -> None:
         con.execute("INSERT INTO app_settings(setting_key,setting_value) VALUES('display_unit',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (unit,))
 
 
-DASHBOARD_INDEX_LIMIT = 3
+DASHBOARD_INDEX_LIMIT = 8
 DASHBOARD_INDEX_DEFAULTS = [
     "NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX",
     "NIFTY NEXT 50", "NIFTY MIDCAP 50", "NIFTY AUTO", "NIFTY PHARMA",
 ]
+DASHBOARD_INDEX_MIGRATION_KEY = "dashboard_indices_v2_initialized"
 
 
 def available_dashboard_indices() -> list[str]:
@@ -923,36 +932,64 @@ def available_dashboard_indices() -> list[str]:
 
 
 def get_dashboard_index_preferences() -> list[str]:
-    """Load the ordered set of up to three dashboard pins from SQLite."""
+    """Load up to eight ordered homepage pins, migrating older three-pin settings once."""
+    available_list = available_dashboard_indices()
+    available = set(available_list)
     with db_connection() as con:
         row = con.execute(
             "SELECT setting_value FROM app_settings WHERE setting_key='dashboard_indices'"
         ).fetchone()
-    available = set(available_dashboard_indices())
-    saved: list[str] = []
-    if row:
-        try:
-            decoded = json.loads(str(row[0]))
-            if isinstance(decoded, list):
-                saved = [str(value) for value in decoded]
-        except (TypeError, ValueError, json.JSONDecodeError):
-            saved = []
-    chosen: list[str] = []
-    source = saved if saved else DASHBOARD_INDEX_DEFAULTS + available_dashboard_indices()
-    for name in source:
-        if name in available and name not in chosen:
-            chosen.append(name)
-        if len(chosen) == DASHBOARD_INDEX_LIMIT:
-            break
+        migration_row = con.execute(
+            "SELECT setting_value FROM app_settings WHERE setting_key=?",
+            (DASHBOARD_INDEX_MIGRATION_KEY,),
+        ).fetchone()
+
+        saved: list[str] = []
+        if row:
+            try:
+                decoded = json.loads(str(row[0]))
+                if isinstance(decoded, list):
+                    saved = [str(value) for value in decoded]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                saved = []
+
+        migration_done = bool(migration_row and str(migration_row[0]) == "1")
+        source = saved if saved else DASHBOARD_INDEX_DEFAULTS + available_list
+        # Older app versions capped homepage pins at three. On the first run of
+        # this version, extend that saved order with the default choices to eight.
+        if not migration_done:
+            source = saved + DASHBOARD_INDEX_DEFAULTS + available_list
+
+        chosen: list[str] = []
+        for name in source:
+            if name in available and name not in chosen:
+                chosen.append(name)
+            if len(chosen) == DASHBOARD_INDEX_LIMIT:
+                break
+
+        if not chosen:
+            chosen = [name for name in DASHBOARD_INDEX_DEFAULTS if name in available][:DASHBOARD_INDEX_LIMIT]
+
+        if not migration_done:
+            con.execute(
+                "INSERT INTO app_settings(setting_key,setting_value) VALUES('dashboard_indices',?) "
+                "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+                (json.dumps(chosen),),
+            )
+            con.execute(
+                "INSERT INTO app_settings(setting_key,setting_value) VALUES(?, '1') "
+                "ON CONFLICT(setting_key) DO UPDATE SET setting_value='1'",
+                (DASHBOARD_INDEX_MIGRATION_KEY,),
+            )
     return chosen
 
 
 def save_dashboard_index_preferences(names: list[str]) -> None:
-    """Persist an ordered set of one to three unique, supported index pins."""
+    """Persist an ordered set of one to eight unique, supported homepage pins."""
     available = set(available_dashboard_indices())
     clean = [str(name) for name in names]
     if not clean or len(clean) > DASHBOARD_INDEX_LIMIT or len(set(clean)) != len(clean):
-        raise ValueError("Pin between one and three different indices.")
+        raise ValueError("Pin between one and eight different indices.")
     if any(name not in available for name in clean):
         raise ValueError("One or more selected indices are no longer available.")
     with db_connection() as con:
@@ -960,6 +997,11 @@ def save_dashboard_index_preferences(names: list[str]) -> None:
             "INSERT INTO app_settings(setting_key,setting_value) VALUES('dashboard_indices',?) "
             "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
             (json.dumps(clean),),
+        )
+        con.execute(
+            "INSERT INTO app_settings(setting_key,setting_value) VALUES(?, '1') "
+            "ON CONFLICT(setting_key) DO UPDATE SET setting_value='1'",
+            (DASHBOARD_INDEX_MIGRATION_KEY,),
         )
 
 
@@ -973,7 +1015,7 @@ def toggle_dashboard_index_pin(name: str) -> tuple[bool, str]:
         save_dashboard_index_preferences(pinned)
         return True, f"{name} removed from dashboard pins."
     if len(pinned) >= DASHBOARD_INDEX_LIMIT:
-        return False, "You can pin up to three indices. Unpin one before adding another."
+        return False, "You can pin up to eight indices. Unpin one before adding another."
     pinned.append(name)
     save_dashboard_index_preferences(pinned)
     return True, f"{name} pinned to the dashboard."
@@ -1273,9 +1315,13 @@ def get_index_quote_summary(symbol: str) -> tuple[float | None, float | None, fl
 
 
 def render_market_index_ticker_ribbon() -> None:
-    """Render a continuously scrolling ribbon for the first four of the eight featured indices."""
-    items = DASHBOARD_INDEX_DEFAULTS[:4]
-    cards: list[str] = []
+    """Render a thin continuously scrolling ticker for the first four homepage pins."""
+    pinned_names = get_dashboard_index_preferences()
+    items = pinned_names[:4]
+    if not items:
+        return
+
+    ticker_items: list[str] = []
     for name in items:
         symbol = INDEXES.get(name)
         latest, change, percent = get_index_quote_summary(symbol or "")
@@ -1288,30 +1334,34 @@ def render_market_index_ticker_ribbon() -> None:
             else:
                 change_text = f"{change:+,.2f} ({percent:+.2f}%)"
                 change_class = "positive" if change >= 0 else "negative"
-        cards.append(
-            f"<div class='sv-ticker-card'><div class='sv-ticker-name'>{name}</div>"
-            f"<div class='sv-ticker-value'>{value_text}</div>"
-            f"<div class='sv-ticker-change {change_class}'>{change_text}</div></div>"
+        ticker_items.append(
+            f"<div class='sv-ticker-item'>"
+            f"<span class='sv-ticker-name'>{name}</span>"
+            f"<strong class='sv-ticker-value'>{value_text}</strong>"
+            f"<span class='sv-ticker-change {change_class}'>{change_text}</span>"
+            f"</div>"
         )
-    if not cards:
-        return
-    track = "".join(cards)
+
+    track = "".join(ticker_items)
     st.markdown(
         "<style>"
-        ".sv-market-ticker{width:100%;overflow:hidden;border:1px solid var(--sv-border);"
-        "border-radius:12px;background:var(--sv-surface);margin:0 0 16px;padding:9px 0;position:relative;}"
-        ".sv-market-ticker-track{display:flex;width:max-content;animation:svTickerMove 32s linear infinite;}"
+        ".sv-market-ticker{height:36px;width:100%;overflow:hidden;position:sticky;top:0;z-index:999;"
+        "border:1px solid var(--sv-border);border-radius:8px;background:var(--sv-surface);"
+        "margin:0 0 12px;padding:0;}"
+        ".sv-market-ticker-track{display:flex;align-items:center;height:100%;width:max-content;"
+        "animation:svTickerMove 46s linear infinite;}"
         ".sv-market-ticker:hover .sv-market-ticker-track{animation-play-state:paused;}"
-        ".sv-ticker-card{min-width:205px;padding:2px 20px;border-right:1px solid var(--sv-border);}"
-        ".sv-ticker-name{font-size:.65rem;font-weight:850;letter-spacing:.09em;color:var(--sv-muted);text-transform:uppercase;}"
-        ".sv-ticker-value{font-family:'DM Mono',monospace;font-size:1.08rem;font-weight:700;color:var(--sv-text);margin-top:4px;}"
-        ".sv-ticker-change{font-family:'DM Mono',monospace;font-size:.72rem;margin-top:3px;}"
+        ".sv-ticker-item{height:100%;display:flex;align-items:center;gap:10px;white-space:nowrap;"
+        "padding:0 18px;border-right:1px solid var(--sv-border);min-width:230px;}"
+        ".sv-ticker-name{font-size:.62rem;font-weight:850;letter-spacing:.07em;color:var(--sv-muted);text-transform:uppercase;}"
+        ".sv-ticker-value{font-family:'DM Mono',monospace;font-size:.77rem;font-weight:700;color:var(--sv-text);}"
+        ".sv-ticker-change{font-family:'DM Mono',monospace;font-size:.65rem;}"
         ".sv-ticker-change.positive{color:#32B58D;} .sv-ticker-change.negative{color:#E36A80;}"
         ".sv-ticker-change.neutral{color:var(--sv-muted);}"
         "@keyframes svTickerMove{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}"
         "@media(prefers-reduced-motion:reduce){.sv-market-ticker-track{animation:none;}}"
         "</style>"
-        f"<div class='sv-market-ticker' aria-label='Live market index ticker'><div class='sv-market-ticker-track'>{track}{track}</div></div>",
+        f"<div class='sv-market-ticker' aria-label='Market index ticker'><div class='sv-market-ticker-track'>{track}{track}</div></div>",
         unsafe_allow_html=True,
     )
 
@@ -3099,6 +3149,10 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         st.session_state.sv_page = "News & Sentiment"
 
 
+# The ticker is the first visible dashboard element: above global search and the masthead.
+if st.session_state.get("sv_page", "Market Dashboard") == "Market Dashboard":
+    render_market_index_ticker_ribbon()
+
 control_cols = st.columns([3.0, 0.8], gap="medium")
 with control_cols[0]:
     search_query = st.session_state.get("sv_live_search_query", "")
@@ -3211,7 +3265,6 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # 1. MARKET DASHBOARD
 # =============================================================================
 if page == "Market Dashboard":
-    render_market_index_ticker_ribbon()
     dashboard_view = (
         "Index performance"
         if st.session_state.get("sv_force_index_explorer", False)
@@ -3240,42 +3293,57 @@ if page == "Market Dashboard":
 
     snapshot_names = get_dashboard_index_preferences()
     if dashboard_view == "Overview":
-        _pin_entry_left, _pin_entry_right = st.columns([0.72, 0.28], vertical_alignment="center")
-        with _pin_entry_left:
-            st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
-        with _pin_entry_right:
-            if st.button("📌 Select / Pin Indices", key="sv_open_index_pin_explorer", type="primary", width="stretch"):
-                # Do not assign sv_dashboard_view here: it is also the key of
-                # the radio widget rendered earlier in this run. Use a separate
-                # navigation flag so Streamlit never sees a post-instantiation
-                # write to a widget-owned session-state key.
-                st.session_state.sv_force_index_explorer = True
-                st.rerun()
+        st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
         section("Benchmark snapshot", "Your pinned indices, in pin order. Unavailable quotes are shown as missing rather than omitted.")
-        for _row_start in range(0, len(snapshot_names), 4):
+        # Keep the edit tile in the original fourth-card position beside the
+        # first three benchmark cards. The remaining pinned indices follow it.
+        edit_tile_marker = "__SV_EDIT_HOMEPAGE_INDICES__"
+        snapshot_display_items = snapshot_names[:3] + [edit_tile_marker] + snapshot_names[3:]
+        for _row_start in range(0, len(snapshot_display_items), 4):
             _snapshot_columns = st.columns(4)
-            for _offset, _index_name in enumerate(snapshot_names[_row_start:_row_start + 4]):
-                _ticker = INDEXES.get(_index_name)
-                _frame = get_history(_ticker, "5d") if _ticker else pd.DataFrame()
+            for _offset, _index_name in enumerate(snapshot_display_items[_row_start:_row_start + 4]):
                 with _snapshot_columns[_offset]:
+                    if _index_name == edit_tile_marker:
+                        if st.button(
+                            "＋\nEdit indices",
+                            key="sv_home_edit_indices_tile",
+                            type="secondary",
+                            width="stretch",
+                            help="Choose and reorder the indices shown on the homepage",
+                        ):
+                            # Use a separate navigation flag, not the radio widget's key.
+                            st.session_state.sv_force_index_explorer = True
+                            st.rerun()
+                        continue
+                    _ticker = INDEXES.get(_index_name)
+                    _frame = get_history(_ticker, "5d") if _ticker else pd.DataFrame()
                     if _frame is not None and not _frame.empty:
                         _last = float(_frame.Close.iloc[-1])
                         _prior = float(_frame.Close.iloc[-2]) if len(_frame) > 1 else np.nan
                         _change = _last / _prior - 1 if np.isfinite(_prior) and _prior else np.nan
-                        _snapshot_columns[_offset].metric(_index_name, nfmt(_last), pct(_change))
+                        st.metric(_index_name, nfmt(_last), pct(_change))
                     else:
-                        _snapshot_columns[_offset].metric(_index_name, "—", "No provider data")
+                        st.metric(_index_name, "—", "No provider data")
     if dashboard_view == "Overview":
         panel("Market performance", "Select indices to compare. The chart shows percentage change and the actual index points on hover.")
         all_comparable = [
             name for group in INDEX_CATALOG.values() for name, symbol in group.items()
             if symbol and "OFFICIAL INDEX" not in name.upper()
         ]
-        defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT", "SENSEX"] if name in all_comparable]
+        defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT"] if name in all_comparable]
+        # Older versions allowed more selections; trim their saved widget state
+        # before creating the constrained widget to avoid a Streamlit state error.
+        for _comparison_key in ("sv_overview_selected_indices", "sv_overview_index_select"):
+            _comparison_value = st.session_state.get(_comparison_key)
+            if isinstance(_comparison_value, list) and len(_comparison_value) > 3:
+                st.session_state[_comparison_key] = _comparison_value[:3]
+        _overview_default = st.session_state.get("sv_overview_selected_indices", defaults)
+        _overview_default = [name for name in _overview_default if name in all_comparable][:3]
         selected_overview_indexes = st.multiselect(
-            "Search and select indices to compare",
+            "Search and select up to 3 indices to compare",
             options=all_comparable,
-            default=st.session_state.get("sv_overview_selected_indices", defaults),
+            default=_overview_default,
+            max_selections=3,
             key="sv_overview_index_select",
         )
         st.session_state.sv_overview_selected_indices = selected_overview_indexes
@@ -3513,13 +3581,19 @@ if page == "Market Dashboard":
             else:
                 category_options = list(INDEX_CATALOG[category].keys())
             saved_pick = st.session_state.get("sv_dashboard_index_pick", [])
-            defaults = [name for name in saved_pick if name in category_options]
+            defaults = [name for name in saved_pick if name in category_options][:3]
             if not defaults:
                 defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT"] if name in category_options] or category_options[:2]
+            _historical_compare_key = "dashboard_indexes_" + _slug(category)
+            _historical_widget_value = st.session_state.get(_historical_compare_key)
+            if isinstance(_historical_widget_value, list) and len(_historical_widget_value) > 3:
+                st.session_state[_historical_compare_key] = _historical_widget_value[:3]
             selected_indexes = st.multiselect(
-                "Search and select indices", options=category_options, default=defaults,
-                key="dashboard_indexes_" + _slug(category),
+                "Search and select up to 3 indices", options=category_options, default=defaults,
+                max_selections=3,
+                key=_historical_compare_key,
             )
+            st.session_state["sv_dashboard_index_pick"] = selected_indexes
             period_choice = st.radio(
                 "History range", ["1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom"],
                 index=3, horizontal=True, key="dashboard_index_period_preset",
