@@ -1529,17 +1529,27 @@ def _chart_identity(fig: go.Figure) -> str:
 
 
 def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
-    """Render a stable chart without pan mode or scroll-wheel navigation.
+    """Render a stable chart and discard stale browser-side axis ranges.
 
-    Charts stay in normal document flow. The Pan tool is removed because an
-    accidental drag can move the visible date/price range away from the data,
-    making a correctly populated chart look empty. Zoom and reset remain
-    available; normal page scrolling never changes the chart viewport.
+    Streamlit/Plotly preserve zoom and pan state while a chart keeps the same
+    widget key and ``uirevision``. An old saved x-range can therefore survive a
+    data/timeframe change and leave the actual candles outside the viewport
+    (for example, data from 2024-2026 displayed on a 2000 date axis). Tie both
+    the widget key and UI revision to the actual trace date extent and point
+    count. This remounts only when the chart's underlying data window changes;
+    ordinary reruns retain the user's deliberate zoom.
     """
     global _CHART_RENDER_INDEX
     _CHART_RENDER_INDEX += 1
     explicit_key = kwargs.pop("key", None)
-    chart_key = explicit_key or f"sv_chart_{_chart_identity(fig)}_{_CHART_RENDER_INDEX}"
+    data_identity = _chart_identity(fig)
+    if explicit_key:
+        # Include the trace identity in Streamlit's component key so stale
+        # Plotly relayout state from an earlier data window cannot be reused.
+        chart_key = f"{explicit_key}_{data_identity}"
+    else:
+        chart_key = f"sv_chart_{data_identity}_{_CHART_RENDER_INDEX}"
+
     config = dict(kwargs.pop("config", {}) or {})
     config.update({
         "scrollZoom": False,
@@ -1547,8 +1557,6 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
         "displaylogo": False,
         "doubleClick": "reset",
     })
-    # Explicitly remove Plotly's Pan, box-select and lasso tools. A Pan drag
-    # can shift both axes into an empty region and leave the plot apparently blank.
     removed = list(config.get("modeBarButtonsToRemove", []) or [])
     for button_name in ("pan2d", "select2d", "lasso2d"):
         if button_name not in removed:
@@ -1559,15 +1567,23 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
         if "resetScale2d" not in added:
             added.append("resetScale2d")
         config["modeBarButtonsToAdd"] = added
+
     height = getattr(fig.layout, "height", None) or 420
-    # Force zoom (not pan) as the drag interaction. This also clears an old
-    # browser-side Pan selection when users upgrade from the prior version.
+    # Bump the UI revision and make date axes autorange. If the underlying
+    # series changes, the new key/revision guarantees a fresh viewport. If it
+    # does not change, the same key preserves intentional zoom across reruns.
     fig.update_layout(
         height=int(height),
         autosize=True,
         dragmode="zoom",
-        uirevision=f"{chart_key}_pan_disabled_v1",
+        uirevision=f"sv_chart_data_v3_{data_identity}",
     )
+    for axis_name in list(fig.layout):
+        if re.fullmatch(r"xaxis\d*", str(axis_name)):
+            axis = fig.layout[axis_name]
+            if axis.type == "date":
+                axis.autorange = True
+                axis.range = None
     kwargs.setdefault("width", "stretch")
     return st.plotly_chart(fig, *args, key=chart_key, config=config, **kwargs)
 
@@ -3413,8 +3429,19 @@ elif page == "Explore Stocks":
                 if chart_range:
                     detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
                 detailed_fig.update_layout(height=650, margin=dict(l=56, r=28, t=22, b=48), xaxis_rangeslider_visible=False, showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False))
-                detailed_fig.update_xaxes(type="date", rangebreaks=market_chart_rangebreaks(detailed_frame.index))
-                render_chart(chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas)), width="stretch", key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}")
+                # Always compute the visible date window from the returned bars.
+                # This prevents a stale saved Plotly pan range (e.g. Jan-Nov 2000)
+                # from hiding current candles after scrolling or changing period.
+                detailed_fig.update_xaxes(
+                    type="date", autorange=True, range=None,
+                    rangebreaks=market_chart_rangebreaks(detailed_frame.index),
+                )
+                detailed_fig.update_layout(uirevision=None)
+                render_chart(
+                    chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas)),
+                    width="stretch",
+                    key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}",
+                )
                 st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
             else:
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
