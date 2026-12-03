@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.13.3"
+APP_VERSION = "4.13.7"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -1572,11 +1572,12 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
     # Bump the UI revision and make date axes autorange. If the underlying
     # series changes, the new key/revision guarantees a fresh viewport. If it
     # does not change, the same key preserves intentional zoom across reruns.
+    existing_uirevision = fig.layout.uirevision
     fig.update_layout(
         height=int(height),
         autosize=True,
         dragmode="zoom",
-        uirevision=f"sv_chart_data_v4_{data_identity}",
+        uirevision=existing_uirevision or f"sv_chart_data_v4_{data_identity}",
     )
     for axis_name in list(fig.layout):
         if re.fullmatch(r"xaxis\d*", str(axis_name)):
@@ -3406,66 +3407,159 @@ elif page == "Explore Stocks":
                     detailed_frame.index = _chart_index
                     detailed_frame = detailed_frame.loc[~detailed_frame.index.isna()]
                     detailed_frame = detailed_frame.loc[~detailed_frame.index.duplicated(keep="last")].sort_index()
+
                 if detailed_period == "1W" and not detailed_frame.empty:
                     trading_days = list(dict.fromkeys(pd.DatetimeIndex(detailed_frame.index).date))[-5:]
                     detailed_frame = detailed_frame.loc[pd.Index(detailed_frame.index.date).isin(trading_days)]
-                chart_type = st.radio("Chart type", ["Candlestick", "Line"], horizontal=True, key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}", label_visibility="collapsed")
-                if chart_type == "Candlestick":
-                    _chart_x_values = [pd.Timestamp(value).to_pydatetime() for value in detailed_frame.index]
-                    detailed_fig = go.Figure(go.Candlestick(
-                        x=_chart_x_values, open=detailed_frame.Open.astype(float), high=detailed_frame.High.astype(float),
-                        low=detailed_frame.Low.astype(float), close=detailed_frame.Close.astype(float), name=company_name,
-                        increasing_line_color=C["green"], decreasing_line_color=C["red"],
-                        increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
-                        whiskerwidth=0.5, uid="stockvision-detailed-ohlc",
-                    ))
-                    overlay_col, _ = st.columns([1, 3])
-                    show_mas = overlay_col.multiselect("Moving averages", ["SMA 20", "SMA 50", "SMA 200"], default=["SMA 20", "SMA 50"], key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}")
-                    chart_data = add_indicators(detailed_frame)
-                    ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 200": C["accent"]}
-                    for ma_name in show_mas:
-                        column_name = ma_name.replace(" ", "")
-                        if column_name in chart_data and chart_data[column_name].notna().any():
-                            detailed_fig.add_trace(go.Scatter(x=_chart_x_values, y=chart_data[column_name].astype(float), name=ma_name, mode="lines", line=dict(width=1.5, color=ma_colors[ma_name]), connectgaps=False))
-                    detailed_fig.update_layout(xaxis_rangeslider_visible=False, title=None, hovermode="x unified")
-                    chart_values = pd.concat([detailed_frame.Low, detailed_frame.High] + [chart_data[name.replace(" ", "")] for name in show_mas if name.replace(" ", "") in chart_data], axis=0)
+
+                if detailed_frame.empty:
+                    st.info("Historical observations were returned, but none contained valid OHLC prices for this timeframe.")
                 else:
-                    line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
-                    _chart_x_values = [pd.Timestamp(value).to_pydatetime() for value in detailed_frame.index]
-                    detailed_fig = go.Figure(go.Scatter(x=_chart_x_values, y=detailed_frame.Close.astype(float), mode="lines", name="Close", line=dict(color=line_color, width=2.2), connectgaps=False, fill="tozeroy", fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)"))
-                    detailed_fig.update_layout(title=None, hovermode="x unified")
-                    chart_values = detailed_frame.Close
-                chart_range = _dynamic_price_range(chart_values)
-                if chart_range:
-                    detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
-                detailed_fig.update_layout(height=650, margin=dict(l=56, r=28, t=22, b=48), xaxis_rangeslider_visible=False, showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False))
-                # Always compute the visible date window from the returned bars.
-                # This prevents a stale saved Plotly pan range (e.g. Jan-Nov 2000)
-                # from hiding current candles after scrolling or changing period.
-                _first_chart_time = pd.Timestamp(detailed_frame.index.min()).to_pydatetime()
-                _last_chart_time = pd.Timestamp(detailed_frame.index.max()).to_pydatetime()
-                if _first_chart_time == _last_chart_time:
-                    _last_chart_time = _last_chart_time + pd.Timedelta(days=1)
-                detailed_fig.update_xaxes(
-                    type="date", autorange=False,
-                    range=[_first_chart_time, _last_chart_time],
-                    rangebreaks=market_chart_rangebreaks(detailed_frame.index),
-                    rangeslider_visible=False,
-                )
-                detailed_fig.update_layout(uirevision=f"detail-{_slug(exchange_symbol)}-{detailed_period}-{_first_chart_time.date()}-{_last_chart_time.date()}")
-                detailed_fig = chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas))
-                detailed_fig.update_xaxes(
-                    type="date", autorange=False,
-                    range=[_first_chart_time, _last_chart_time],
-                    rangebreaks=market_chart_rangebreaks(detailed_frame.index),
-                    rangeslider_visible=False,
-                )
-                render_chart(
-                    detailed_fig,
-                    width="stretch",
-                    key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}",
-                )
-                st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
+                    chart_type = st.radio(
+                        "Chart type", ["Candlestick", "Line"], horizontal=True,
+                        key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}",
+                        label_visibility="collapsed",
+                    )
+
+                    # Use one equally spaced x-position per actual trading bar.
+                    # This removes stale Plotly date-axis ranges (such as Jan 2000)
+                    # while preserving the true date in labels and hover details.
+                    _chart_x_values = np.arange(len(detailed_frame), dtype=int)
+                    _chart_dates = pd.DatetimeIndex(detailed_frame.index)
+                    _span_days = max(0.0, (_chart_dates[-1] - _chart_dates[0]).total_seconds() / 86400.0)
+                    if _span_days <= 2:
+                        _date_fmt = "%d %b %H:%M"
+                    elif _span_days <= 45:
+                        _date_fmt = "%d %b"
+                    else:
+                        _date_fmt = "%b '%y"
+                    _date_labels = [pd.Timestamp(value).strftime(_date_fmt) for value in _chart_dates]
+                    _custom_dates = np.asarray(_date_labels, dtype=object)
+                    _tick_count = min(8, len(detailed_frame))
+                    _tick_positions = np.unique(np.linspace(0, len(detailed_frame) - 1, num=_tick_count).round().astype(int))
+                    _tick_labels = [_date_labels[int(position)] for position in _tick_positions]
+
+                    chart_data = add_indicators(detailed_frame)
+                    if chart_type == "Candlestick":
+                        detailed_fig = go.Figure(go.Candlestick(
+                            x=_chart_x_values,
+                            open=detailed_frame.Open.astype(float),
+                            high=detailed_frame.High.astype(float),
+                            low=detailed_frame.Low.astype(float),
+                            close=detailed_frame.Close.astype(float),
+                            customdata=_custom_dates,
+                            name=company_name,
+                            increasing_line_color=C["green"],
+                            decreasing_line_color=C["red"],
+                            increasing_fillcolor=C["green"],
+                            decreasing_fillcolor=C["red"],
+                            whiskerwidth=0.5,
+                            uid=f"stockvision-detailed-ohlc-{_slug(exchange_symbol)}-{detailed_period}",
+                            hovertemplate=(
+                                "%{customdata}<br>Open ₹%{open:,.2f}<br>High ₹%{high:,.2f}"
+                                "<br>Low ₹%{low:,.2f}<br>Close ₹%{close:,.2f}<extra></extra>"
+                            ),
+                        ))
+                        overlay_col, _ = st.columns([1, 3])
+                        show_mas = overlay_col.multiselect(
+                            "Moving averages", ["SMA 20", "SMA 50", "SMA 200"],
+                            default=["SMA 20", "SMA 50"],
+                            key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}",
+                        )
+                        ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 200": C["accent"]}
+                        _chart_value_series = [detailed_frame.Low, detailed_frame.High]
+                        for ma_name in show_mas:
+                            column_name = ma_name.replace(" ", "")
+                            if column_name in chart_data and chart_data[column_name].notna().any():
+                                detailed_fig.add_trace(go.Scatter(
+                                    x=_chart_x_values,
+                                    y=chart_data[column_name].astype(float),
+                                    customdata=_custom_dates,
+                                    name=ma_name,
+                                    mode="lines",
+                                    line=dict(width=1.5, color=ma_colors[ma_name]),
+                                    connectgaps=False,
+                                    hovertemplate="%{customdata}<br>%{fullData.name}: ₹%{y:,.2f}<extra></extra>",
+                                ))
+                                _chart_value_series.append(chart_data[column_name])
+                        detailed_fig.update_layout(title=None, hovermode="x unified")
+                        chart_values = pd.concat(_chart_value_series, axis=0)
+                    else:
+                        line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
+                        detailed_fig = go.Figure(go.Scatter(
+                            x=_chart_x_values,
+                            y=detailed_frame.Close.astype(float),
+                            customdata=_custom_dates,
+                            mode="lines",
+                            name="Close",
+                            line=dict(color=line_color, width=2.2),
+                            connectgaps=False,
+                            fill="tozeroy",
+                            fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)",
+                            hovertemplate="%{customdata}<br>Close: ₹%{y:,.2f}<extra></extra>",
+                        ))
+                        detailed_fig.update_layout(title=None, hovermode="x unified")
+                        chart_values = detailed_frame.Close
+                        show_mas = []
+
+                    chart_range = _dynamic_price_range(chart_values)
+                    if chart_range:
+                        detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
+
+                    _first_chart_time = pd.Timestamp(detailed_frame.index.min())
+                    _last_chart_time = pd.Timestamp(detailed_frame.index.max())
+                    _date_identity = f"{_first_chart_time.strftime('%Y%m%d%H%M')}_{_last_chart_time.strftime('%Y%m%d%H%M')}_{len(detailed_frame)}"
+                    detailed_fig.update_layout(
+                        height=650,
+                        autosize=True,
+                        margin=dict(l=56, r=28, t=22, b=48),
+                        title=None,
+                        showlegend=(chart_type == "Candlestick" and bool(show_mas)),
+                        xaxis_rangeslider_visible=False,
+                        uirevision=f"detail-{_slug(exchange_symbol)}-{detailed_period}-{chart_type}-{_date_identity}",
+                    )
+                    # A numeric trading-bar axis cannot inherit a browser date
+                    # range. Actual timestamps are retained on ticks and hover.
+                    detailed_fig.update_xaxes(
+                        type="linear",
+                        autorange=False,
+                        range=[-0.5, max(0.5, len(detailed_frame) - 0.5)],
+                        tickmode="array",
+                        tickvals=_tick_positions.tolist(),
+                        ticktext=_tick_labels,
+                        showgrid=False,
+                        zeroline=False,
+                        linecolor=C["border"],
+                        rangeslider_visible=False,
+                        fixedrange=False,
+                    )
+                    detailed_fig.update_yaxes(fixedrange=False, autorange=False if chart_range else True)
+                    detailed_fig = chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas))
+                    # Reapply the numeric axis after shared styling so no helper
+                    # can silently restore a date axis or a stale calendar range.
+                    detailed_fig.update_xaxes(
+                        type="linear",
+                        autorange=False,
+                        range=[-0.5, max(0.5, len(detailed_frame) - 0.5)],
+                        tickmode="array",
+                        tickvals=_tick_positions.tolist(),
+                        ticktext=_tick_labels,
+                        showgrid=False,
+                        zeroline=False,
+                        rangeslider_visible=False,
+                        fixedrange=False,
+                    )
+                    render_chart(
+                        detailed_fig,
+                        width="stretch",
+                        key=f"sv_detailed_main_{_slug(exchange_symbol)}_{detailed_period}_{chart_type}_{_date_identity}",
+                    )
+                    st.caption(
+                        f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · "
+                        f"Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · "
+                        f"Observations: {len(detailed_frame):,} · "
+                        f"Data: {_first_chart_time:%d %b %Y} – {_last_chart_time:%d %b %Y}"
+                    )
             else:
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
 
