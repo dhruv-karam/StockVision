@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.10.0"
+APP_VERSION = "4.11.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2427,6 +2427,264 @@ def safe_num(value: Any) -> float:
         return np.nan
 
 
+
+
+# -------------------- INLINE COMPANY RESEARCH RENDERERS --------------------
+def render_research_forecasting(symbol: str) -> None:
+    """Render the complete AI Forecasting workflow inside the stock Research tab."""
+    st.markdown("### AI Forecasting")
+    daily = fetch_or_warn(symbol, "10y") if symbol else None
+    intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
+    entry_zone = suggested_entry_range(daily) if daily is not None else {"spot": np.nan, "entry": np.nan, "low": np.nan, "high": np.nan}
+    entry_price = safe_num(entry_zone.get("entry"))
+    spot = safe_num(entry_zone.get("spot"))
+    if np.isfinite(entry_price):
+        st.caption(f"AI-estimated entry: {inr(entry_price)} · Ideal entry range: {inr(entry_zone['low'])}–{inr(entry_zone['high'])} · Latest daily close: {inr(spot)}")
+    else:
+        st.caption("Entry level will be estimated automatically when sufficient price history is available.")
+    st.caption("The application selects the strongest candidate using chronological holdout tests. No manual estimator or entry price is required.")
+
+    horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
+    forecast_key = f"{symbol}|research-inline-auto-v4.11"
+    if daily is not None and st.button("Run complete AI forecast", type="primary", key=f"run_research_forecast_{_slug(symbol)}"):
+        try:
+            results: dict[str, Any] = {}
+            warnings_list: list[str] = []
+            with st.spinner("Testing forecast models against historical holdout data…"):
+                if not intraday.empty and len(intraday) >= 350:
+                    try:
+                        results["Intraday"] = choose_best_forecast(intraday, 12)
+                    except Exception as exc:
+                        warnings_list.append(f"Intraday: {exc}")
+                        results["Intraday"] = None
+                else:
+                    results["Intraday"] = None
+                for label, horizon in horizons.items():
+                    results[label] = choose_best_forecast(daily, horizon)
+            st.session_state["sv_ai_forecast_research_inline"] = {"key": forecast_key, "results": results, "warnings": warnings_list}
+            st.toast("Forecast calculations completed", icon="✅")
+        except Exception as exc:
+            st.session_state.pop("sv_ai_forecast_research_inline", None)
+            st.error(f"Forecast could not be completed: {exc}")
+
+    saved = st.session_state.get("sv_ai_forecast_research_inline")
+    if saved and saved.get("key") == forecast_key and daily is not None and np.isfinite(entry_price):
+        results = saved["results"]
+        info = get_company_info(symbol)
+        verdicts = {
+            label: forecast_verdict(result, band)
+            for label, result, band in [
+                ("Intraday", results.get("Intraday"), .0015),
+                ("1 Month", results["1 Month"], .01),
+                ("3 Months", results["3 Months"], .02),
+                ("6 Months", results["6 Months"], .03),
+            ] if result
+        }
+        st.markdown("---")
+        st.markdown("### Overall forecast verdict")
+        for label in ["Intraday", "1 Month", "3 Months", "6 Months"]:
+            result = results.get(label)
+            view = verdicts.get(label)
+            if result and view:
+                raw = view["raw_tilt"]
+                color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
+                verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "NOT VALIDATED"
+                st.markdown(f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span> &nbsp; <span style='color:#91a0b4;font-size:11px'>{view['validation_note']}</span>", unsafe_allow_html=True)
+            else:
+                st.markdown(f"**{label.upper()}:** Unavailable — insufficient provider history")
+
+        st.markdown("---")
+        st.markdown("### Intraday forecast")
+        intraday_result = results.get("Intraday")
+        if intraday_result is not None:
+            intraday_zone = suggested_entry_range(intraday)
+            intraday_entry = safe_num(intraday_zone.get("entry"))
+            intraday_spot = safe_num(intraday_zone.get("spot"))
+            intraday_atr = safe_num(add_indicators(intraday).ATR.iloc[-1])
+            intraday_target = safe_num(intraday_result.get("estimate"))
+            intraday_direction = -1 if verdicts.get("Intraday", {}).get("raw_tilt") == "BEARISH" else 1
+            intraday_stop = max(.01, intraday_entry - intraday_direction * 1.5 * intraday_atr) if np.isfinite(intraday_entry) and np.isfinite(intraday_atr) else np.nan
+            if np.isfinite(intraday_entry) and np.isfinite(intraday_target):
+                a, b, c = st.columns(3)
+                a.markdown(f"**AI entry price**\n\n{inr(intraday_entry)}")
+                b.markdown(f"**Target price**\n\n{inr(intraday_target)}\n\n{pct(intraday_target / intraday_entry - 1)}")
+                c.markdown(f"**Stop-loss**\n\n{inr(intraday_stop)}")
+                st.caption(f"Latest intraday price: {inr(intraday_spot)} · Estimated horizon: approximately one trading hour. {verdicts.get('Intraday', {}).get('validation_note', '')}")
+            else:
+                st.info("Intraday forecast could not form a reliable entry/target pair from the available bars.")
+        else:
+            st.info("Intraday forecast unavailable: the provider did not return enough 5-minute observations for validation.")
+
+        st.markdown("---")
+        st.markdown("### Mid-term price targets")
+        mid_cols = st.columns(3)
+        for col, label in zip(mid_cols, ["1 Month", "3 Months", "6 Months"]):
+            result = results[label]
+            view = verdicts[label]
+            raw = view["raw_tilt"]
+            target_price = safe_num(result.get("estimate"))
+            return_vs_entry = target_price / entry_price - 1 if entry_price > 0 else np.nan
+            color = C["green"] if return_vs_entry >= 0 else C["red"]
+            display_verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "Not validated"
+            with col:
+                st.markdown(f"**{label.upper()}**")
+                st.markdown(f"<div style='font-size:26px;font-weight:800;color:{C['text']}'>{inr(target_price)}</div>", unsafe_allow_html=True)
+                st.markdown(f"<span style='color:{color};font-weight:750'>{pct(return_vs_entry)} vs AI entry</span>", unsafe_allow_html=True)
+                st.caption(f"{display_verdict} · Range {inr(result.get('empirical_low'))} – {inr(result.get('empirical_high'))}")
+
+        st.markdown("---")
+        st.markdown("### Long-term projections")
+        history5 = get_history(symbol, "5y")
+        scenarios, notes = estimate_long_term_scenarios(info, spot, history5)
+        horizon_cols = st.columns(3)
+        for col, years in zip(horizon_cols, [1, 3, 5]):
+            with col:
+                st.markdown(f"**{years}-YEAR SCENARIO**")
+                for case, cagr_value in scenarios[years].items():
+                    projected_price = spot * ((1 + cagr_value) ** years)
+                    colour = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
+                    st.markdown(
+                        f"<div style='display:flex;justify-content:space-between;gap:8px;margin:8px 0;padding-bottom:6px;border-bottom:1px solid {C['border']}'>"
+                        f"<span style='color:{colour};font-weight:700'>{case}</span>"
+                        f"<span style='text-align:right'><b>{pct(cagr_value,False)} CAGR</b><br><span style='font-size:12px;color:{C['muted']}'>{inr(projected_price)}</span></span></div>",
+                        unsafe_allow_html=True,
+                    )
+        with st.expander("How these scenarios were estimated"):
+            st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
+        with st.expander("Forecast validation details"):
+            all_items = [("Intraday", intraday_result)] if intraday_result is not None else []
+            all_items += [(label, results[label]) for label in horizons]
+            for label, result in all_items:
+                st.markdown(f"**{label} · automatically selected model diagnostics**")
+                cols = st.columns(4)
+                cols[0].metric("Holdout MAE", pct(result["mae"], False))
+                cols[1].metric("Baseline MAE", pct(result["baseline_mae"], False))
+                cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
+                cols[3].metric("Holdout observations", f"{result['test_count']:,}")
+        st.warning("Forecasts are statistical estimates from historical price data. The long-term cases are heuristic scenarios based on provider-reported fundamentals and price history, not guaranteed returns or personalized investment advice.")
+    elif saved and saved.get("key") != forecast_key:
+        st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
+
+# =============================================================================
+# 8. VALUATION CENTRE
+# =============================================================================
+
+def render_research_valuation(symbol: str) -> None:
+    """Render automated earnings-multiple and DCF valuation inline in Research."""
+    st.markdown("### Valuation")
+    info = get_company_info(symbol) if symbol else {}
+    price_frame = get_history(symbol, "5d") if symbol else pd.DataFrame()
+    history = get_history(symbol, "5y") if symbol else pd.DataFrame()
+    spot = float(price_frame.Close.iloc[-1]) if not price_frame.empty else np.nan
+    statements = get_statements(symbol, "annual") if symbol else {"Income statement": pd.DataFrame(), "Balance sheet": pd.DataFrame(), "Cash flow": pd.DataFrame()}
+    valuation = automatic_valuation(info, spot, history, statements.get("Cash flow"), statements.get("Balance sheet"))
+
+    top_cols = st.columns(3)
+    top_cols[0].metric("Latest market price", inr(spot))
+    top_cols[1].metric("Trailing EPS", inr(info.get("trailingEps")))
+    top_cols[2].metric("Trailing P/E", nfmt(info.get("trailingPE")))
+
+    st.markdown("---")
+    st.markdown("### Earnings-multiple valuation")
+    if valuation["earnings"]:
+        horizon_cols = st.columns(3)
+        for col, years in zip(horizon_cols, [1, 3, 5]):
+            with col:
+                st.markdown(f"**{years}-YEAR VALUE**")
+                for row in valuation["earnings"].get(years, []):
+                    case = str(row["case"])
+                    color = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
+                    st.markdown(
+                        f"<div style='display:flex;justify-content:space-between;gap:8px;margin:8px 0;padding-bottom:6px;border-bottom:1px solid {C['border']}'>"
+                        f"<span style='color:{color};font-weight:700'>{case}</span>"
+                        f"<span style='text-align:right'><b>{inr(row['price'])}</b><br><span style='font-size:11px;color:{C['muted']}'>{pct(row['cagr'],False)} CAGR · {pct(row['return'])}</span></span></div>",
+                        unsafe_allow_html=True,
+                    )
+    else:
+        st.info("Earnings-multiple valuation is unavailable because the provider did not supply a positive trailing EPS.")
+
+    st.markdown("---")
+    st.markdown("### Automated discounted cash-flow valuation")
+    if valuation["dcf"]:
+        dcf_cols = st.columns(3)
+        for col, row in zip(dcf_cols, valuation["dcf"]):
+            case = str(row["case"])
+            color = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
+            with col:
+                st.markdown(f"<div style='color:{color};font-weight:800'>{case.upper()}</div><div style='font-size:25px;font-weight:800'>{inr(row['price'])}</div><div style='font-size:11px;color:{C['muted']}'>Implied value per share</div>", unsafe_allow_html=True)
+                if np.isfinite(spot) and spot > 0:
+                    st.caption(f"{pct(row['price'] / spot - 1)} vs current price")
+        base_dcf = next((r for r in valuation["dcf"] if r["case"] == "Base"), None)
+        if base_dcf and np.isfinite(spot) and spot > 0:
+            upside = base_dcf["price"] / spot - 1
+            conclusion = "Below estimated base value" if upside >= .15 else "Above estimated base value" if upside <= -.15 else "Near estimated base value"
+            color = C["green"] if upside >= .15 else C["red"] if upside <= -.15 else C["gold"]
+            st.markdown(f"<div style='margin-top:12px;color:{color};font-weight:800'>Valuation view: {conclusion} · {pct(upside)} implied upside/downside</div>", unsafe_allow_html=True)
+    else:
+        st.info("DCF valuation is unavailable because positive free cash flow and a valid share count were not both supplied by the provider.")
+
+    with st.expander("How AI estimated this valuation"):
+        st.write("The earnings-multiple scenarios use provider trailing EPS, available current/industry P/E, and automatically estimated growth scenarios. The DCF uses provider free cash flow, cash, debt, shares outstanding and a volatility-adjusted discount assumption. No editable financial assumptions are required.")
+        st.write("Inputs and availability: " + "; ".join(valuation["notes"]) + ". Values are approximate research scenarios; they can be incomplete when provider fundamentals are missing or reported on inconsistent bases.")
+    st.caption("Automated valuation is a model-based estimate, not an analyst target or guarantee. Verify financial statement currency, share count and reporting basis before relying on per-share values.")
+
+# =============================================================================
+# 9. RISK ANALYSIS
+# =============================================================================
+
+def render_research_risk(symbol: str) -> None:
+    """Render historical risk statistics and charts inline in Research."""
+    st.markdown("### Risk Analysis")
+    period = st.selectbox(
+        "Risk lookback",
+        ["6mo", "1y", "2y", "5y", "10y"],
+        index=3,
+        key=f"sv_research_risk_period_{_slug(symbol)}",
+    )
+    frame = fetch_or_warn(symbol, period) if symbol else None
+    if frame is not None:
+        benchmark_name = st.selectbox(
+            "Benchmark",
+            list(INDEXES.keys()),
+            index=0,
+            key=f"sv_research_risk_benchmark_{_slug(symbol)}",
+        )
+        benchmark = get_history(INDEXES[benchmark_name], period)
+        stats = compute_risk(frame, benchmark)
+        if not stats:
+            empty_state("Not enough valid observations to calculate risk statistics.")
+        else:
+            section("Risk statistics", "Based on daily close-to-close returns; annualization assumes 252 trading sessions.")
+            items = list(stats.items())
+            for start in range(0, len(items), 4):
+                cols = st.columns(4)
+                for col, (label, value) in zip(cols, items[start:start + 4]):
+                    with col:
+                        st.metric(label, pct(value))
+
+            returns = frame.Close.pct_change().dropna()
+            wealth = (1 + returns).cumprod()
+            drawdown = wealth / wealth.cummax() - 1
+            figure = go.Figure(
+                go.Scatter(
+                    x=drawdown.index,
+                    y=drawdown.values,
+                    name="Drawdown",
+                    fill="tozeroy",
+                    line=dict(color=C["red"], width=1.7),
+                )
+            )
+            figure.update_layout(title="Historical drawdown profile", yaxis_tickformat=".0%")
+            render_chart(chart_layout(figure, 390), width="stretch")
+
+            histogram = go.Figure(go.Histogram(x=returns, nbinsx=55, name="Daily return"))
+            histogram.update_layout(title="Daily return distribution", xaxis_tickformat=".0%")
+            render_chart(chart_layout(histogram, 330), width="stretch")
+            st.caption("Historical risk is backward-looking. VaR/CVaR are sample statistics, not a maximum-loss guarantee.")
+    else:
+        st.info("Risk analysis is unavailable because sufficient price history was not returned.")
+
+
 # ------------------------- PRIMARY NAVIGATION ---------------------------------
 # Three top-level tabs only: Markets, Stocks and Watchlist. Secondary page
 # routing lives in one compact selector beneath the tabs.
@@ -3146,28 +3404,11 @@ elif page == "Explore Stocks":
             st.caption("Yahoo Finance via yfinance; delayed/provider data. Average traded price is an approximate 5-minute-bar VWAP. Last bar quantity is not exchange-reported last-trade quantity.")
 
         elif detail_tab == "Research":
-            # The full recommendation dashboard lives in this Research tab only.
-            # Other pages retain their specialist analysis without duplicating the call panel.
+            # Research combines the recommendation, forecasting, valuation and risk modules inline.
             research_history = get_history(exchange_symbol, "2y")
             if not research_history.empty:
                 research_rec = recommendation_for_stock(research_history)
                 show_recommendation_panel(research_history, "Our recommendation")
-
-                # Keep the three research destinations together beneath the compact
-                # two-column recommendation panel, matching the user's reference.
-                action_cols = st.columns(3)
-                if action_cols[0].button("AI Forecasting", key="sv_company_open_forecast", width="stretch"):
-                    st.session_state.sv_page = "AI Forecasting"
-                    st.session_state.sv_primary_tab = "Stocks"
-                    st.rerun()
-                if action_cols[1].button("Valuation", key="sv_company_open_valuation", width="stretch"):
-                    st.session_state.sv_page = "Valuation Centre"
-                    st.session_state.sv_primary_tab = "Stocks"
-                    st.rerun()
-                if action_cols[2].button("Risk analysis", key="sv_company_open_risk", width="stretch"):
-                    st.session_state.sv_page = "Risk Analysis"
-                    st.session_state.sv_primary_tab = "Stocks"
-                    st.rerun()
 
                 # A compact downloadable summary report complements the layout's
                 # Summary report link without adding another dashboard/card section.
@@ -3201,6 +3442,13 @@ elif page == "Explore Stocks":
                     )
             else:
                 st.info("Research recommendation is unavailable because sufficient historical data were not returned.")
+
+            st.markdown("---")
+            render_research_forecasting(exchange_symbol)
+            st.markdown("---")
+            render_research_valuation(exchange_symbol)
+            st.markdown("---")
+            render_research_risk(exchange_symbol)
 
             st.markdown("### Company overview")
             st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
