@@ -48,7 +48,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.27.1"
+APP_VERSION = "4.28.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -3492,8 +3492,40 @@ def suggested_entry_range(frame: pd.DataFrame) -> dict[str, float]:
     return {"spot": float(spot), "entry": float(centre), "low": float(low), "high": float(high), "atr": float(atr)}
 
 
+RECOMMENDATION_MIN_MONTHS = 3
+RECOMMENDATION_MAX_MONTHS = 12
+
+
+def recommendation_action_from_return(signed_target_return: float) -> tuple[str, str]:
+    """Map signed target return to the user's requested recommendation bands.
+
+    The requested HOLD core is ±3%. The unassigned 3–6% transition bands are
+    conservatively treated as HOLD until a stronger ADD/REDUCE threshold is met.
+    """
+    value = safe_num(signed_target_return)
+    if not np.isfinite(value):
+        return "UNAVAILABLE", "A reliable target return could not be calculated."
+    if value >= 0.12:
+        return "BUY", "The target implies at least 12% upside from the latest price."
+    if value >= 0.06:
+        return "ADD", "The target implies 6% to less than 12% upside from the latest price."
+    if value <= -0.12:
+        return "SELL", "The target implies at least 12% downside from the latest price."
+    if value <= -0.06:
+        return "REDUCE", "The target implies 6% to less than 12% downside from the latest price."
+    return "HOLD", "The target is within the neutral range; no stronger action threshold is met."
+
+
+def target_months_from_trading_bars(trading_bars: float) -> int:
+    """Convert an estimated trading-bar crossing to a whole 3–12 month window."""
+    if not np.isfinite(trading_bars):
+        raise ValueError("Trading-bar estimate must be finite.")
+    rounded = int(math.floor(float(trading_bars) / 21.0 + 0.5))
+    return int(np.clip(rounded, RECOMMENDATION_MIN_MONTHS, RECOMMENDATION_MAX_MONTHS))
+
+
 def recommendation_for_stock(frame: pd.DataFrame) -> dict[str, Any]:
-    """Rule-based research stance from trend, momentum and ATR; not an order signal."""
+    """Set action from signed ATR target-return bands; not an order signal."""
     if frame is None or len(frame) < 60:
         return {"action": "UNAVAILABLE", "reason": "Not enough price history to assess trend and momentum."}
     data = add_indicators(frame)
@@ -3531,11 +3563,17 @@ def recommendation_for_stock(frame: pd.DataFrame) -> dict[str, Any]:
         target = max(0.01, entry - 2.0 * atr)
         stop = entry + 1.5 * atr
         favorable_return = entry / target - 1 if target > 0 else np.nan
+    # Classify the recommendation from the signed target return measured from
+    # the latest market price. Earlier logic used a direction-adjusted positive
+    # return for defensive calls, which made SELL/REDUCE thresholds impossible
+    # to apply consistently.
+    signed_target_return = float(target / spot - 1.0) if spot > 0 else np.nan
+    action, reason = recommendation_action_from_return(signed_target_return)
     return {
         "action": action, "reason": reason, "spot": spot, "entry": entry,
         "entry_low": entry_low, "entry_high": entry_high,
         "target": target, "stop": stop, "exit": target,
-        "expected_return": favorable_return,
+        "expected_return": signed_target_return,
         "potential_profit_per_share": abs(target - entry),
         "call_date": datetime.now().strftime("%d %b %Y"),
         "call_status": "Research view · not outcome-tracked",
@@ -3627,8 +3665,10 @@ def _historical_target_hit_analog(
     q25, q75 = np.quantile(reached, [0.25, 0.75])
     if not np.isfinite(median_bars) or median_bars <= 0:
         return None
-    months = max(1, int(math.floor(median_bars / 21.0 + 0.5)))
-    months = min(12, months)
+    # Recommendation timelines are intentionally limited to whole months 3–12.
+    # The range is a policy constraint; target-hit evidence still determines
+    # the estimated month within that range.
+    months = target_months_from_trading_bars(median_bars)
     confidence = (
         "Moderate" if len(reached) >= 12 and hit_rate >= 0.25
         else "Low"
@@ -3676,7 +3716,7 @@ def estimate_target_timeline_months(
 
     cache = st.session_state.setdefault("sv_recommendation_timeline_cache", {})
     last_stamp = pd.Timestamp(frame.index[-1]).isoformat()
-    cache_key = f"t2t-v2|{symbol}|{last_stamp}|{spot:.4f}|{target:.4f}"
+    cache_key = f"t2t-v3-3to12|{symbol}|{last_stamp}|{spot:.4f}|{target:.4f}"
     if cache_key in cache:
         return cache[cache_key]
 
@@ -3691,11 +3731,12 @@ def estimate_target_timeline_months(
         except Exception:
             news_features = None
 
-    # Try several model horizons. A shorter validated forecast is preferable
-    # to an unvalidated 12-month estimate; only a predicted crossing inside the
-    # modelled horizon is considered.
+    # Evaluate only medium/long horizons: 3, 6, 9 and 12 months. The estimated
+    # crossing time is interpolated from each validated model trajectory, then
+    # rounded to a whole month and constrained to the requested 3–12 month band.
+    # This avoids systematically surfacing 1–2 month recommendations.
     model_crossings: list[dict[str, Any]] = []
-    for horizon in (21, 63, 126, 252):
+    for horizon in (63, 126, 189, 252):
         try:
             model_result = choose_best_forecast(frame, horizon, news_features=news_features)
             validation = forecast_verdict(model_result, 0.0)
@@ -3709,8 +3750,12 @@ def estimate_target_timeline_months(
             if abs(denominator) < 1e-9:
                 continue
             crossing_bars = horizon * numerator / denominator
-            if not np.isfinite(crossing_bars) or crossing_bars < 1 or crossing_bars > horizon:
+            if not np.isfinite(crossing_bars) or crossing_bars <= 0 or crossing_bars > horizon:
                 continue
+            # Keep the recommendation horizon within 3–12 months. A crossing
+            # implied earlier than the minimum is reported at the 3-month floor
+            # as the requested medium-term planning window, not as a 1–2m call.
+            crossing_bars = max(63.0, float(crossing_bars))
             model_crossings.append({
                 "bars": float(crossing_bars),
                 "horizon": int(horizon),
@@ -3726,8 +3771,7 @@ def estimate_target_timeline_months(
         # Median across validated model horizons reduces dependence on any one
         # horizon's endpoint extrapolation.
         estimated_bars = float(np.median([item["bars"] for item in model_crossings]))
-        months = max(1, int(math.floor(estimated_bars / 21.0 + 0.5)))
-        months = min(12, months)
+        months = target_months_from_trading_bars(estimated_bars)
         result = {
             "months": months,
             "target_date": (pd.Timestamp.now().normalize() + pd.DateOffset(months=months)).date(),
@@ -3751,6 +3795,11 @@ def estimate_target_timeline_months(
         if result is None:
             result = unavailable.copy()
 
+    if result and result.get("months") is not None:
+        result["months"] = int(np.clip(int(result["months"]), RECOMMENDATION_MIN_MONTHS, RECOMMENDATION_MAX_MONTHS))
+        result["target_date"] = (
+            pd.Timestamp.now().normalize() + pd.DateOffset(months=result["months"])
+        ).date()
     cache[cache_key] = result
     if len(cache) > 100:
         for stale_key in list(cache.keys())[:-100]:
@@ -3778,6 +3827,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     palette = {
         "BUY": ("#102c3c", "#36b9ed", "↗"),
         "ADD": ("#102c3c", "#36b9ed", "✓"),
+        "HOLD": ("#182633", "#9aafc3", "—"),
         "REDUCE": ("#3c301a", "#e6b85f", "−"),
         "SELL": ("#401f29", "#ef777d", "↘"),
     }
@@ -3789,7 +3839,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
             f"<div style='width:34px;height:34px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:{accent};font-size:22px;font-weight:800'>{glyph}</div>"
             f"<div><div style='font-size:11px;color:#aeb9c8'>AI RESEARCH VIEW</div><div style='font-size:23px;font-weight:800;color:{accent};line-height:1.2'>{action}</div>"
             f"<div style='font-size:11px;color:#d5dce6'>{rec['reason']}</div>"
-            f"<div style='font-size:12px;color:{accent};font-weight:750;margin-top:4px'>Potential returns {pct(rec['expected_return'],False)} · "
+            f"<div style='font-size:12px;color:{accent};font-weight:750;margin-top:4px'>Potential returns {pct(rec['expected_return'],True)} · "
             f"{timeframe_text}</div>"
             f"{f'<div style="font-size:10px;color:#aeb9c8;margin-top:3px">Estimated target date: {timeline.get("target_date").strftime("%d %b %Y")}</div>' if timeline.get('target_date') else ''}"
             f"{f'<div style="font-size:9px;color:#91a0b4;margin-top:2px">{timeline.get('status','')}</div>' if timeline.get('status') else ''}</div></div>",
@@ -3806,7 +3856,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     with right:
         a, b = st.columns(2)
         a.markdown(f"<div class='sv-rec-label'>Potential profit per share</div><div class='sv-rec-value'>{inr(rec['potential_profit_per_share'])}</div>", unsafe_allow_html=True)
-        b.markdown(f"<div class='sv-rec-label' style='text-align:right'>Potential returns</div><div class='sv-rec-value' style='text-align:right;color:{accent}'>{pct(rec['expected_return'],False)}</div>", unsafe_allow_html=True)
+        b.markdown(f"<div class='sv-rec-label' style='text-align:right'>Potential returns</div><div class='sv-rec-value' style='text-align:right;color:{accent}'>{pct(rec['expected_return'],True)}</div>", unsafe_allow_html=True)
         a, b = st.columns(2)
         a.markdown(f"<div class='sv-rec-label'>Call date</div><div class='sv-rec-small'>{rec['call_date']}</div>", unsafe_allow_html=True)
         b.markdown(f"<div class='sv-rec-label' style='text-align:right'>Call status</div><div class='sv-rec-small' style='text-align:right;color:{accent}'>Research view</div>", unsafe_allow_html=True)
