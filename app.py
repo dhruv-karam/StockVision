@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.23.1"
+APP_VERSION = "4.24.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -585,9 +585,7 @@ div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(-
 [data-testid="stExpander"] {{ border:1px solid var(--sv-border); border-radius:10px; background:var(--sv-surface); }}
 [data-testid="stCaptionContainer"] p {{ color:var(--sv-muted); font-size:.72rem; }}
 /* Teal is the interaction accent; financial gain/loss colours remain semantic. */
-input[type=radio], input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
-[data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {{color:var(--sv-accent)!important;}}
-[data-baseweb="radio"] div {{border-color:var(--sv-accent)!important;}}
+input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
 [data-testid="stSegmentedControl"] button[aria-pressed="true"], [data-testid="stSegmentedControl"] button[aria-checked="true"] {{background:var(--sv-accent)!important;color:#071710!important;border-color:var(--sv-accent)!important;}}
 [data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-accent)!important;box-shadow:0 0 0 1px var(--sv-accent)!important;}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] {{background:#173d3b!important;border-color:#2b766e!important;color:#e6fbf7!important;}}
@@ -663,10 +661,8 @@ div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem; border-radius:10p
 div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:#079fe3 !important; border-color:#079fe3 !important; color:#ffffff !important; box-shadow:0 3px 12px rgba(7,159,227,.22); }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:#111a26 !important; border-color:#26384c !important; color:#aebdce !important; }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"]:hover {{ background:#17283a !important; border-color:#078dca !important; color:#e7f5ff !important; }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] {{ gap:0!important; border-bottom:1px solid var(--sv-border); align-items:stretch; }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label {{ border-radius:0!important; padding:8px 12px!important; margin:0!important; border-bottom:2px solid transparent; background:transparent!important; }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label > div:first-child {{ display:none!important; }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) {{ border-bottom-color:#159ed2!important; color:#43b8eb!important; }}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] {{ width:100%!important; }}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] button {{ min-height:2.65rem!important; padding:7px 12px!important; }}
 [data-testid="stPlotlyChart"] {{
  display:block !important; width:100% !important; min-width:0 !important;
  position:relative !important; top:auto !important; bottom:auto !important;
@@ -1636,9 +1632,9 @@ def render_market_performance_comparison() -> None:
 
     selected_indexes = [name for name in selected_slots if name in all_comparable]
     st.session_state["sv_overview_selected_indices"] = selected_indexes
-    overview_period = st.radio(
-        "Comparison period", ["1M", "3M", "6M", "1Y", "3Y", "5Y"],
-        index=3, horizontal=True, key="sv_index_performance_period",
+    overview_period = segmented_choice(
+        "Comparison period", ["1M", "3M", "6M", "1Y", "3Y", "5Y"], "1Y",
+        "sv_index_performance_period",
     )
     overview_period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y"}
     overview_returns: dict[str, pd.Series] = {}
@@ -2251,18 +2247,46 @@ def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.F
 
 
 def segmented_choice(label: str, options: list[str], default: str, key: str) -> str:
-    """Use Streamlit's segmented control when available, with a radio fallback."""
-    if hasattr(st, "segmented_control"):
-        selected = st.segmented_control(
-            label, options=options, default=default, key=key,
-            label_visibility="collapsed", width="stretch",
-        )
-    else:
-        selected = st.radio(
-            label, options, index=options.index(default), horizontal=True,
-            key=key, label_visibility="collapsed",
-        )
-    return selected or default
+    """Render a modern segmented selector; never fall back to circular radio controls."""
+    clean_options = [str(option) for option in options]
+    if not clean_options:
+        return str(default)
+
+    current = st.session_state.get(key, default)
+    if current not in clean_options:
+        current = default if default in clean_options else clean_options[0]
+        # Initialize/repair the widget state before its control is instantiated.
+        st.session_state[key] = current
+
+    segmented = getattr(st, "segmented_control", None)
+    if callable(segmented):
+        try:
+            selected = segmented(
+                label, options=clean_options, default=current, key=key,
+                label_visibility="collapsed", width="stretch",
+            )
+        except TypeError:
+            # Older Streamlit releases expose segmented_control without width.
+            selected = segmented(
+                label, options=clean_options, default=current, key=key,
+                label_visibility="collapsed",
+            )
+        return selected if selected in clean_options else current
+
+    # Compatibility for older Streamlit versions: render real buttons, not radios.
+    columns = st.columns(len(clean_options), gap="small")
+    for column, option in zip(columns, clean_options):
+        with column:
+            button_key = f"{key}__segment__{re.sub(r'[^a-z0-9]+', '_', option.lower()).strip('_')}"
+            if st.button(
+                option, key=button_key,
+                type="primary" if option == current else "secondary",
+                width="stretch",
+                help=f"Select {option}",
+            ):
+                st.session_state[key] = option
+                st.rerun()
+    return st.session_state.get(key, current)
 
 
 _SENTIMENT_POSITIVE = {
@@ -3488,10 +3512,9 @@ def _slug(value: str) -> str:
 
 if "sv_dashboard_view" not in st.session_state:
     st.session_state.sv_dashboard_view = "Overview"
-# Separate navigation intent from the radio widget's own state. This lets
-# buttons open the index explorer without mutating a widget key after render.
-if "sv_force_index_explorer" not in st.session_state:
-    st.session_state.sv_force_index_explorer = False
+# Homepage index editing has its own state and does not change the dashboard view.
+if "sv_show_home_index_editor" not in st.session_state:
+    st.session_state.sv_show_home_index_editor = False
 
 PAGE_TO_PRIMARY = {
     "Market Dashboard": "Markets",
@@ -3523,7 +3546,6 @@ def _set_primary_tab(primary: str) -> None:
     st.session_state.sv_page = target_page
     if dashboard_view is not None:
         st.session_state.sv_dashboard_view = dashboard_view
-        st.session_state.sv_force_index_explorer = False
 
 
 # Keep the selected top-level tab synchronized with global search and company links.
@@ -3621,7 +3643,6 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         st.session_state["sv_dashboard_index_search_name"] = index_name
         st.session_state.sv_page = "Market Dashboard"
         st.session_state.sv_dashboard_view = "Index performance"
-        st.session_state.sv_force_index_explorer = False
     else:
         query = str(item.get("value") or item.get("label") or "")
         st.session_state["sv_news_search_query"] = query
@@ -3728,11 +3749,9 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # 1. MARKET DASHBOARD
 # =============================================================================
 if page == "Market Dashboard":
-    dashboard_view = (
-        "Index performance"
-        if st.session_state.get("sv_force_index_explorer", False)
-        else st.session_state.get("sv_dashboard_view", "Overview")
-    )
+    # The homepage editor is independent of the dashboard sub-view. Opening it
+    # must never switch the user to Index Performance.
+    dashboard_view = st.session_state.get("sv_dashboard_view", "Overview")
     if dashboard_view != "Index performance":
         page_header(
             "MARKET INTELLIGENCE / INDIA",
@@ -3744,12 +3763,9 @@ if page == "Market Dashboard":
             f"<span class='sv-pill'>RETRIEVED · {datetime.now().strftime('%d %b %Y · %H:%M')}</span>",
             unsafe_allow_html=True,
         )
-        dashboard_view = st.radio(
-            "Dashboard section",
-            ["Overview", "Index performance", "Market heatmap"],
-            horizontal=True,
-            key="sv_dashboard_view",
-            label_visibility="collapsed",
+        dashboard_view = segmented_choice(
+            "Dashboard section", ["Overview", "Index performance", "Market heatmap"],
+            "Overview", "sv_dashboard_view",
         )
     else:
         dashboard_view = "Index performance"
@@ -3770,7 +3786,7 @@ if page == "Market Dashboard":
                             type="secondary", width="stretch",
                             help="Choose and reorder the indices shown on the homepage",
                         ):
-                            st.session_state.sv_force_index_explorer = True
+                            st.session_state.sv_show_home_index_editor = True
                             st.rerun()
                         continue
                     _ticker = INDEXES.get(_index_name)
@@ -3797,6 +3813,52 @@ if page == "Market Dashboard":
                         f"</div>",
                         unsafe_allow_html=True,
                     )
+
+        if st.session_state.get("sv_show_home_index_editor", False):
+            with st.container(border=True):
+                _editor_head, _editor_close = st.columns([8, 1], vertical_alignment="center")
+                with _editor_head:
+                    st.markdown("### Edit homepage indices")
+                    st.caption("Pin up to eight indices and drag rows to change their order. The homepage and top ribbon follow this order.")
+                with _editor_close:
+                    if st.button("Close", key="sv_home_index_editor_close", width="stretch"):
+                        st.session_state.sv_show_home_index_editor = False
+                        st.rerun()
+
+                _editor_pins = get_dashboard_index_preferences()
+                _editor_event = sv_index_order_component(
+                    items=_editor_pins,
+                    key="sv_home_index_order_component",
+                    height=min(520, max(90, 54 + len(_editor_pins) * 52)),
+                )
+                if process_dashboard_pin_order_event(_editor_event, _editor_pins):
+                    st.rerun()
+
+                st.markdown("**Add an index**")
+                _add_cols = st.columns([4, 1.25], vertical_alignment="bottom")
+                with _add_cols[0]:
+                    _available_home_indices = available_dashboard_indices()
+                    _selected_home_index = st.selectbox(
+                        "Choose an index to pin",
+                        options=_available_home_indices,
+                        key="sv_home_index_add_picker",
+                        format_func=lambda value: f"{value} · Pinned" if value in _editor_pins else value,
+                        label_visibility="collapsed",
+                    ) if _available_home_indices else None
+                with _add_cols[1]:
+                    _already_pinned = _selected_home_index in _editor_pins if _selected_home_index else True
+                    _at_pin_limit = len(_editor_pins) >= DASHBOARD_INDEX_LIMIT
+                    if st.button(
+                        "Pin index", key="sv_home_index_add_button", width="stretch",
+                        disabled=_already_pinned or _at_pin_limit or not _selected_home_index,
+                    ):
+                        _pin_ok, _pin_message = toggle_dashboard_index_pin(_selected_home_index)
+                        if _pin_ok:
+                            st.rerun()
+                        else:
+                            st.warning(_pin_message)
+                if _at_pin_limit:
+                    st.caption("All eight homepage slots are in use. Remove an index above before adding another.")
     elif dashboard_view == "Index performance":
         page_header(
             "MARKET INTELLIGENCE / INDICES",
@@ -3810,7 +3872,6 @@ if page == "Market Dashboard":
             _head_back, _head_title, _head_pin = st.columns([0.09, 0.61, 0.30], vertical_alignment="center")
             with _head_back:
                 if st.button("←", key="sv_market_index_back", help="Back to market overview"):
-                    st.session_state.sv_force_index_explorer = False
                     st.session_state.sv_dashboard_view = "Overview"
                     st.rerun()
             with _head_title:
@@ -3970,9 +4031,9 @@ if page == "Market Dashboard":
                 key=_historical_compare_key,
             )
             st.session_state["sv_dashboard_index_pick"] = selected_indexes
-            period_choice = st.radio(
+            period_choice = segmented_choice(
                 "History range", ["1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom"],
-                index=3, horizontal=True, key="dashboard_index_period_preset",
+                "1Y", "dashboard_index_period_preset",
             )
             period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y", "All": "max", "Custom": "max"}
             custom_range = None
@@ -4018,7 +4079,7 @@ if page == "Market Dashboard":
 
     elif dashboard_view == "Market heatmap":
         panel("Market heatmap", "Choose a supported index or saved watchlist. All fetched constituents stay in the map; missing quotes appear as neutral tiles.")
-        source_mode = st.radio("Heatmap source", ["Selected index", "My watchlist"], horizontal=True, key="market_heatmap_source")
+        source_mode = segmented_choice("Heatmap source", ["Selected index", "My watchlist"], "Selected index", "market_heatmap_source")
         heat_symbols: list[str] = []
         selected_index = None
         index_symbol = None
@@ -4091,7 +4152,7 @@ if page == "Market Dashboard":
             if not heat_symbols:
                 st.info("This watchlist is empty. Add stocks in the Watchlist tab to populate its heatmap.")
 
-        heat_period_label = st.radio("Period", ["1D", "1W", "1M", "3M", "6M", "1Y"], index=2, horizontal=True, key="market_heatmap_period")
+        heat_period_label = segmented_choice("Period", ["1D", "1W", "1M", "3M", "6M", "1Y"], "1M", "market_heatmap_period")
         heat_period, heat_interval = {"1D": ("5d", "1d"), "1W": ("5d", "1d"), "1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d")}[heat_period_label]
         heat_symbols = list(dict.fromkeys(heat_symbols))
         heat_rows = []
@@ -4233,15 +4294,14 @@ elif page == "Explore Stocks":
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
             st.session_state.sv_stock_detail_tab = "Overview"
-        detail_tab = st.radio("Company workspace", stock_sections, horizontal=True,
-                              key="sv_stock_detail_tab", label_visibility="collapsed")
+        detail_tab = segmented_choice("Company workspace", stock_sections, "Overview", "sv_stock_detail_tab")
         st.markdown("<div style='height:3px;border-bottom:1px solid #2c394b;margin:-5px 0 12px'></div>", unsafe_allow_html=True)
 
         if detail_tab == "Overview":
             overview_periods = {"1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"), "1Y": ("1y", "1d"), "5Y": ("5y", "1wk")}
             control, return_col = st.columns([3.0, 1.0])
             with control:
-                chart_period = st.radio("Price history", list(overview_periods), index=4, horizontal=True, key="sv_stock_overview_period", label_visibility="collapsed")
+                chart_period = segmented_choice("Price history", list(overview_periods), "5Y", "sv_stock_overview_period")
             chart_range, chart_interval = overview_periods[chart_period]
             price_frame = get_history(exchange_symbol, chart_range, chart_interval)
             if not price_frame.empty:
@@ -4372,7 +4432,7 @@ elif page == "Explore Stocks":
                 if detailed_period == "1W" and not detailed_frame.empty:
                     trading_days = list(dict.fromkeys(pd.DatetimeIndex(detailed_frame.index).date))[-5:]
                     detailed_frame = detailed_frame.loc[pd.Index(detailed_frame.index.date).isin(trading_days)]
-                chart_type = st.radio("Chart type", ["Candlestick", "Line"], horizontal=True, key=f"sv_detailed_chart_type_{_slug(exchange_symbol)}", label_visibility="collapsed")
+                chart_type = segmented_choice("Chart type", ["Candlestick", "Line"], "Candlestick", f"sv_detailed_chart_type_{_slug(exchange_symbol)}")
                 # Use ISO date strings for Plotly's date axis; this avoids browser
                 # timezone coercion that can push bars outside a manually fixed range.
                 _chart_x_values = [pd.Timestamp(value).strftime("%Y-%m-%dT%H:%M:%S") for value in detailed_frame.index]
@@ -4519,7 +4579,7 @@ elif page == "Explore Stocks":
                 tech = technical_history.copy()
                 close = pd.to_numeric(tech.Close, errors="coerce")
                 last_close = safe_num(close.iloc[-1])
-                ma_kind = st.radio("Moving average type", ["EMA", "SMA"], horizontal=True, key=f"sv_tech_ma_type_{_slug(exchange_symbol)}")
+                ma_kind = segmented_choice("Moving average type", ["EMA", "SMA"], "EMA", f"sv_tech_ma_type_{_slug(exchange_symbol)}")
                 periods = [5, 10, 12, 20, 26, 50, 100, 200]
                 signals = []
                 for period_n in periods:
@@ -4613,10 +4673,10 @@ elif page == "Explore Stocks":
 
         elif detail_tab == "Financials":
             st.markdown("### Financials")
-            statement_choice = st.radio("Financial statement", ["Quarterly P&L", "Annual P&L", "Cash Flow", "Balance Sheet", "Ratios"], horizontal=True, key=f"sv_detail_fin_statement_{_slug(exchange_symbol)}", label_visibility="collapsed")
+            statement_choice = segmented_choice("Financial statement", ["Quarterly P&L", "Annual P&L", "Cash Flow", "Balance Sheet", "Ratios"], "Quarterly P&L", f"sv_detail_fin_statement_{_slug(exchange_symbol)}")
             basis_supported = bool(get_partner_api_key() and statement_choice == "Quarterly P&L" and partner_company_records(exchange_symbol).get("isin"))
             if basis_supported:
-                reporting_basis = st.radio("Reporting basis", ["Standalone", "Consolidated"], horizontal=True, key=f"sv_detail_basis_{_slug(exchange_symbol)}", label_visibility="collapsed")
+                reporting_basis = segmented_choice("Reporting basis", ["Standalone", "Consolidated"], "Standalone", f"sv_detail_basis_{_slug(exchange_symbol)}")
             else:
                 reporting_basis = "Standalone"
                 basis_cols = st.columns([1, 1, 4])
@@ -4695,7 +4755,7 @@ elif page == "Explore Stocks":
 
         elif detail_tab == "Events":
             st.markdown("### Events")
-            event_type = st.radio("Event category", ["Dividend", "Bonus", "Rights", "Board Meetings"], horizontal=True, key=f"sv_events_category_{_slug(exchange_symbol)}", label_visibility="collapsed")
+            event_type = segmented_choice("Event category", ["Dividend", "Bonus", "Rights", "Board Meetings"], "Dividend", f"sv_events_category_{_slug(exchange_symbol)}")
             action_map = {"Dividend": "DIVIDEND", "Bonus": "BONUS", "Rights": "RIGHTS"}
             if event_type == "Bonus":
                 st.markdown(
@@ -4821,7 +4881,7 @@ elif page == "Fundamental Analysis":
             for col,(label,value) in zip(cols,items):
                 col.markdown(f"<div style='padding:3px 0 8px'><div style='font-size:11px;color:#91a0b4'>{label}</div><div style='font-size:19px;font-weight:700;color:#e9eff7'>{value}</div></div>",unsafe_allow_html=True)
         st.markdown("---")
-        period_choice=st.radio("Financial statements",["Quarterly P&L","Annual P&L","Cash Flow","Balance Sheet","Ratios"],horizontal=True,key="fund_statement_period_v5")
+        period_choice=segmented_choice("Financial statements",["Quarterly P&L","Annual P&L","Cash Flow","Balance Sheet","Ratios"],"Quarterly P&L","fund_statement_period_v5")
         if False:
             st.markdown("### Shareholding summary")
             # Yahoo Finance supports insider/institutional ownership and top institutional holders
@@ -4912,7 +4972,7 @@ elif page == "Company Comparison":
     symbols=list(dict.fromkeys(symbols))[:10]
     if len(symbols)<2: st.info("Select at least two companies to compare.")
     else:
-        period_choice=st.radio("Price performance period",["1M","3M","6M","1Y","3Y","5Y"],index=3,horizontal=True,key="company_comparison_period")
+        period_choice=segmented_choice("Price performance period",["1M","3M","6M","1Y","3Y","5Y"],"1Y","company_comparison_period")
         months={"1M":1,"3M":3,"6M":6,"1Y":12,"3Y":36,"5Y":60}[period_choice]
         company_cols={}; relative={}; rec_rows=[]
         with st.spinner("Loading company comparisons…"):
