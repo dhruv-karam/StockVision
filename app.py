@@ -25,20 +25,15 @@ import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
-from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import Ridge
-from sklearn.metrics import mean_absolute_error, mean_squared_error
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+import ml_model
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 # =============================================================================
 # STOCKVISION AI | Standalone Indian Equity Research Terminal
 # Public data source: Yahoo Finance via yfinance (unofficial; may be delayed).
-# This file intentionally contains its own helpers to avoid cross-module name
-# collisions and mismatched function signatures in an evolving project.
+# UI and data-adapter code lives here; forecasting, feature engineering,
+# validation and recommendation classification live in the adjacent ml_model.py.
 # =============================================================================
 
 st.set_page_config(
@@ -48,7 +43,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.28.1"
+APP_VERSION = "4.28.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2091,13 +2086,7 @@ def fetch_rss_entries(feed_url: str, limit: int = 20) -> list[dict[str, str]]:
     return entries
 
 
-FORECAST_NEWS_FEATURES = [
-    "news_sentiment_1d", "news_sentiment_3d", "news_sentiment_7d",
-    "news_volume_3d", "news_volume_7d",
-    "news_positive_share_7d", "news_negative_share_7d",
-    "news_earnings_events_7d", "news_regulatory_events_7d",
-    "news_contract_events_7d", "news_macro_events_7d",
-]
+FORECAST_NEWS_FEATURES = ml_model.FORECAST_NEWS_FEATURES
 
 
 def classify_news_event_tags(title: str, summary: str = "") -> list[str]:
@@ -3052,18 +3041,8 @@ def compute_risk(frame: pd.DataFrame, benchmark: pd.DataFrame | None = None) -> 
 
 
 def build_features(frame: pd.DataFrame) -> pd.DataFrame:
-    data = add_indicators(frame)
-    close = data.Close
-    for lag in [1, 2, 3, 5, 10, 20]:
-        data[f"ret_{lag}"] = close.pct_change(lag)
-    data["volatility_20"] = data.Return.rolling(20).std()
-    data["volume_change"] = data.Volume.pct_change().replace([np.inf, -np.inf], np.nan)
-    data["sma20_gap"] = close / data.SMA20 - 1
-    data["sma50_gap"] = close / data.SMA50 - 1
-    data["rsi_scaled"] = data.RSI / 100
-    data["macd_scaled"] = data.MACD / close.replace(0, np.nan)
-    data["atr_scaled"] = data.ATR / close.replace(0, np.nan)
-    return data.replace([np.inf, -np.inf], np.nan)
+    """Compatibility delegate; ML feature engineering lives in ml_model.py."""
+    return ml_model.build_features(frame)
 
 
 def run_forecast(
@@ -3073,157 +3052,13 @@ def run_forecast(
     news_features: pd.DataFrame | None = None,
     include_news: bool = False,
 ) -> dict[str, Any]:
-    data = build_features(frame)
-    # Calculate the forward target on the complete daily price series BEFORE
-    # filtering to sessions with archived news coverage. This preserves the
-    # requested horizon in actual trading bars rather than compressing gaps.
-    data["_original_position"] = np.arange(len(data), dtype=int)
-    data["target"] = data.Close.shift(-horizon) / data.Close - 1
-    price_features = [
-        "ret_1", "ret_2", "ret_3", "ret_5", "ret_10", "ret_20",
-        "volatility_20", "volume_change", "sma20_gap", "sma50_gap",
-        "rsi_scaled", "macd_scaled", "atr_scaled",
-    ]
-    features = list(price_features)
-    if news_features is not None:
-        news_aligned = news_features.reindex(data.index)
-        if "news_coverage" not in news_aligned.columns:
-            raise ValueError("News feature coverage flag is missing.")
-        covered_mask = pd.to_numeric(news_aligned["news_coverage"], errors="coerce").fillna(0).gt(0)
-        data = data.loc[covered_mask].copy()
-        news_aligned = news_aligned.loc[covered_mask]
-        for column in FORECAST_NEWS_FEATURES + ["news_coverage"]:
-            if column in news_aligned.columns:
-                data[column] = news_aligned[column].to_numpy()
-        if include_news:
-            features.extend(FORECAST_NEWS_FEATURES)
-    elif include_news:
-        raise ValueError("News inputs were requested but no timestamped news feature frame was supplied.")
-
-    clean = data.dropna(subset=features + ["target"]).copy()
-    if len(clean) < max(200, horizon + 180):
-        raise ValueError(
-            f"Not enough clean observations for a {horizon}-bar forecast. "
-            "Select a longer history window or a shorter horizon."
-        )
-
-    split = int(len(clean) * 0.8)
-    if split >= len(clean):
-        raise ValueError("Not enough observations for a chronological holdout.")
-    test_start_position = int(clean["_original_position"].iloc[split])
-    # Purge training rows whose forward target windows could overlap the first
-    # holdout date. The gap is measured in original trading bars even when the
-    # news archive has missing coverage sessions.
-    train = clean.loc[clean["_original_position"] < (test_start_position - horizon)]
-    test = clean.iloc[split:]
-    if len(train) < 120 or len(test) < 25:
-        raise ValueError("Not enough observations after the chronological purge gap.")
-
-    x_train = train[features]
-    y_train = train.target
-    x_test = test[features]
-    y_test = test.target
-
-    models = {
-        "Random Forest": RandomForestRegressor(
-            n_estimators=240, max_depth=6, min_samples_leaf=4,
-            n_jobs=-1, random_state=17,
-        ),
-        "Extra Trees": ExtraTreesRegressor(
-            n_estimators=240, max_depth=6, min_samples_leaf=4,
-            n_jobs=-1, random_state=17,
-        ),
-        "Gradient Boosting": HistGradientBoostingRegressor(
-            max_iter=160, max_leaf_nodes=15, l2_regularization=2.0,
-            random_state=17,
-        ),
-        "Ridge Regression": make_pipeline(
-            SimpleImputer(), StandardScaler(), Ridge(alpha=8.0),
-        ),
-    }
-    if model_name not in models:
-        raise ValueError("Unknown model selection.")
-    model = models[model_name]
-    model.fit(x_train, y_train)
-    prediction = model.predict(x_test)
-
-    latest_rows = data.dropna(subset=features)
-    if latest_rows.empty:
-        raise ValueError("Latest feature row is incomplete.")
-    latest_features = latest_rows[features].iloc[[-1]]
-    estimated_return = float(model.predict(latest_features)[0])
-    residual = y_test.to_numpy() - prediction
-    low_residual, high_residual = np.quantile(residual, [0.10, 0.90]) if len(residual) >= 10 else (np.nan, np.nan)
-    spot = float(frame.Close.iloc[-1])
-
-    importance = getattr(model, "feature_importances_", None)
-    if importance is None and model_name == "Ridge Regression":
-        try:
-            importance = np.abs(model[-1].coef_)
-        except Exception:
-            importance = None
-
-    return {
-        "spot": spot,
-        "estimate": spot * (1 + estimated_return),
-        "return": estimated_return,
-        "empirical_low": spot * (1 + estimated_return + low_residual) if np.isfinite(low_residual) else np.nan,
-        "empirical_high": spot * (1 + estimated_return + high_residual) if np.isfinite(high_residual) else np.nan,
-        "mae": float(mean_absolute_error(y_test, prediction)),
-        "rmse": float(np.sqrt(mean_squared_error(y_test, prediction))),
-        "baseline_mae": float(mean_absolute_error(y_test, np.zeros(len(y_test)))),
-        "directional_accuracy": float(np.mean(np.sign(y_test) == np.sign(prediction))),
-        "test_index": y_test.index,
-        "actual": y_test.to_numpy(),
-        "predicted": prediction,
-        "test_count": int(len(y_test)),
-        "importance": importance,
-        "features": features,
-        "news_used": bool(include_news),
-        "news_coverage_sessions": int(len(clean)) if news_features is not None else 0,
-    }
+    """Compatibility delegate to the separate ML module."""
+    return ml_model.run_forecast(frame, horizon, model_name, news_features, include_news)
 
 
 def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, Any]:
-    """Turn a model return estimate into a cautious, validation-aware verdict."""
-    expected_return = float(result.get("return", np.nan))
-    mae = float(result.get("mae", np.nan))
-    baseline_mae = float(result.get("baseline_mae", np.nan))
-    directional_accuracy = float(result.get("directional_accuracy", np.nan))
-
-    if not np.isfinite(expected_return):
-        raw_tilt = "UNAVAILABLE"
-    elif expected_return > neutral_band:
-        raw_tilt = "BULLISH"
-    elif expected_return < -neutral_band:
-        raw_tilt = "BEARISH"
-    else:
-        raw_tilt = "NEUTRAL"
-
-    beats_baseline = (
-        np.isfinite(mae)
-        and np.isfinite(baseline_mae)
-        and mae < baseline_mae
-    )
-    directional_edge = np.isfinite(directional_accuracy) and directional_accuracy > 0.50
-    validation_passed = beats_baseline and directional_edge
-    verdict = raw_tilt if validation_passed else "INCONCLUSIVE"
-
-    if validation_passed:
-        validation_note = "Holdout MAE beat the zero-return baseline and directional accuracy exceeded 50%."
-    elif not beats_baseline and not directional_edge:
-        validation_note = "The model did not beat the zero-return baseline and directional accuracy did not exceed 50%."
-    elif not beats_baseline:
-        validation_note = "The model did not beat the zero-return baseline on holdout MAE."
-    else:
-        validation_note = "Directional accuracy did not exceed 50% on the holdout sample."
-
-    return {
-        "verdict": verdict,
-        "raw_tilt": raw_tilt,
-        "validation_passed": validation_passed,
-        "validation_note": validation_note,
-    }
+    """Compatibility delegate to the separate ML module."""
+    return ml_model.forecast_verdict(result, neutral_band)
 
 
 def combined_forecast_verdict(short_view: dict[str, Any], long_view: dict[str, Any]) -> str:
@@ -3273,116 +3108,8 @@ def choose_best_forecast(
     horizon: int,
     news_features: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Select a model by chronological holdout tests; use news only when it adds measurable value."""
-    candidates = ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"]
-
-    def select_candidate(
-        aligned_news: pd.DataFrame | None = None,
-        use_news: bool = False,
-    ) -> dict[str, Any]:
-        tested: list[dict[str, Any]] = []
-        errors: list[str] = []
-        for name in candidates:
-            try:
-                result = run_forecast(
-                    frame, horizon, name,
-                    news_features=aligned_news,
-                    include_news=use_news,
-                )
-                result["selected_model"] = name
-                tested.append(result)
-            except Exception as exc:
-                errors.append(f"{name}: {exc}")
-        if not tested:
-            raise ValueError("No forecasting model could be validated. " + "; ".join(errors[:2]))
-        def candidate_rank(result: dict[str, Any]) -> tuple[float, ...]:
-            mae = safe_num(result.get("mae"))
-            baseline_mae = safe_num(result.get("baseline_mae"))
-            directional = safe_num(result.get("directional_accuracy"))
-            beats_baseline = np.isfinite(mae) and np.isfinite(baseline_mae) and mae < baseline_mae
-            directional_edge = np.isfinite(directional) and directional > 0.50
-            validated = beats_baseline and directional_edge
-            relative_improvement = (
-                (baseline_mae - mae) / max(abs(baseline_mae), 1e-12)
-                if np.isfinite(mae) and np.isfinite(baseline_mae) else -np.inf
-            )
-            # A validated candidate always outranks an unvalidated one. When
-            # none passes, retain the best-balanced model for diagnostics.
-            return (0.0 if validated else 1.0, 0.0 if beats_baseline else 1.0,
-                    -relative_improvement, -directional if np.isfinite(directional) else 1.0,
-                    mae if np.isfinite(mae) else np.inf)
-
-        return min(tested, key=candidate_rank)
-
-    # Price/technical model remains the dependable fallback.
-    baseline = select_candidate()
-    baseline["news_used"] = False
-    baseline["news_model_status"] = "News archive is not yet sufficient; this forecast uses price and technical features only."
-    if news_features is None or news_features.empty:
-        return baseline
-
-    aligned = news_features.reindex(pd.DatetimeIndex(frame.index))
-    coverage = pd.to_numeric(aligned.get("news_coverage"), errors="coerce").fillna(0).gt(0)
-    covered_sessions = int(coverage.sum())
-    active_sessions = int(
-        (coverage & pd.to_numeric(aligned.get("news_volume_7d"), errors="coerce").fillna(0).gt(0)).sum()
-    ) if "news_volume_7d" in aligned else 0
-    latest_is_covered = bool(coverage.iloc[-1]) if len(coverage) else False
-    minimum_sessions = max(
-        200,
-        int(horizon) + 180,
-        int(math.ceil((120 + int(horizon)) / 0.8)),
-    )
-    minimum_active_sessions = 20
-    if covered_sessions < minimum_sessions or active_sessions < minimum_active_sessions or not latest_is_covered:
-        baseline["news_coverage_sessions"] = covered_sessions
-        baseline["news_active_sessions"] = active_sessions
-        baseline["news_model_status"] = (
-            f"News model learning phase: {covered_sessions}/{minimum_sessions} timestamp-covered sessions "
-            f"and {active_sessions}/{minimum_active_sessions} sessions with news. "
-            "Forecast remains price/technical-only until sufficient point-in-time history is available."
-        )
-        return baseline
-
-    # Compare price-only and price+news versions of the already-selected
-    # estimator on the exact same chronological, news-covered sample. Keeping
-    # the estimator fixed avoids selecting whichever of many models happens
-    # to win on one holdout by chance.
-    selected_name = baseline["selected_model"]
-    try:
-        matched_price = run_forecast(
-            frame, horizon, selected_name,
-            news_features=aligned, include_news=False,
-        )
-        news_candidate = run_forecast(
-            frame, horizon, selected_name,
-            news_features=aligned, include_news=True,
-        )
-    except Exception as exc:
-        baseline["news_model_status"] = f"News features are archived, but the matched news comparison could not be completed: {exc}"
-        return baseline
-
-    mae_improved = news_candidate["mae"] < matched_price["mae"] * 0.995
-    direction_not_worse = news_candidate["directional_accuracy"] >= matched_price["directional_accuracy"] - 0.01
-    if mae_improved and direction_not_worse and news_candidate["mae"] < news_candidate["baseline_mae"]:
-        news_candidate["selected_model"] = selected_name
-        news_candidate["news_used"] = True
-        news_candidate["news_coverage_sessions"] = covered_sessions
-        news_candidate["news_active_sessions"] = active_sessions
-        news_candidate["news_model_status"] = (
-            "Timestamped news features improved matched holdout MAE by "
-            f"{(matched_price['mae'] - news_candidate['mae']) / max(matched_price['mae'], 1e-12):.1%}; "
-            "directional accuracy did not materially deteriorate."
-        )
-        return news_candidate
-
-    baseline["news_coverage_sessions"] = covered_sessions
-    baseline["news_active_sessions"] = active_sessions
-    baseline["news_model_status"] = (
-        "News history was sufficient to test, but it did not improve matched holdout performance. "
-        "The price/technical model was retained."
-    )
-    return baseline
+    """Compatibility delegate to the separate ML module."""
+    return ml_model.choose_best_forecast(frame, horizon, news_features)
 
 
 def estimate_long_term_scenarios(info: dict[str, Any], spot: float, history: pd.DataFrame) -> tuple[dict[int, dict[str, float]], list[str]]:
@@ -3497,53 +3224,15 @@ RECOMMENDATION_MAX_MONTHS = 12
 
 
 def recommendation_action_from_return(signed_target_return: float) -> tuple[str, str]:
-    """Map forecast return to the user's requested ±3% neutral core.
-
-    The transition bands from 3% to 6% are assigned to ADD/REDUCE so a
-    +4% forecast is not incorrectly labelled HOLD. Stronger thresholds at
-    ±12% retain BUY/SELL labels.
-    """
-    value = safe_num(signed_target_return)
-    if not np.isfinite(value):
-        return "UNAVAILABLE", "A reliable target return could not be calculated."
-    if value >= 0.12:
-        return "BUY", "The forecast implies at least 12% upside from the latest price."
-    if value > 0.03:
-        return "ADD", "The forecast implies more than 3% and less than 12% upside."
-    if value <= -0.12:
-        return "SELL", "The forecast implies at least 12% downside from the latest price."
-    if value < -0.03:
-        return "REDUCE", "The forecast implies more than 3% and less than 12% downside."
-    return "HOLD", "The forecast is within the neutral range of -3% to +3%."
+    """Delegate return-band classification to ml_model.py."""
+    return ml_model.recommendation_action_from_return(signed_target_return)
 
 
 def select_best_recommendation_forecast(
     frame: pd.DataFrame,
     symbol: str = "",
 ) -> dict[str, Any] | None:
-    """Choose a validated 3–12 month forecast for the recommendation card.
-
-    Each horizon is evaluated with the same chronological holdout and zero-return
-    baseline. Among statistically validated horizons, the best-balanced score is
-    calculated from relative MAE improvement and directional edge. If longer
-    horizons are within a small tolerance of the best score, the longer horizon
-    is preferred. This avoids forcing every stock to the 3-month floor.
-    """
-    if frame is None or frame.empty or len(frame) < 260:
-        return None
-    try:
-        close = float(pd.to_numeric(frame["Close"], errors="coerce").dropna().iloc[-1])
-        stamp = pd.Timestamp(frame.index[-1]).isoformat()
-    except Exception:
-        return None
-    if not np.isfinite(close) or close <= 0:
-        return None
-
-    cache = st.session_state.setdefault("sv_recommendation_forecast_cache", {})
-    cache_key = f"rec-forecast-v1|{symbol}|{stamp}|{close:.4f}|{len(frame)}"
-    if cache_key in cache:
-        return cache[cache_key]
-
+    """Collect point-in-time news features, then delegate all model selection to ml_model.py."""
     news_features = None
     if symbol:
         try:
@@ -3554,65 +3243,10 @@ def select_best_recommendation_forecast(
             )
         except Exception:
             news_features = None
-
-    candidates: list[dict[str, Any]] = []
-    for horizon_months in range(RECOMMENDATION_MIN_MONTHS, RECOMMENDATION_MAX_MONTHS + 1):
-        horizon = horizon_months * 21
-        try:
-            result = choose_best_forecast(frame, horizon, news_features=news_features)
-            verdict = forecast_verdict(result, 0.0)
-            if not verdict.get("validation_passed"):
-                continue
-            forecast_return = safe_num(result.get("return"))
-            mae = safe_num(result.get("mae"))
-            baseline_mae = safe_num(result.get("baseline_mae"))
-            directional = safe_num(result.get("directional_accuracy"))
-            if not all(np.isfinite(v) for v in (forecast_return, mae, baseline_mae, directional)) or baseline_mae <= 0:
-                continue
-            if forecast_return <= -0.95:
-                continue
-            relative_mae_gain = max(0.0, (baseline_mae - mae) / baseline_mae)
-            directional_edge = max(0.0, directional - 0.50)
-            quality_score = 0.60 * relative_mae_gain + 0.40 * (directional_edge / 0.50)
-            candidates.append({
-                "horizon_bars": int(horizon),
-                "horizon_months": int(horizon_months),
-                "forecast_return": float(forecast_return),
-                "forecast_price": float(close * (1.0 + forecast_return)),
-                "selected_model": str(result.get("selected_model", "Selected model")),
-                "news_used": bool(result.get("news_used", False)),
-                "mae": float(mae),
-                "baseline_mae": float(baseline_mae),
-                "directional_accuracy": float(directional),
-                "relative_mae_gain": float(relative_mae_gain),
-                "quality_score": float(quality_score),
-                "news_model_status": str(result.get("news_model_status", "")),
-            })
-        except Exception:
-            continue
-
-    if not candidates:
-        selected = None
-    else:
-        best_score = max(item["quality_score"] for item in candidates)
-        # Prefer a longer forecast only when its measured holdout quality is
-        # close to the best candidate; do not pick a long horizon just for being long.
-        tolerance = max(0.025, best_score * 0.15)
-        near_best = [item for item in candidates if item["quality_score"] >= best_score - tolerance]
-        selected = max(near_best, key=lambda item: (item["horizon_bars"], item["quality_score"]))
-        selected = dict(selected)
-        selected["status"] = (
-            f"Validated {selected['horizon_months']}-month model forecast · "
-            f"{selected['selected_model']} · MAE improvement {selected['relative_mae_gain']:.1%} · "
-            f"directional accuracy {selected['directional_accuracy']:.1%}"
-            + (" · timestamped news features included" if selected["news_used"] else " · price/technical features")
-        )
-
-    cache[cache_key] = selected
-    if len(cache) > 100:
-        for stale_key in list(cache.keys())[:-100]:
-            cache.pop(stale_key, None)
-    return selected
+    cache = st.session_state.setdefault("sv_recommendation_forecast_cache", {})
+    return ml_model.select_best_recommendation_forecast(
+        frame, symbol=symbol, news_features=news_features, cache=cache,
+    )
 
 
 def target_months_from_trading_bars(trading_bars: float) -> int:
@@ -3795,12 +3429,11 @@ def estimate_target_timeline_months(
     recommendation: dict[str, Any],
     symbol: str = "",
 ) -> dict[str, Any]:
-    """Estimate a stock-specific 3–12 month target horizon.
+    """Estimate a stock-specific 3–12 month model horizon.
 
-    The preferred source is a validated ML forecast across whole-month horizons from 3 to 12.
-    A historical first-touch analogue is used only when its median crossing
-    actually falls within the 3–12 month window. Estimates below 3 months are
-    not silently rounded up to 3 months.
+    A validated ML forecast is preferred. If none passes, the strongest available
+    chronological-holdout model estimate is returned explicitly as UNVALIDATED;
+    only when no usable model can be fit is a historical target-hit analogue tried.
     """
     unavailable = {"months": None, "target_date": None, "status": "No validated 3–12 month timeframe available"}
     if frame is None or frame.empty:
@@ -3815,6 +3448,9 @@ def estimate_target_timeline_months(
             "status": selected_forecast["status"],
             "forecast_return": selected_forecast["forecast_return"],
             "forecast_price": selected_forecast["forecast_price"],
+            "validation_passed": bool(selected_forecast.get("validation_passed", False)),
+            "candidate_horizons_tested": int(selected_forecast.get("candidate_horizons_tested", 0)),
+            "validated_horizons": int(selected_forecast.get("validated_horizons", 0)),
             "forecast_horizon_bars": selected_forecast["horizon_bars"],
             "forecast_model": selected_forecast["selected_model"],
             "forecast_news_used": selected_forecast["news_used"],
@@ -3844,7 +3480,7 @@ def apply_forecast_to_recommendation(
     recommendation: dict[str, Any],
     timeline: dict[str, Any],
 ) -> dict[str, Any]:
-    """Use the selected validated forecast as the recommendation's target."""
+    """Use the selected ML forecast as target, preserving its validation status."""
     forecast_return = safe_num(timeline.get("forecast_return"))
     forecast_price = safe_num(timeline.get("forecast_price"))
     spot = safe_num(recommendation.get("spot"))
@@ -3880,7 +3516,12 @@ def apply_forecast_to_recommendation(
         "stop": float(stop),
         "expected_return": float(forecast_return),
         "potential_profit_per_share": float(abs(forecast_price - entry)),
-        "call_status": "Validated model forecast · not outcome-tracked",
+        "call_status": (
+            "Validated ML forecast · not outcome-tracked"
+            if bool(timeline.get("validation_passed", False))
+            else "UNVALIDATED ML estimate · research-only; holdout tests did not pass"
+        ),
+        "model_validation_passed": bool(timeline.get("validation_passed", False)),
         "forecast_model": timeline.get("forecast_model"),
         "forecast_horizon_bars": timeline.get("forecast_horizon_bars"),
         "forecast_validation": timeline.get("forecast_validation"),
