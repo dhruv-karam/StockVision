@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.24.0"
+APP_VERSION = "4.25.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -3653,7 +3653,7 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
 # The ticker is fixed at the top of the viewport and remains visible across every page.
 render_market_index_ticker_ribbon()
 
-control_cols = st.columns([3.0, 0.8], gap="medium")
+control_cols = st.columns([1.0])
 with control_cols[0]:
     search_query = st.session_state.get("sv_live_search_query", "")
     search_options = build_live_search_options(search_query)
@@ -3718,18 +3718,13 @@ with control_cols[0]:
                         st.session_state["sv_live_search_query"] = event_query
                         st.rerun()
 
-with control_cols[1]:
-    st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
-    st.markdown("<span class='sv-pill'>READ-ONLY RESEARCH</span>", unsafe_allow_html=True)
 
 
 # Main-page product masthead.
 st.markdown(
-    "<div style='display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
+    "<div style='display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
     "<div><div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
-    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div>"
-    "<div style='text-align:right'><span class='sv-pill'>PUBLIC DATA MODE</span> "
-    f"<div class='sv-tagline'>{DATA_SOURCE} · v{APP_VERSION}</div></div></div>",
+    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div></div>",
     unsafe_allow_html=True,
 )
 # Main navigation is provided by the persistent bottom ribbon at the end of the page.
@@ -3749,26 +3744,25 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # 1. MARKET DASHBOARD
 # =============================================================================
 if page == "Market Dashboard":
-    # The homepage editor is independent of the dashboard sub-view. Opening it
-    # must never switch the user to Index Performance.
+    # Keep the Market Overview masthead and segmented navigation mounted for
+    # every Markets sub-view. This prevents Streamlit from cleaning up the
+    # selector key while Index Performance is active, which previously caused
+    # comparison-selector changes to fall back to Overview.
     dashboard_view = st.session_state.get("sv_dashboard_view", "Overview")
-    if dashboard_view != "Index performance":
-        page_header(
-            "MARKET INTELLIGENCE / INDIA",
-            "Market overview",
-            "Indian benchmarks, selectable index comparisons and sector/thematic heatmaps.",
-        )
-        st.markdown(
-            f"<span class='sv-pill'>DATA SOURCE · {DATA_SOURCE.upper()}</span> "
-            f"<span class='sv-pill'>RETRIEVED · {datetime.now().strftime('%d %b %Y · %H:%M')}</span>",
-            unsafe_allow_html=True,
-        )
-        dashboard_view = segmented_choice(
-            "Dashboard section", ["Overview", "Index performance", "Market heatmap"],
-            "Overview", "sv_dashboard_view",
-        )
-    else:
-        dashboard_view = "Index performance"
+    page_header(
+        "MARKET INTELLIGENCE / INDIA",
+        "Market overview",
+        "Indian benchmarks, selectable index comparisons and sector/thematic heatmaps.",
+    )
+    st.markdown(
+        f"<span class='sv-pill'>DATA SOURCE · {DATA_SOURCE.upper()}</span> "
+        f"<span class='sv-pill'>RETRIEVED · {datetime.now().strftime('%d %b %Y · %H:%M')}</span>",
+        unsafe_allow_html=True,
+    )
+    dashboard_view = segmented_choice(
+        "Dashboard section", ["Overview", "Index performance", "Market heatmap"],
+        "Overview", "sv_dashboard_view",
+    )
 
     snapshot_names = get_dashboard_index_preferences()
     if dashboard_view == "Overview":
@@ -3860,11 +3854,6 @@ if page == "Market Dashboard":
                 if _at_pin_limit:
                     st.caption("All eight homepage slots are in use. Remove an index above before adding another.")
     elif dashboard_view == "Index performance":
-        page_header(
-            "MARKET INTELLIGENCE / INDICES",
-            "Index performance",
-            "Compare selected indices across time. Use the index browser below to discover and pin benchmarks.",
-        )
         render_market_performance_comparison()
         with st.expander("Browse indices and manage dashboard pins", expanded=False):
             # Reference-style Market indices screen: region tabs, search, category
@@ -4009,74 +3998,6 @@ if page == "Market Dashboard":
                 _render_market_index_group(_visible_indexes, "Key indices")
             else:
                 _render_market_index_group(_visible_indexes, "Sector-based indices")
-        with st.expander("Additional historical index details", expanded=False):
-            panel("Index performance explorer", "Compare historical returns across supported indices.")
-            category_options_list = ["All categories"] + list(INDEX_CATALOG.keys())
-            category = st.selectbox("Index category", category_options_list, key="dashboard_index_category")
-            if category == "All categories":
-                category_options = [name for group in INDEX_CATALOG.values() for name in group]
-            else:
-                category_options = list(INDEX_CATALOG[category].keys())
-            saved_pick = st.session_state.get("sv_dashboard_index_pick", [])
-            defaults = [name for name in saved_pick if name in category_options][:3]
-            if not defaults:
-                defaults = [name for name in ["NIFTY 50", "NIFTY BANK", "NIFTY IT"] if name in category_options] or category_options[:2]
-            _historical_compare_key = "dashboard_indexes_" + _slug(category)
-            _historical_widget_value = st.session_state.get(_historical_compare_key)
-            if isinstance(_historical_widget_value, list) and len(_historical_widget_value) > 3:
-                st.session_state[_historical_compare_key] = _historical_widget_value[:3]
-            selected_indexes = st.multiselect(
-                "Search and select up to 3 indices", options=category_options, default=defaults,
-                max_selections=3,
-                key=_historical_compare_key,
-            )
-            st.session_state["sv_dashboard_index_pick"] = selected_indexes
-            period_choice = segmented_choice(
-                "History range", ["1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom"],
-                "1Y", "dashboard_index_period_preset",
-            )
-            period_map = {"1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "3Y": "3y", "5Y": "5y", "All": "max", "Custom": "max"}
-            custom_range = None
-            if period_choice == "Custom":
-                custom_range = st.date_input(
-                    "Custom date range", value=(datetime.now().date().replace(year=datetime.now().year - 1), datetime.now().date()),
-                    key="dashboard_index_custom_dates",
-                )
-            series: dict[str, pd.Series] = {}
-            rows = []
-            for name in selected_indexes:
-                ticker = next((items[name] for items in INDEX_CATALOG.values() if name in items), None)
-                frame = get_history(ticker, period_map[period_choice]) if ticker else pd.DataFrame()
-                if period_choice == "Custom" and isinstance(custom_range, tuple) and len(custom_range) == 2:
-                    start_date, end_date = custom_range
-                    idx_dates = pd.to_datetime(frame.index).date if not frame.empty else []
-                    if not frame.empty:
-                        frame = frame.loc[(idx_dates >= start_date) & (idx_dates <= end_date)]
-                if not frame.empty:
-                    series[name] = frame.Close / frame.Close.iloc[0] * 100
-                    rows.append({
-                        "Index": name,
-                        "Latest value": float(frame.Close.iloc[-1]),
-                        "Period return": float(frame.Close.iloc[-1] / frame.Close.iloc[0] - 1),
-                        "Latest observation": pd.Timestamp(frame.index[-1]).strftime("%d %b %Y"),
-                        "Data symbol": ticker,
-                    })
-            if series:
-                render_chart(line_chart(series, f"Normalized index performance · {period_choice} · first observation = 100", "Index"), width="stretch")
-                summary = pd.DataFrame(rows).sort_values("Period return", ascending=False)
-                st.dataframe(summary, width="stretch", hide_index=True, column_config={
-                    "Latest value": st.column_config.NumberColumn(format="localized"),
-                    "Period return": st.column_config.NumberColumn(format="%.2%"),
-                })
-                export_csv(summary, "stockvision_index_comparison.csv", "Export index comparison")
-            else:
-                st.warning("No observations were returned for the selected indices and period. Some index codes may not be available from Yahoo Finance.")
-            st.caption(
-                "Yahoo Finance index symbols are not a complete NSE index feed. NIFTY INDIA DEFENCE is shown as the MODEFENCE.NS ETF proxy, "
-                "not the official index level. Check the source symbol before interpreting proxy performance."
-            )
-
-
     elif dashboard_view == "Market heatmap":
         panel("Market heatmap", "Choose a supported index or saved watchlist. All fetched constituents stay in the map; missing quotes appear as neutral tiles.")
         source_mode = segmented_choice("Heatmap source", ["Selected index", "My watchlist"], "Selected index", "market_heatmap_source")
