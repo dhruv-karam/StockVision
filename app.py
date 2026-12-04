@@ -26,6 +26,7 @@ import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
 import ml_model
+from ui_compat import get_native_dataframe_api
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 
@@ -43,7 +44,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.28.2"
+APP_VERSION = "4.28.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -1253,13 +1254,6 @@ def toggle_dashboard_index_pin(name: str) -> tuple[bool, str]:
     return True, f"{name} pinned to the dashboard."
 
 
-def move_dashboard_index_pin(position: int, direction: int) -> None:
-    """Move a pinned index one place up (-1) or down (+1), persisting its order."""
-    pinned = get_dashboard_index_preferences()
-    target = position + direction
-    if 0 <= position < len(pinned) and 0 <= target < len(pinned):
-        pinned[position], pinned[target] = pinned[target], pinned[position]
-        save_dashboard_index_preferences(pinned)
 
 if "sv_display_unit" not in st.session_state:
     st.session_state.sv_display_unit = get_display_unit()
@@ -1383,16 +1377,6 @@ def partner_latest_ohlcv(symbol: str) -> dict[str, Any]:
     return data if isinstance(data, dict) and data.get("tradeDate") else {}
 
 
-def partner_shareholding(symbol: str) -> tuple[dict[str, Any], pd.DataFrame, str]:
-    record = partner_company_records(symbol)
-    isin = str(record.get("isin", "")).strip()
-    if not isin:
-        return {}, pd.DataFrame(), ""
-    latest = partner_api_get("stocks/promoter/latest", json.dumps({"isin": isin}))
-    history_data = partner_api_get("stocks/promoter/history", json.dumps({"isin": isin, "limit": 40}))
-    items = history_data.get("items", []) if isinstance(history_data, dict) else []
-    history = pd.DataFrame([row for row in items if isinstance(row, dict)]) if isinstance(items, list) else pd.DataFrame()
-    return latest, history, isin
 
 
 def partner_corporate_actions(symbol: str, action_type: str) -> list[dict[str, Any]]:
@@ -1978,18 +1962,6 @@ def statement_period_frame(frame: pd.DataFrame, names: dict[str, list[str]]) -> 
     return result / 10_000_000
 
 
-def statement_bar_chart(frame: pd.DataFrame, metric: str, title: str) -> go.Figure | None:
-    series = statement_row(frame, [metric])
-    if series is None or series.dropna().empty:
-        return None
-    values = series.dropna().sort_index()
-    x_labels = [pd.Timestamp(x).strftime("%b %y") for x in values.index]
-    unit = "Cr"
-    scale = 1.0 if str(frame.attrs.get("amount_unit", "")).strip().lower() == "cr" else 10_000_000.0
-    scaled = values.values / scale
-    fig = go.Figure(go.Bar(x=x_labels, y=scaled, text=[f"{v:,.2f}" for v in scaled], textposition="outside"))
-    fig.update_layout(title=title, yaxis_title=f"INR {unit}", showlegend=False)
-    return chart_layout(fig, 300, legend=False)
 
 
 
@@ -2537,16 +2509,19 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
 
 
 # Round numeric table values for presentation only; calculations keep full precision.
-# Do not monkey-patch st.dataframe: Streamlit reruns the script in the same process,
-# so capturing a previously wrapped st.dataframe causes wrappers to call each other
-# recursively on later reruns. This local helper always calls Streamlit's real API.
+# Streamlit exposes the top-level command as st._main.dataframe. Resolve that
+# native DeltaGenerator method directly: a previous app version may have left a
+# monkey-patched st.dataframe alias in the long-lived Streamlit process. Calling
+# the module alias would then re-enter the old wrapper and recurse indefinitely.
+_NATIVE_ST_DATAFRAME = get_native_dataframe_api(st)
+
 def sv_dataframe(data: Any, *args: Any, **kwargs: Any) -> Any:
     if isinstance(data, pd.DataFrame):
         data = data.copy()
         numeric_columns = data.select_dtypes(include=[np.number]).columns
         if len(numeric_columns):
             data[numeric_columns] = data[numeric_columns].round(2)
-    return st.dataframe(data, *args, **kwargs)
+    return _NATIVE_ST_DATAFRAME(data, *args, **kwargs)
 
 
 def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.Figure:
@@ -2818,38 +2793,6 @@ def prepare_chart_bars(frame: pd.DataFrame) -> pd.DataFrame:
     return clean_ohlcv_frame(frame)
 
 
-def candle_chart(frame: pd.DataFrame, title: str = "Price action", overlays: bool = True) -> go.Figure:
-    data = add_indicators(prepare_chart_bars(frame))
-    fig = go.Figure()
-    if data.empty:
-        fig.update_layout(title=title)
-        return chart_layout(fig, 480)
-    period_ms = candlestick_period_ms(data.index)
-    fig.add_trace(go.Candlestick(
-        x=data.index, open=data.Open, high=data.High, low=data.Low, close=data.Close,
-        name="OHLC", whiskerwidth=0.5,
-        increasing_line_color=C["green"], decreasing_line_color=C["red"],
-        increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
-        uid="stockvision-main-ohlc",
-    ))
-    if overlays:
-        for column, label, color in [
-            ("SMA20", "SMA 20", C["gold"]),
-            ("SMA50", "SMA 50", C["blue"]),
-            ("SMA200", "SMA 200", C["accent"]),
-        ]:
-            if column in data and data[column].notna().any():
-                fig.add_trace(go.Scatter(
-                    x=data.index, y=data[column], name=label, mode="lines",
-                    line=dict(width=1.35, color=color), connectgaps=False,
-                    uid=f"stockvision-{column.lower()}",
-                ))
-    price_range = _dynamic_price_range(np.concatenate([data["Low"].to_numpy(), data["High"].to_numpy()]))
-    fig.update_layout(title=title, xaxis_rangeslider_visible=False)
-    fig.update_xaxes(type="date", rangebreaks=market_chart_rangebreaks(data.index))
-    if price_range:
-        fig.update_yaxes(range=price_range, autorange=False, rangemode="normal")
-    return chart_layout(fig, 480)
 
 
 def technical_chart(
@@ -2910,29 +2853,6 @@ def technical_chart(
     return chart_layout(fig, 650 if show_volume else 540)
 
 
-def line_chart(series_map: dict[str, pd.Series], title: str, ytitle: str | None = None) -> go.Figure:
-    fig = go.Figure()
-    all_values: list[float] = []
-    for name, series in series_map.items():
-        if series is None or series.empty:
-            continue
-        numeric = pd.to_numeric(series, errors="coerce")
-        all_values.extend(numeric.dropna().astype(float).tolist())
-        fig.add_trace(
-            go.Scatter(
-                x=series.index,
-                y=numeric.values,
-                name=name,
-                mode="lines",
-                line=dict(width=2),
-                connectgaps=False,
-            )
-        )
-    fig.update_layout(title=title, yaxis_title=ytitle)
-    price_range = _dynamic_price_range(all_values)
-    if price_range:
-        fig.update_yaxes(range=price_range, autorange=False, rangemode="normal")
-    return chart_layout(fig)
 
 
 
@@ -3045,15 +2965,6 @@ def build_features(frame: pd.DataFrame) -> pd.DataFrame:
     return ml_model.build_features(frame)
 
 
-def run_forecast(
-    frame: pd.DataFrame,
-    horizon: int,
-    model_name: str,
-    news_features: pd.DataFrame | None = None,
-    include_news: bool = False,
-) -> dict[str, Any]:
-    """Compatibility delegate to the separate ML module."""
-    return ml_model.run_forecast(frame, horizon, model_name, news_features, include_news)
 
 
 def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, Any]:
@@ -3061,19 +2972,6 @@ def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, A
     return ml_model.forecast_verdict(result, neutral_band)
 
 
-def combined_forecast_verdict(short_view: dict[str, Any], long_view: dict[str, Any]) -> str:
-    """Summarize agreement between independently validated short/long views."""
-    short_label = short_view["verdict"]
-    long_label = long_view["verdict"]
-    if short_label == "INCONCLUSIVE" and long_label == "INCONCLUSIVE":
-        return "INCONCLUSIVE · neither horizon passed model validation"
-    if short_label == long_label and short_label in {"BULLISH", "BEARISH"}:
-        return f"{short_label} · both horizons agree"
-    if short_label == long_label == "NEUTRAL":
-        return "NEUTRAL · both horizons agree"
-    if short_label != "INCONCLUSIVE" and long_label != "INCONCLUSIVE":
-        return "MIXED · short- and long-term signals differ"
-    return "PARTIAL CONFIRMATION · only one horizon passed model validation"
 
 
 def evaluate_alert(alert: pd.Series, price: float, rsi_value: float | None) -> bool:
