@@ -46,7 +46,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.23.0"
+APP_VERSION = "4.23.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2335,21 +2335,30 @@ def render_financial_metric_charts(
 
 
 def raw_statement_as_crore(frame: pd.DataFrame) -> pd.DataFrame:
-    """Format raw provider statement currency cells as readable ₹ Cr strings."""
+    """Format raw provider statement currency cells as readable ₹ Cr strings.
+
+    Provider statements commonly contain numeric dtypes. Assigning a formatted
+    string into those columns raises a TypeError in newer pandas releases
+    (including pandas 3.x) because silent dtype upcasting is no longer allowed.
+    Convert the display copy to object dtype first and assign by integer position
+    so mixed numeric/text columns and duplicate row labels are handled safely.
+    The source frame is never modified.
+    """
     if frame is None or frame.empty:
         return frame
-    result = frame.copy()
+    result = frame.astype(object).copy()
     amount_unit = str(getattr(frame, "attrs", {}).get("amount_unit", "")).strip().lower()
     scale = 1.0 if amount_unit == "cr" else 10_000_000.0
     non_currency_terms = ("rate", "margin", "ratio", "percent", "percentage", "yield", "per share", "eps", "growth")
-    for row_label in result.index:
+    for row_pos, row_label in enumerate(frame.index):
         label = str(row_label).lower()
         if any(term in label for term in non_currency_terms):
             continue
-        for col in result.columns:
-            value = safe_num(result.loc[row_label, col])
+        for col_pos in range(len(frame.columns)):
+            value = safe_num(frame.iloc[row_pos, col_pos])
             if np.isfinite(value):
-                result.loc[row_label, col] = f"₹{value / scale:,.2f} Cr"
+                result.iat[row_pos, col_pos] = f"₹{value / scale:,.2f} Cr"
+    result.attrs.update(getattr(frame, "attrs", {}))
     return result
 
 
