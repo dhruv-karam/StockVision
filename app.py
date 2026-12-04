@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
+from html import unescape as html_unescape
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
@@ -46,7 +48,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.25.0"
+APP_VERSION = "4.26.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -739,6 +741,28 @@ def db_init() -> None:
                 setting_key TEXT PRIMARY KEY,
                 setting_value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS forecast_news_archive (
+                article_id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT '',
+                link TEXT NOT NULL DEFAULT '',
+                published_at TEXT NOT NULL,
+                sentiment_score REAL NOT NULL DEFAULT 0,
+                event_tags TEXT NOT NULL DEFAULT '',
+                retrieved_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_forecast_news_symbol_time
+                ON forecast_news_archive(symbol, published_at);
+            CREATE TABLE IF NOT EXISTS forecast_news_polls (
+                symbol TEXT NOT NULL,
+                polled_at TEXT NOT NULL,
+                item_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(symbol, polled_at)
+            );
+            CREATE INDEX IF NOT EXISTS idx_forecast_news_polls_symbol_time
+                ON forecast_news_polls(symbol, polled_at);
             """
         )
         # Ensure a default list exists and migrate legacy single-list entries once.
@@ -1953,16 +1977,30 @@ def pct(value: Any, signed: bool = True) -> str:
         return "—"
 
 
-def fetch_rss_entries(feed_url: str, limit: int = 20) -> list[dict[str, str]]:
-    """Fetch and parse a standard RSS 2.0 feed using Python's standard library.
+def _parse_rss_timestamp(value: str) -> str | None:
+    """Parse an RSS publication date into a normalized UTC ISO timestamp."""
+    raw = str(value or "").strip()
+    if not raw or raw == "Publication date unavailable":
+        return None
+    try:
+        parsed = parsedate_to_datetime(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat()
+    except Exception:
+        try:
+            parsed = pd.to_datetime(raw, utc=True, errors="coerce")
+            return parsed.isoformat() if not pd.isna(parsed) else None
+        except Exception:
+            return None
 
-    This uses Python standard-library XML parsing, keeping the news page
-    independent of an additional RSS package. Only the feed URL constructed by this application is used.
-    """
+
+def fetch_rss_entries(feed_url: str, limit: int = 20) -> list[dict[str, str]]:
+    """Fetch RSS headlines with publication timestamps and stripped summaries."""
     request = Request(
         feed_url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; STOCKVISION-AI/2.0; +https://streamlit.io)"
+            "User-Agent": "Mozilla/5.0 (compatible; STOCKVISION-AI/4.26; +https://streamlit.io)"
         },
     )
     with urlopen(request, timeout=15) as response:
@@ -1976,14 +2014,254 @@ def fetch_rss_entries(feed_url: str, limit: int = 20) -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
     for item in channel.findall("item")[: max(0, int(limit))]:
         source_node = item.find("source")
+        published = (item.findtext("pubDate") or "Publication date unavailable").strip()
+        raw_summary = item.findtext("description") or ""
+        summary = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", html_unescape(raw_summary))).strip()
         entries.append({
             "title": (item.findtext("title") or "Untitled headline").strip(),
+            "summary": summary,
             "link": (item.findtext("link") or "").strip(),
-            "published": (item.findtext("pubDate") or "Publication date unavailable").strip(),
+            "published": published,
+            "published_at": _parse_rss_timestamp(published) or "",
             "source": (source_node.text or "Publisher unavailable").strip()
                 if source_node is not None else "Publisher unavailable",
         })
     return entries
+
+
+FORECAST_NEWS_FEATURES = [
+    "news_sentiment_1d", "news_sentiment_3d", "news_sentiment_7d",
+    "news_volume_3d", "news_volume_7d",
+    "news_positive_share_7d", "news_negative_share_7d",
+    "news_earnings_events_7d", "news_regulatory_events_7d",
+    "news_contract_events_7d", "news_macro_events_7d",
+]
+
+
+def classify_news_event_tags(title: str, summary: str = "") -> list[str]:
+    """Tag broad event themes from timestamped headline/summary text."""
+    text = f"{title or ''} {summary or ''}".lower()
+    terms = {
+        "earnings": ("earnings", "results", "revenue", "profit", "quarterly", "guidance", "ebitda", "margin"),
+        "regulatory": ("sebi", "rbi", "regulator", "regulatory", "investigation", "penalty", "court", "ban", "approval", "policy"),
+        "contract": ("contract", "order win", "wins order", "tender", "partnership", "deal signed", "large order"),
+        "macro": ("inflation", "interest rate", "rate cut", "rate hike", "rupee", "crude oil", "geopolitical", "budget", "federal reserve", "central bank"),
+    }
+    return [tag for tag, phrases in terms.items() if any(phrase in text for phrase in phrases)]
+
+
+def _news_sentiment_score(title: str, summary: str = "") -> float:
+    """Normalize transparent positive/negative keyword counts to [-1, 1]."""
+    label, positive_count, negative_count = classify_news_sentiment(title, summary)
+    total = positive_count + negative_count
+    if total <= 0:
+        return 0.0
+    return float((positive_count - negative_count) / total)
+
+
+def archive_forecast_news(symbol: str, entries: list[dict[str, Any]]) -> int:
+    """Persist timestamped company news so future forecasts can train without look-ahead."""
+    normalized_symbol = str(symbol or "").upper().strip()
+    if not normalized_symbol:
+        return 0
+    retrieved_at = datetime.now(timezone.utc).isoformat()
+    rows = []
+    for entry in entries or []:
+        published_at = _parse_rss_timestamp(entry.get("published_at") or entry.get("published", ""))
+        if not published_at:
+            # Do not invent dates: untimestamped headlines are display-only.
+            continue
+        title = str(entry.get("title") or "Untitled headline").strip()
+        summary = str(entry.get("summary") or "").strip()
+        link = str(entry.get("link") or "").strip()
+        source = str(entry.get("source") or "Publisher unavailable").strip()
+        identity = link or f"{title}|{published_at}"
+        article_id = hashlib.sha256(f"{normalized_symbol}|{identity}".encode("utf-8")).hexdigest()
+        tags = ",".join(classify_news_event_tags(title, summary))
+        rows.append((
+            article_id, normalized_symbol, title, summary, source, link,
+            published_at, _news_sentiment_score(title, summary), tags, retrieved_at,
+        ))
+    if not rows:
+        return 0
+    with db_connection() as con:
+        before = con.total_changes
+        con.executemany(
+            "INSERT OR IGNORE INTO forecast_news_archive "
+            "(article_id,symbol,title,summary,source,link,published_at,sentiment_score,event_tags,retrieved_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+        inserted = con.total_changes - before
+    return int(inserted)
+
+
+def record_forecast_news_poll(symbol: str, item_count: int) -> str:
+    """Record when the news feed was successfully checked, including empty results."""
+    normalized_symbol = str(symbol or "").upper().strip()
+    polled_at = datetime.now(timezone.utc).isoformat()
+    if normalized_symbol:
+        with db_connection() as con:
+            con.execute(
+                "INSERT OR IGNORE INTO forecast_news_polls(symbol,polled_at,item_count) VALUES(?,?,?)",
+                (normalized_symbol, polled_at, int(item_count)),
+            )
+    return polled_at
+
+
+def refresh_forecast_news(symbol: str, company_name: str = "") -> tuple[list[dict[str, Any]], int, str | None]:
+    """Retrieve and archive latest company-specific Google News RSS entries."""
+    base_symbol = str(symbol or "").upper().replace(".NS", "").replace(".BO", "").strip()
+    company = re.sub(r"[^A-Za-z0-9 &.-]", " ", str(company_name or "")).strip()
+    search_terms = f'"{company}" OR "{base_symbol}"' if company else f'"{base_symbol}"'
+    params = urlencode({
+        "q": f"{search_terms} stock India",
+        "hl": "en-IN", "gl": "IN", "ceid": "IN:en",
+    })
+    feed_url = f"https://news.google.com/rss/search?{params}"
+    entries = fetch_rss_entries(feed_url, 40)
+    inserted = archive_forecast_news(symbol, entries)
+    record_forecast_news_poll(symbol, len(entries))
+    return entries, inserted, None
+
+
+def load_forecast_news_archive(symbol: str, limit: int = 5000) -> list[dict[str, Any]]:
+    with db_connection() as con:
+        rows = con.execute(
+            "SELECT title,summary,source,link,published_at,sentiment_score,event_tags,retrieved_at "
+            "FROM forecast_news_archive WHERE symbol=? ORDER BY published_at DESC LIMIT ?",
+            (str(symbol or "").upper().strip(), int(limit)),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def load_forecast_news_polls(symbol: str, limit: int = 5000) -> list[str]:
+    with db_connection() as con:
+        rows = con.execute(
+            "SELECT polled_at FROM forecast_news_polls WHERE symbol=? ORDER BY polled_at DESC LIMIT ?",
+            (str(symbol or "").upper().strip(), int(limit)),
+        ).fetchall()
+    return [str(row[0]) for row in reversed(rows)]
+
+
+def build_news_feature_frame(
+    price_index: Any,
+    articles: list[dict[str, Any]],
+    poll_times: list[str],
+) -> pd.DataFrame:
+    """Build point-in-time news features; only sessions with a post-close feed poll are covered."""
+    index = pd.DatetimeIndex(pd.to_datetime(price_index, errors="coerce"))
+    output = pd.DataFrame(index=index, columns=FORECAST_NEWS_FEATURES + ["news_coverage"], dtype=float)
+    output.loc[:, :] = np.nan
+    parsed_articles: list[tuple[pd.Timestamp, pd.Timestamp, float, set[str]]] = []
+    for article in articles or []:
+        stamp = pd.to_datetime(article.get("published_at"), utc=True, errors="coerce")
+        retrieved = pd.to_datetime(article.get("retrieved_at"), utc=True, errors="coerce")
+        # Both publication time and first-seen time are required. This prevents
+        # a feed item added late from leaking backwards into an earlier backtest.
+        if pd.isna(stamp) or pd.isna(retrieved):
+            continue
+        score = safe_num(article.get("sentiment_score"))
+        if not np.isfinite(score):
+            score = _news_sentiment_score(article.get("title", ""), article.get("summary", ""))
+        tags = set(str(article.get("event_tags") or "").split(","))
+        parsed_articles.append((stamp, retrieved, float(np.clip(score, -1, 1)), tags))
+    parsed_articles.sort(key=lambda item: item[0])
+    parsed_polls = sorted(
+        stamp for stamp in (pd.to_datetime(value, utc=True, errors="coerce") for value in (poll_times or []))
+        if not pd.isna(stamp)
+    )
+    if not parsed_polls:
+        return output
+
+    for row_pos, stamp in enumerate(index):
+        if pd.isna(stamp):
+            continue
+        local_stamp = pd.Timestamp(stamp)
+        if local_stamp.tzinfo is None:
+            local_stamp = local_stamp.tz_localize("Asia/Kolkata")
+        else:
+            local_stamp = local_stamp.tz_convert("Asia/Kolkata")
+        session_close_utc = (local_stamp.normalize() + pd.Timedelta(hours=15, minutes=30)).tz_convert("UTC")
+        # A news poll must already have happened by this session's close.
+        # A post-close poll is intentionally usable only for a later session.
+        covered = any(pd.Timedelta(0) <= (session_close_utc - poll) <= pd.Timedelta(days=4) for poll in parsed_polls)
+        if not covered:
+            continue
+        relevant = []
+        for published, first_seen, score, tags in parsed_articles:
+            age_days = (session_close_utc - published).total_seconds() / 86400.0
+            available_at_close = first_seen <= session_close_utc and published <= session_close_utc
+            if available_at_close and 0 <= age_days <= 7:
+                relevant.append((age_days, score, tags))
+        row_values: dict[str, float] = {name: 0.0 for name in FORECAST_NEWS_FEATURES}
+        for window, feature in [(1, "news_sentiment_1d"), (3, "news_sentiment_3d"), (7, "news_sentiment_7d")]:
+            window_items = [item for item in relevant if item[0] <= window]
+            if window_items:
+                weights = np.asarray([math.exp(-age / 2.5) for age, _, _ in window_items], dtype=float)
+                scores = np.asarray([score for _, score, _ in window_items], dtype=float)
+                row_values[feature] = float(np.average(scores, weights=weights)) if weights.sum() else 0.0
+        recent3 = [item for item in relevant if item[0] <= 3]
+        recent7 = [item for item in relevant if item[0] <= 7]
+        row_values["news_volume_3d"] = float(len(recent3))
+        row_values["news_volume_7d"] = float(len(recent7))
+        if recent7:
+            scores7 = [score for _, score, _ in recent7]
+            row_values["news_positive_share_7d"] = float(np.mean(np.asarray(scores7) > 0))
+            row_values["news_negative_share_7d"] = float(np.mean(np.asarray(scores7) < 0))
+            row_values["news_earnings_events_7d"] = float(sum("earnings" in tags for _, _, tags in recent7))
+            row_values["news_regulatory_events_7d"] = float(sum("regulatory" in tags for _, _, tags in recent7))
+            row_values["news_contract_events_7d"] = float(sum("contract" in tags for _, _, tags in recent7))
+            row_values["news_macro_events_7d"] = float(sum("macro" in tags for _, _, tags in recent7))
+        for name, value in row_values.items():
+            output.iat[row_pos, output.columns.get_loc(name)] = value
+        output.iat[row_pos, output.columns.get_loc("news_coverage")] = 1.0
+    return output
+
+
+def summarize_recent_news(articles: list[dict[str, Any]], days: int = 7) -> dict[str, Any]:
+    """Summarize recent archived news for display only; it is not a price adjustment."""
+    now = pd.Timestamp.now(tz="UTC")
+    recent = []
+    for article in articles or []:
+        published = pd.to_datetime(article.get("published_at"), utc=True, errors="coerce")
+        if pd.isna(published) or not (pd.Timedelta(0) <= now - published <= pd.Timedelta(days=days)):
+            continue
+        recent.append(article)
+    scores = [safe_num(item.get("sentiment_score")) for item in recent]
+    scores = [value for value in scores if np.isfinite(value)]
+    average = float(np.mean(scores)) if scores else 0.0
+    label = "Positive" if average > 0.12 else "Negative" if average < -0.12 else "Neutral"
+    return {"count": len(recent), "score": average, "label": label, "articles": recent[:8]}
+
+
+def render_forecast_news_intelligence(symbol: str, news_summary: dict[str, Any] | None = None) -> None:
+    """Show the timestamped company-news context used by the forecasting workflow."""
+    articles = load_forecast_news_archive(symbol)
+    summary = news_summary or summarize_recent_news(articles)
+    st.markdown("### News intelligence")
+    metric_cols = st.columns(3)
+    metric_cols[0].metric("Headlines · last 7 days", f"{summary.get('count', 0):,}")
+    metric_cols[1].metric("7-day sentiment", str(summary.get("label", "Neutral")))
+    metric_cols[2].metric("Sentiment score", f"{summary.get('score', 0.0):+.2f}")
+    st.caption(
+        "News sentiment is derived from timestamped headlines and available RSS summaries. "
+        "It is not converted into a guaranteed price adjustment. The ML model uses news only "
+        "after a point-in-time archive is large enough and news features improve matched holdout tests."
+    )
+    recent = summary.get("articles", [])
+    if recent:
+        with st.expander("Recent timestamped headlines", expanded=False):
+            for article in recent:
+                sentiment, _, _ = classify_news_sentiment(article.get("title", ""), article.get("summary", ""))
+                left, right = st.columns([5, 1])
+                with left:
+                    st.markdown(f"**{article.get('title', 'Untitled headline')}**")
+                    st.caption(f"{article.get('source', 'Publisher unavailable')} · {article.get('published_at', 'Timestamp unavailable')}")
+                    if article.get("link"):
+                        st.markdown(f"[Open original article]({article['link']})")
+                with right:
+                    render_sentiment_badge(sentiment)
 
 
 def short_num(value: Any) -> str:
@@ -2725,14 +3003,40 @@ def build_features(frame: pd.DataFrame) -> pd.DataFrame:
     return data.replace([np.inf, -np.inf], np.nan)
 
 
-def run_forecast(frame: pd.DataFrame, horizon: int, model_name: str) -> dict[str, Any]:
+def run_forecast(
+    frame: pd.DataFrame,
+    horizon: int,
+    model_name: str,
+    news_features: pd.DataFrame | None = None,
+    include_news: bool = False,
+) -> dict[str, Any]:
     data = build_features(frame)
-    features = [
+    # Calculate the forward target on the complete daily price series BEFORE
+    # filtering to sessions with archived news coverage. This preserves the
+    # requested horizon in actual trading bars rather than compressing gaps.
+    data["_original_position"] = np.arange(len(data), dtype=int)
+    data["target"] = data.Close.shift(-horizon) / data.Close - 1
+    price_features = [
         "ret_1", "ret_2", "ret_3", "ret_5", "ret_10", "ret_20",
         "volatility_20", "volume_change", "sma20_gap", "sma50_gap",
         "rsi_scaled", "macd_scaled", "atr_scaled",
     ]
-    data["target"] = data.Close.shift(-horizon) / data.Close - 1
+    features = list(price_features)
+    if news_features is not None:
+        news_aligned = news_features.reindex(data.index)
+        if "news_coverage" not in news_aligned.columns:
+            raise ValueError("News feature coverage flag is missing.")
+        covered_mask = pd.to_numeric(news_aligned["news_coverage"], errors="coerce").fillna(0).gt(0)
+        data = data.loc[covered_mask].copy()
+        news_aligned = news_aligned.loc[covered_mask]
+        for column in FORECAST_NEWS_FEATURES + ["news_coverage"]:
+            if column in news_aligned.columns:
+                data[column] = news_aligned[column].to_numpy()
+        if include_news:
+            features.extend(FORECAST_NEWS_FEATURES)
+    elif include_news:
+        raise ValueError("News inputs were requested but no timestamped news feature frame was supplied.")
+
     clean = data.dropna(subset=features + ["target"]).copy()
     if len(clean) < max(200, horizon + 180):
         raise ValueError(
@@ -2741,14 +3045,21 @@ def run_forecast(frame: pd.DataFrame, horizon: int, model_name: str) -> dict[str
         )
 
     split = int(len(clean) * 0.8)
-    train_end = split - horizon
-    if train_end < 120 or len(clean) - split < 25:
+    if split >= len(clean):
+        raise ValueError("Not enough observations for a chronological holdout.")
+    test_start_position = int(clean["_original_position"].iloc[split])
+    # Purge training rows whose forward target windows could overlap the first
+    # holdout date. The gap is measured in original trading bars even when the
+    # news archive has missing coverage sessions.
+    train = clean.loc[clean["_original_position"] < (test_start_position - horizon)]
+    test = clean.iloc[split:]
+    if len(train) < 120 or len(test) < 25:
         raise ValueError("Not enough observations after the chronological purge gap.")
 
-    x_train = clean[features].iloc[:train_end]
-    y_train = clean.target.iloc[:train_end]
-    x_test = clean[features].iloc[split:]
-    y_test = clean.target.iloc[split:]
+    x_train = train[features]
+    y_train = train.target
+    x_test = test[features]
+    y_test = test.target
 
     models = {
         "Random Forest": RandomForestRegressor(
@@ -2805,6 +3116,8 @@ def run_forecast(frame: pd.DataFrame, horizon: int, model_name: str) -> dict[str
         "test_count": int(len(y_test)),
         "importance": importance,
         "features": features,
+        "news_used": bool(include_news),
+        "news_coverage_sessions": int(len(clean)) if news_features is not None else 0,
     }
 
 
@@ -2892,23 +3205,111 @@ def position_size(capital: float, risk_percent: float, entry: float, stop: float
 
 
 # ---------------------- RESEARCH / DISPLAY HELPERS ---------------------------
-def choose_best_forecast(frame: pd.DataFrame, horizon: int) -> dict[str, Any]:
-    """Select an estimator internally using chronological holdout MAE, then direction accuracy."""
+def choose_best_forecast(
+    frame: pd.DataFrame,
+    horizon: int,
+    news_features: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Select a model by chronological holdout tests; use news only when it adds measurable value."""
     candidates = ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"]
-    tested: list[dict[str, Any]] = []
-    errors: list[str] = []
-    for name in candidates:
-        try:
-            result = run_forecast(frame, horizon, name)
-            result["selected_model"] = name
-            tested.append(result)
-        except Exception as exc:
-            errors.append(f"{name}: {exc}")
-    if not tested:
-        raise ValueError("No forecasting model could be validated. " + "; ".join(errors[:2]))
-    # A model must beat the no-change benchmark where possible. If none beats it,
-    # keep the lowest-error model but mark its verdict as inconclusive.
-    return min(tested, key=lambda r: (r["mae"] >= r["baseline_mae"], r["mae"], -r["directional_accuracy"]))
+
+    def select_candidate(
+        aligned_news: pd.DataFrame | None = None,
+        use_news: bool = False,
+    ) -> dict[str, Any]:
+        tested: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for name in candidates:
+            try:
+                result = run_forecast(
+                    frame, horizon, name,
+                    news_features=aligned_news,
+                    include_news=use_news,
+                )
+                result["selected_model"] = name
+                tested.append(result)
+            except Exception as exc:
+                errors.append(f"{name}: {exc}")
+        if not tested:
+            raise ValueError("No forecasting model could be validated. " + "; ".join(errors[:2]))
+        return min(
+            tested,
+            key=lambda result: (
+                result["mae"] >= result["baseline_mae"],
+                result["mae"],
+                -result["directional_accuracy"],
+            ),
+        )
+
+    # Price/technical model remains the dependable fallback.
+    baseline = select_candidate()
+    baseline["news_used"] = False
+    baseline["news_model_status"] = "News archive is not yet sufficient; this forecast uses price and technical features only."
+    if news_features is None or news_features.empty:
+        return baseline
+
+    aligned = news_features.reindex(pd.DatetimeIndex(frame.index))
+    coverage = pd.to_numeric(aligned.get("news_coverage"), errors="coerce").fillna(0).gt(0)
+    covered_sessions = int(coverage.sum())
+    active_sessions = int(
+        (coverage & pd.to_numeric(aligned.get("news_volume_7d"), errors="coerce").fillna(0).gt(0)).sum()
+    ) if "news_volume_7d" in aligned else 0
+    latest_is_covered = bool(coverage.iloc[-1]) if len(coverage) else False
+    minimum_sessions = max(
+        200,
+        int(horizon) + 180,
+        int(math.ceil((120 + int(horizon)) / 0.8)),
+    )
+    minimum_active_sessions = 20
+    if covered_sessions < minimum_sessions or active_sessions < minimum_active_sessions or not latest_is_covered:
+        baseline["news_coverage_sessions"] = covered_sessions
+        baseline["news_active_sessions"] = active_sessions
+        baseline["news_model_status"] = (
+            f"News model learning phase: {covered_sessions}/{minimum_sessions} timestamp-covered sessions "
+            f"and {active_sessions}/{minimum_active_sessions} sessions with news. "
+            "Forecast remains price/technical-only until sufficient point-in-time history is available."
+        )
+        return baseline
+
+    # Compare price-only and price+news versions of the already-selected
+    # estimator on the exact same chronological, news-covered sample. Keeping
+    # the estimator fixed avoids selecting whichever of many models happens
+    # to win on one holdout by chance.
+    selected_name = baseline["selected_model"]
+    try:
+        matched_price = run_forecast(
+            frame, horizon, selected_name,
+            news_features=aligned, include_news=False,
+        )
+        news_candidate = run_forecast(
+            frame, horizon, selected_name,
+            news_features=aligned, include_news=True,
+        )
+    except Exception as exc:
+        baseline["news_model_status"] = f"News features are archived, but the matched news comparison could not be completed: {exc}"
+        return baseline
+
+    mae_improved = news_candidate["mae"] < matched_price["mae"] * 0.995
+    direction_not_worse = news_candidate["directional_accuracy"] >= matched_price["directional_accuracy"] - 0.01
+    if mae_improved and direction_not_worse and news_candidate["mae"] < news_candidate["baseline_mae"]:
+        news_candidate["selected_model"] = selected_name
+        news_candidate["news_used"] = True
+        news_candidate["news_coverage_sessions"] = covered_sessions
+        news_candidate["news_active_sessions"] = active_sessions
+        news_candidate["news_model_status"] = (
+            "Timestamped news features improved matched holdout MAE by "
+            f"{(matched_price['mae'] - news_candidate['mae']) / max(matched_price['mae'], 1e-12):.1%}; "
+            "directional accuracy did not materially deteriorate."
+        )
+        return news_candidate
+
+    baseline["news_coverage_sessions"] = covered_sessions
+    baseline["news_active_sessions"] = active_sessions
+    baseline["news_model_status"] = (
+        "News history was sufficient to test, but it did not improve matched holdout performance. "
+        "The price/technical model was retained."
+    )
+    return baseline
 
 
 def estimate_long_term_scenarios(info: dict[str, Any], spot: float, history: pd.DataFrame) -> tuple[dict[int, dict[str, float]], list[str]]:
@@ -3245,8 +3646,18 @@ def render_research_forecasting(symbol: str) -> None:
     st.caption("The application selects the strongest candidate using chronological holdout tests. No manual estimator or entry price is required.")
 
     horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
+    news_features = None
+    if daily is not None and not daily.empty:
+        try:
+            news_features = build_news_feature_frame(
+                daily.index,
+                load_forecast_news_archive(symbol),
+                load_forecast_news_polls(symbol),
+            )
+        except Exception:
+            news_features = None
     latest_daily_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
-    forecast_key = f"{symbol}|{latest_daily_stamp}|research-inline-auto-v4.12"
+    forecast_key = f"{symbol}|{latest_daily_stamp}|research-inline-news-v4.26"
 
     # Automatic, session-cached forecast: run when a stock/data snapshot is first
     # opened, not on every Streamlit rerun. Keep results for previously viewed
@@ -3269,7 +3680,7 @@ def render_research_forecasting(symbol: str) -> None:
                     warnings_list.append("Intraday forecast unavailable: not enough recent 5-minute candles.")
                 for label, horizon in horizons.items():
                     try:
-                        results[label] = choose_best_forecast(daily, horizon)
+                        results[label] = choose_best_forecast(daily, horizon, news_features=news_features)
                     except Exception as exc:
                         results[label] = None
                         warnings_list.append(f"{label} forecast unavailable: {exc}")
@@ -3385,6 +3796,7 @@ def render_research_forecasting(symbol: str) -> None:
                 cols[1].metric("Baseline MAE", pct(result["baseline_mae"], False))
                 cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
                 cols[3].metric("Holdout observations", f"{result['test_count']:,}")
+                st.caption(result.get("news_model_status", "Price/technical-only forecast."))
         if saved.get("warnings"):
             with st.expander("Forecast data availability"):
                 for warning_text in saved["warnings"]:
@@ -4938,7 +5350,7 @@ elif page == "Company Comparison":
 # 6. AI FORECASTING
 # =============================================================================
 elif page == "AI Forecasting":
-    page_header("QUANT RESEARCH / MACHINE LEARNING", "AI forecasting", "Intraday outlook, 1/3/6-month targets and automatically estimated 1/3/5-year scenarios.")
+    page_header("QUANT RESEARCH / MACHINE LEARNING", "AI forecasting", "Price, technical and timestamped news signals for 1/3/6-month forecasts, with 1/3/5-year heuristic scenarios.")
     symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
     daily = fetch_or_warn(symbol, "10y") if symbol else None
     intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
@@ -4952,12 +5364,26 @@ elif page == "AI Forecasting":
     st.caption("The application selects the strongest candidate using chronological holdout tests. No manual estimator or entry price is required.")
 
     horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
-    forecast_key = f"{symbol}|auto-v4.2"
+    latest_forecast_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
+    forecast_key = f"{symbol}|{latest_forecast_stamp}|news-aware-v4.26"
     if daily is not None and st.button("Run complete AI forecast", type="primary", key="run_complete_forecast_v42"):
         try:
             results: dict[str, Any] = {}
             warnings_list: list[str] = []
-            with st.spinner("Testing forecast models against historical holdout data…"):
+            news_refresh_note = ""
+            with st.spinner("Collecting timestamped company news and testing forecast models…"):
+                try:
+                    company_info_for_news = get_company_info(symbol)
+                    company_name_for_news = str(company_info_for_news.get("longName") or company_info_for_news.get("shortName") or "")
+                    news_entries, inserted_news, _ = refresh_forecast_news(symbol, company_name_for_news)
+                    news_refresh_note = f"Retrieved {len(news_entries)} headlines; archived {inserted_news} new timestamped articles."
+                except Exception as news_exc:
+                    warnings_list.append(f"News feed refresh failed: {news_exc}")
+                    news_refresh_note = "News feed refresh failed; previously archived news will be used if available."
+                archived_news = load_forecast_news_archive(symbol)
+                archived_polls = load_forecast_news_polls(symbol)
+                news_features = build_news_feature_frame(daily.index, archived_news, archived_polls)
+                news_summary = summarize_recent_news(archived_news)
                 if not intraday.empty and len(intraday) >= 350:
                     try:
                         results["Intraday"] = choose_best_forecast(intraday, 12)
@@ -4967,8 +5393,11 @@ elif page == "AI Forecasting":
                 else:
                     results["Intraday"] = None
                 for label, horizon in horizons.items():
-                    results[label] = choose_best_forecast(daily, horizon)
-            st.session_state["sv_ai_forecast_v42"] = {"key": forecast_key, "results": results, "warnings": warnings_list}
+                    results[label] = choose_best_forecast(daily, horizon, news_features=news_features)
+            st.session_state["sv_ai_forecast_v42"] = {
+                "key": forecast_key, "results": results, "warnings": warnings_list,
+                "news_summary": news_summary, "news_refresh_note": news_refresh_note,
+            }
             st.toast("Forecast calculations completed", icon="✅")
         except Exception as exc:
             st.session_state.pop("sv_ai_forecast_v42", None)
@@ -4987,6 +5416,16 @@ elif page == "AI Forecasting":
                 ("6 Months", results["6 Months"], .03),
             ] if result
         }
+        st.markdown("---")
+        render_forecast_news_intelligence(symbol, saved.get("news_summary"))
+        news_results = [results.get(label) for label in ["1 Month", "3 Months", "6 Months"] if results.get(label)]
+        news_used_labels = [label for label in ["1 Month", "3 Months", "6 Months"] if results.get(label, {}).get("news_used")]
+        if news_used_labels:
+            st.success("Timestamped news features are active in: " + ", ".join(news_used_labels) + ".")
+        elif news_results:
+            st.info(news_results[0].get("news_model_status", "News is being collected; forecasts currently use price and technical features only."))
+        if saved.get("news_refresh_note"):
+            st.caption(saved["news_refresh_note"])
         st.markdown("---")
         st.markdown("### Overall forecast verdict")
         for label in ["Intraday", "1 Month", "3 Months", "6 Months"]:
@@ -5068,6 +5507,10 @@ elif page == "AI Forecasting":
                 cols[1].metric("Baseline MAE", pct(result["baseline_mae"], False))
                 cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
                 cols[3].metric("Holdout observations", f"{result['test_count']:,}")
+                st.caption(
+                    ("News features were included in this model. " if result.get("news_used") else "News features were not included in this model. ")
+                    + result.get("news_model_status", "Price/technical-only fallback.")
+                )
     elif saved and saved.get("key") != forecast_key:
         st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
 
