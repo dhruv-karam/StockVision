@@ -48,7 +48,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.27.0"
+APP_VERSION = "4.26.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -596,7 +596,7 @@ input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
 .sv-sentiment.positive {{color:#75dfb7;background:rgba(50,181,141,.13);border-color:rgba(50,181,141,.28);}}
 .sv-sentiment.neutral {{color:#bac5d2;background:rgba(145,160,180,.12);border-color:rgba(145,160,180,.24);}}
 .sv-sentiment.negative {{color:#f28b98;background:rgba(239,119,125,.13);border-color:rgba(239,119,125,.28);}}
-.sv-financial-chart-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:8px 10px 2px;min-height:350px;}}
+.sv-financial-chart-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:8px 10px 2px;min-height:250px;}}
 .sv-under-development {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:14px;padding:26px 24px;text-align:center;max-width:680px;margin:22px auto;}}
 .sv-under-development .title {{font-size:1.05rem;font-weight:850;color:var(--sv-text);}}
 .sv-under-development .note {{font-size:.78rem;color:var(--sv-muted);margin-top:7px;}}
@@ -641,28 +641,6 @@ div[class*="st-key-sv_market_pin_move_"] button,div[class*="st-key-sv_market_pin
 
 .sv-compare-heading {{margin-bottom:8px;}}
 .sv-market-ticker-fixed .sv-ticker-item {{min-width:245px;}}
-
-.sv-forecast-kpi {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:13px 15px;min-height:88px;box-sizing:border-box;}}
-.sv-forecast-kpi-label {{font-size:.68rem;color:var(--sv-muted);font-weight:750;letter-spacing:.035em;text-transform:uppercase;}}
-.sv-forecast-kpi-value {{font-family:'DM Mono',monospace;font-size:1.38rem;color:var(--sv-text);font-weight:800;line-height:1.25;margin-top:8px;}}
-.sv-forecast-kpi-note {{font-size:.72rem;color:var(--sv-muted);margin-top:5px;line-height:1.45;}}
-.sv-forecast-section-label {{font-size:.7rem;color:var(--sv-muted);font-weight:800;letter-spacing:.08em;text-transform:uppercase;}}
-.sv-forecast-target-value {{font-family:'DM Mono',monospace;font-size:1.5rem;font-weight:850;color:var(--sv-text);line-height:1.25;margin:8px 0 5px;}}
-.sv-scenario-row {{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--sv-border);}}
-/* Fixed-width, horizontally scrollable period selectors. */
-div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"],
-div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"],
-div[class*="st-key-sv_tech_ma_type_"] [data-testid="stSegmentedControl"],
-div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"],
-div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] {{
- width:max-content!important;max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
-}}
-div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"] button {{flex:0 0 138px!important;width:138px!important;min-width:138px!important;height:36px!important;}}
-div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;height:36px!important;}}
-div[class*="st-key-sv_tech_ma_type_"] [data-testid="stSegmentedControl"] button {{flex:0 0 132px!important;width:132px!important;min-width:132px!important;height:38px!important;}}
-div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button,
-div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 88px!important;width:88px!important;min-width:88px!important;height:38px!important;}}
-
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
 .sv-brand span {{ color:var(--sv-accent); }}
@@ -1754,46 +1732,6 @@ def selected_period_return(frame: pd.DataFrame, period_label: str, previous_clos
     return float(last / base - 1) if np.isfinite(base) and base > 0 else np.nan
 
 
-def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
-    """Calculate the true cumulative return for the selected heatmap lookback.
-
-    Period boundaries are anchored to the latest observation rather than assuming
-    that the first row of a provider response is exactly one month/year old. This
-    keeps 1Y colours and the legend tied to a full-year return, not a recent daily move.
-    """
-    if close_series is None or close_series.empty:
-        return np.nan
-    series = pd.to_numeric(close_series, errors="coerce").dropna().sort_index()
-    series = series[np.isfinite(series.to_numpy(dtype=float)) & (series > 0)]
-    if len(series) < 2:
-        return np.nan
-    idx = pd.DatetimeIndex(pd.to_datetime(series.index, errors="coerce"))
-    if idx.tz is not None:
-        idx = idx.tz_localize(None)
-    series.index = idx
-    series = series.loc[~series.index.isna()].sort_index()
-    if len(series) < 2:
-        return np.nan
-    if period_label == "1D":
-        base = safe_num(series.iloc[-2])
-    else:
-        offsets = {
-            "1W": pd.offsets.BDay(5),
-            "1M": pd.DateOffset(months=1),
-            "3M": pd.DateOffset(months=3),
-            "6M": pd.DateOffset(months=6),
-            "1Y": pd.DateOffset(years=1),
-        }
-        offset = offsets.get(period_label)
-        if offset is None:
-            return np.nan
-        target_date = pd.Timestamp(series.index[-1]) - offset
-        eligible = series.loc[series.index <= target_date]
-        base = safe_num(eligible.iloc[-1] if not eligible.empty else series.iloc[0])
-    last = safe_num(series.iloc[-1])
-    return float(last / base - 1.0) if np.isfinite(base) and base > 0 and np.isfinite(last) else np.nan
-
-
 def add_intraday_gap_breaks(frame: pd.DataFrame, max_gap_minutes: int = 45) -> pd.DataFrame:
     """Insert NaN separators for unusually long intraday gaps within one session."""
     if frame is None or frame.empty or len(frame) < 3:
@@ -2664,7 +2602,7 @@ def render_financial_metric_charts(
     *,
     currency: bool = True,
     key_prefix: str = "financial",
-    chart_height: int = 340,
+    chart_height: int = 245,
     columns_count: int = 2,
 ) -> None:
     """Render every available financial metric as a compact chart card."""
@@ -3533,89 +3471,13 @@ def recommendation_for_stock(frame: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def estimate_target_timeline_months(
-    frame: pd.DataFrame,
-    recommendation: dict[str, Any],
-    symbol: str = "",
-) -> dict[str, Any]:
-    """Estimate target timing from a validated 12-month ML forecast trajectory.
-
-    The endpoint forecast is interpolated on a compounded log-return path. A
-    timeline is withheld unless the 12-month model beats the zero-return MAE
-    baseline, directional accuracy exceeds 50%, and its direction reaches the
-    recommendation target within the modelled horizon.
-    """
-    if frame is None or frame.empty or len(frame) < 450:
-        return {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-    spot = safe_num(recommendation.get("spot"))
-    target = safe_num(recommendation.get("target"))
-    if not (np.isfinite(spot) and spot > 0 and np.isfinite(target) and target > 0) or math.isclose(spot, target):
-        return {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-    cache = st.session_state.setdefault("sv_recommendation_timeline_cache", {})
-    last_stamp = pd.Timestamp(frame.index[-1]).isoformat()
-    cache_key = f"{symbol}|{last_stamp}|{spot:.4f}|{target:.4f}"
-    if cache_key in cache:
-        return cache[cache_key]
-
-    news_features = None
-    if symbol:
-        try:
-            news_features = build_news_feature_frame(
-                frame.index,
-                load_forecast_news_archive(symbol),
-                load_forecast_news_polls(symbol),
-            )
-        except Exception:
-            news_features = None
-    try:
-        model_result = choose_best_forecast(frame, 252, news_features=news_features)
-        validation = forecast_verdict(model_result, 0.015)
-        model_return = safe_num(model_result.get("return"))
-        target_return = target / spot - 1.0
-        same_direction = (
-            (target_return > 0 and model_return > 0)
-            or (target_return < 0 and model_return < 0)
-        )
-        if not validation.get("validation_passed") or not same_direction or not np.isfinite(model_return):
-            result = {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-        else:
-            denominator = math.log1p(model_return)
-            numerator = math.log1p(target_return)
-            if abs(denominator) < 1e-9 or numerator / denominator <= 0:
-                result = {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-            else:
-                trading_bars = 252.0 * numerator / denominator
-                if not np.isfinite(trading_bars) or trading_bars < 1 or trading_bars > 252:
-                    result = {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-                else:
-                    months = max(1, int(math.floor(trading_bars / 21.0 + 0.5)))
-                    months = min(12, months)
-                    target_date = (pd.Timestamp.now().normalize() + pd.DateOffset(months=months)).date()
-                    result = {
-                        "months": months,
-                        "target_date": target_date,
-                        "status": "Estimated from validated 12-month model trajectory",
-                    }
-    except Exception:
-        result = {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-    cache[cache_key] = result
-    if len(cache) > 20:
-        for stale_key in list(cache.keys())[:-20]:
-            cache.pop(stale_key, None)
-    return result
-
-
-def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation", symbol: str = "") -> dict[str, Any]:
+def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation") -> None:
     """Compact two-column recommendation layout matching the supplied reference."""
     rec = recommendation_for_stock(frame)
-    timeline = estimate_target_timeline_months(frame, rec, symbol) if rec.get("action") != "UNAVAILABLE" else {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-    rec["target_timeframe_months"] = timeline.get("months")
-    rec["target_timeframe_date"] = timeline.get("target_date")
-    rec["target_timeframe_status"] = timeline.get("status")
     st.markdown(f"<div style='color:#39a9e8;font-weight:700;margin:5px 0 10px'>{title}</div>", unsafe_allow_html=True)
     if rec.get("action") == "UNAVAILABLE":
         st.info(rec["reason"])
-        return rec
+        return
     action = rec["action"]
     palette = {
         "BUY": ("#102c3c", "#36b9ed", "↗"),
@@ -3630,10 +3492,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
             f"<div style='background:{bg};border-radius:8px;padding:12px 14px;border-left:4px solid {accent};display:flex;align-items:center;gap:12px;min-height:62px'>"
             f"<div style='width:34px;height:34px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:{accent};font-size:22px;font-weight:800'>{glyph}</div>"
             f"<div><div style='font-size:11px;color:#aeb9c8'>AI RESEARCH VIEW</div><div style='font-size:23px;font-weight:800;color:{accent};line-height:1.2'>{action}</div>"
-            f"<div style='font-size:11px;color:#d5dce6'>{rec['reason']}</div>"
-            f"<div style='font-size:12px;color:{accent};font-weight:750;margin-top:4px'>Potential returns {pct(rec['expected_return'],False)} · "
-            f"{f'{timeline.get("months")} months' if timeline.get('months') else 'No reliable timeframe available'}</div>"
-            f"{f'<div style="font-size:10px;color:#aeb9c8;margin-top:3px">Estimated target date: {timeline.get("target_date").strftime("%d %b %Y")}</div>' if timeline.get('target_date') else ''}</div></div>",
+            f"<div style='font-size:11px;color:#d5dce6'>{rec['reason']} · Potential returns {pct(rec['expected_return'],False)}</div></div></div>",
             unsafe_allow_html=True,
         )
         a, b = st.columns(2)
@@ -3653,7 +3512,6 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
         b.markdown(f"<div class='sv-rec-label' style='text-align:right'>Call status</div><div class='sv-rec-small' style='text-align:right;color:{accent}'>Research view</div>", unsafe_allow_html=True)
         st.markdown(f"<div class='sv-rec-foot' style='margin-top:16px'>Latest available price: {inr(rec['spot'])} · Status is not yet tracked against historical targets.</div>", unsafe_allow_html=True)
     st.markdown("<hr style='margin:9px 0;border-color:#2c394b'>", unsafe_allow_html=True)
-    return rec
 
 
 def automatic_valuation(info: dict[str, Any], spot: float, history: pd.DataFrame,
@@ -3879,18 +3737,10 @@ def render_research_forecasting(symbol: str) -> None:
             intraday_direction = -1 if verdicts.get("Intraday", {}).get("raw_tilt") == "BEARISH" else 1
             intraday_stop = max(.01, intraday_entry - intraday_direction * 1.5 * intraday_atr) if np.isfinite(intraday_entry) and np.isfinite(intraday_atr) else np.nan
             if np.isfinite(intraday_entry) and np.isfinite(intraday_target):
-                a, b, c = st.columns(3, gap="medium")
-                for _col, _label, _value, _note in [
-                    (a, "AI entry price", inr(intraday_entry), "Model-estimated entry"),
-                    (b, "Target price", inr(intraday_target), pct(intraday_target / intraday_entry - 1)),
-                    (c, "Stop-loss", inr(intraday_stop), "Risk reference level"),
-                ]:
-                    with _col:
-                        st.markdown(
-                            f"<div class='sv-forecast-kpi'><div class='sv-forecast-kpi-label'>{_label}</div>"
-                            f"<div class='sv-forecast-kpi-value'>{_value}</div><div class='sv-forecast-kpi-note'>{_note}</div></div>",
-                            unsafe_allow_html=True,
-                        )
+                a, b, c = st.columns(3)
+                a.markdown(f"**AI entry price**\n\n{inr(intraday_entry)}")
+                b.markdown(f"**Target price**\n\n{inr(intraday_target)}\n\n{pct(intraday_target / intraday_entry - 1)}")
+                c.markdown(f"**Stop-loss**\n\n{inr(intraday_stop)}")
                 st.caption(f"Latest intraday price: {inr(intraday_spot)} · Estimated horizon: approximately one trading hour. {verdicts.get('Intraday', {}).get('validation_note', '')}")
             else:
                 st.info("Intraday forecast could not form a reliable entry/target pair from the available bars.")
@@ -3904,19 +3754,19 @@ def render_research_forecasting(symbol: str) -> None:
             result = results.get(label)
             view = verdicts.get(label)
             with col:
-                with st.container(border=True):
-                    st.markdown(f"<div class='sv-forecast-section-label'>{label.upper()} FORECAST</div>", unsafe_allow_html=True)
-                    if not result or not view:
-                        st.caption("Forecast unavailable with current provider history")
-                        continue
-                    raw = view["raw_tilt"]
-                    target_price = safe_num(result.get("estimate"))
-                    return_vs_entry = target_price / entry_price - 1 if entry_price > 0 else np.nan
-                    color = C["green"] if return_vs_entry >= 0 else C["red"]
-                    display_verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "Not validated"
-                    st.markdown(f"<div class='sv-forecast-target-value'>{inr(target_price)}</div>", unsafe_allow_html=True)
-                    st.markdown(f"<span style='color:{color};font-weight:800'>{pct(return_vs_entry)} vs AI entry</span>", unsafe_allow_html=True)
-                    st.caption(f"{display_verdict} · Range {inr(result.get('empirical_low'))} – {inr(result.get('empirical_high'))}")
+                st.markdown(f"**{label.upper()}**")
+                if not result or not view:
+                    st.caption("Forecast unavailable with current provider history")
+                    continue
+            raw = view["raw_tilt"]
+            target_price = safe_num(result.get("estimate"))
+            return_vs_entry = target_price / entry_price - 1 if entry_price > 0 else np.nan
+            color = C["green"] if return_vs_entry >= 0 else C["red"]
+            display_verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "Not validated"
+            with col:
+                st.markdown(f"<div style='font-size:26px;font-weight:800;color:{C['text']}'>{inr(target_price)}</div>", unsafe_allow_html=True)
+                st.markdown(f"<span style='color:{color};font-weight:750'>{pct(return_vs_entry)} vs AI entry</span>", unsafe_allow_html=True)
+                st.caption(f"{display_verdict} · Range {inr(result.get('empirical_low'))} – {inr(result.get('empirical_high'))}")
 
         st.markdown("---")
         st.markdown("### Long-term projections")
@@ -3925,17 +3775,16 @@ def render_research_forecasting(symbol: str) -> None:
         horizon_cols = st.columns(3)
         for col, years in zip(horizon_cols, [1, 3, 5]):
             with col:
-                with st.container(border=True):
-                    st.markdown(f"<div class='sv-forecast-section-label'>{years}-YEAR SCENARIO</div>", unsafe_allow_html=True)
-                    for case, cagr_value in scenarios[years].items():
-                        projected_price = spot * ((1 + cagr_value) ** years)
-                        colour = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
-                        st.markdown(
-                            f"<div class='sv-scenario-row'>"
-                            f"<span style='color:{colour};font-weight:850'>{case}</span>"
-                            f"<span style='text-align:right'><b style='color:{C['text']}'>{pct(cagr_value,False)} CAGR</b><br><span style='font-size:12px;color:{C['muted']}'>{inr(projected_price)}</span></span></div>",
-                            unsafe_allow_html=True,
-                        )
+                st.markdown(f"**{years}-YEAR SCENARIO**")
+                for case, cagr_value in scenarios[years].items():
+                    projected_price = spot * ((1 + cagr_value) ** years)
+                    colour = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
+                    st.markdown(
+                        f"<div style='display:flex;justify-content:space-between;gap:8px;margin:8px 0;padding-bottom:6px;border-bottom:1px solid {C['border']}'>"
+                        f"<span style='color:{colour};font-weight:700'>{case}</span>"
+                        f"<span style='text-align:right'><b>{pct(cagr_value,False)} CAGR</b><br><span style='font-size:12px;color:{C['muted']}'>{inr(projected_price)}</span></span></div>",
+                        unsafe_allow_html=True,
+                    )
         with st.expander("How these scenarios were estimated"):
             st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
         with st.expander("Forecast validation details"):
@@ -4638,9 +4487,7 @@ if page == "Market Dashboard":
                 st.info("This watchlist is empty. Add stocks in the Watchlist tab to populate its heatmap.")
 
         heat_period_label = segmented_choice("Period", ["1D", "1W", "1M", "3M", "6M", "1Y"], "1M", "market_heatmap_period")
-        # Fetch a wider buffer than the requested period so the selected date
-        # boundary can be anchored to an observation at/before the true cutoff.
-        heat_period, heat_interval = {"1D": ("5d", "1d"), "1W": ("1mo", "1d"), "1M": ("3mo", "1d"), "3M": ("6mo", "1d"), "6M": ("1y", "1d"), "1Y": ("2y", "1d")}[heat_period_label]
+        heat_period, heat_interval = {"1D": ("5d", "1d"), "1W": ("5d", "1d"), "1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d")}[heat_period_label]
         heat_symbols = list(dict.fromkeys(heat_symbols))
         heat_rows = []
         if heat_symbols:
@@ -4663,7 +4510,11 @@ if page == "Market Dashboard":
                     hist_close = close_frame[ticker].dropna() if ticker in close_frame.columns else pd.Series(dtype=float)
                     info = info_map.get(ticker, {})
                     last_price = float(hist_close.iloc[-1]) if len(hist_close) else np.nan
-                    period_return = heatmap_period_return(hist_close, heat_period_label)
+                    if len(hist_close) >= 2:
+                        old_price = float(hist_close.iloc[-2] if heat_period_label == "1D" else hist_close.iloc[0])
+                        period_return = (last_price / old_price - 1) if old_price > 0 else np.nan
+                    else:
+                        period_return = np.nan
                     market_cap = safe_num(info.get("marketCap"))
                     market_cap_available = bool(np.isfinite(market_cap) and market_cap > 0)
                     heat_rows.append({
@@ -4781,39 +4632,17 @@ elif page == "Explore Stocks":
         st.markdown("<div style='height:3px;border-bottom:1px solid #2c394b;margin:-5px 0 12px'></div>", unsafe_allow_html=True)
 
         if detail_tab == "Overview":
-            overview_periods = {
-                "1D": ("1d", "5m"), "1W": ("5d", "15m"),
-                "1M": ("1mo", "1d"), "3M": ("3mo", "1d"),
-                "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
-                "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
-            }
-            overview_period_key = "sv_stock_overview_period"
-            overview_custom_key = f"sv_stock_overview_custom_dates_{_slug(exchange_symbol)}"
-            if overview_period_key not in st.session_state:
-                st.session_state[overview_period_key] = "5Y"
-            _today_overview = datetime.now().date()
-            st.session_state.setdefault(overview_custom_key, (_today_overview - timedelta(days=365), _today_overview))
-            chart_period = st.session_state.get(overview_period_key, "5Y")
-            custom_overview_dates = st.session_state.get(overview_custom_key)
-            if chart_period == "Custom Range":
-                chart_range, chart_interval = "max", "1d"
-            else:
-                chart_range, chart_interval = overview_periods.get(chart_period, overview_periods["5Y"])
-            price_frame = get_history(exchange_symbol, chart_range, chart_interval)
-            if chart_period == "Custom Range" and not price_frame.empty and isinstance(custom_overview_dates, (tuple, list)) and len(custom_overview_dates) == 2:
-                _start_date, _end_date = custom_overview_dates
-                if _start_date <= _end_date:
-                    _overview_index = pd.DatetimeIndex(pd.to_datetime(price_frame.index, errors="coerce"))
-                    if _overview_index.tz is not None:
-                        _overview_index = _overview_index.tz_localize(None)
-                    price_frame = price_frame.copy()
-                    price_frame.index = _overview_index
-                    price_frame = price_frame.loc[(price_frame.index.date >= _start_date) & (price_frame.index.date <= _end_date)]
-            if chart_period == "1W" and not price_frame.empty:
-                _week_days = list(dict.fromkeys(pd.DatetimeIndex(price_frame.index).date))[-5:]
-                price_frame = price_frame.loc[pd.Index(price_frame.index.date).isin(_week_days)]
+            overview_periods = {"1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"), "1Y": ("1y", "1d"), "5Y": ("5y", "1wk")}
             control, return_col = st.columns([3.0, 1.0])
+            with control:
+                chart_period = segmented_choice("Price history", list(overview_periods), "5Y", "sv_stock_overview_period")
+            chart_range, chart_interval = overview_periods[chart_period]
+            price_frame = get_history(exchange_symbol, chart_range, chart_interval)
             if not price_frame.empty:
+                if chart_period == "1W":
+                    # Keep exactly the latest five observed trading sessions.
+                    trading_days = list(dict.fromkeys(pd.DatetimeIndex(price_frame.index).date))[-5:]
+                    price_frame = price_frame.loc[pd.Index(price_frame.index.date).isin(trading_days)]
                 chart_return = selected_period_return(price_frame, chart_period, info.get("regularMarketPreviousClose"))
                 return_color = C["green"] if np.isfinite(chart_return) and chart_return >= 0 else C["red"]
                 with return_col:
@@ -4840,13 +4669,6 @@ elif page == "Explore Stocks":
                 chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
-            # Range selector is below the price graph and preserves fixed sizing.
-            segmented_choice(
-                "Price history", ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"],
-                "5Y", overview_period_key,
-            )
-            if st.session_state.get(overview_period_key) == "Custom Range":
-                st.date_input("Custom chart range", value=custom_overview_dates, key=overview_custom_key)
 
             with st.popover("Set alert", use_container_width=True):
                 with st.form("sv_stock_quick_alert_form"):
@@ -4900,21 +4722,20 @@ elif page == "Explore Stocks":
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
-            chart_period_options = {
-                "1D": ("1d", "5m"), "1W": ("5d", "15m"),
-                "1M": ("1mo", "1d"), "3M": ("3mo", "1d"),
-                "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
-                "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
-            }
-            chart_period_key = f"sv_detailed_chart_period_{_slug(exchange_symbol)}"
-            custom_dates_key = f"sv_detailed_chart_custom_dates_{_slug(exchange_symbol)}"
-            if chart_period_key not in st.session_state:
-                st.session_state[chart_period_key] = "6M"
-            _today = datetime.now().date()
-            st.session_state.setdefault(custom_dates_key, (_today - timedelta(days=365), _today))
-            detailed_period = st.session_state.get(chart_period_key, "6M")
-            custom_chart_dates = st.session_state.get(custom_dates_key)
-            back_col = st.columns([1, 5])[0]
+            chart_period_options = {"1M": ("1mo", "1d"), "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"), "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk")}
+            chart_toolbar, back_col = st.columns([4.5, 1.0], gap="small")
+            with chart_toolbar:
+                detailed_period = segmented_choice(
+                    "Chart period", ["1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"],
+                    "6M", f"sv_detailed_chart_period_{_slug(exchange_symbol)}",
+                )
+                custom_chart_dates = None
+                if detailed_period == "Custom Range":
+                    _today = datetime.now().date()
+                    custom_chart_dates = st.date_input(
+                        "Custom chart range", value=(_today - timedelta(days=365), _today),
+                        key=f"sv_detailed_chart_custom_dates_{_slug(exchange_symbol)}",
+                    )
             with back_col:
                 st.button(
                     "← Overview", key="sv_detailed_chart_back", width="stretch",
@@ -4923,7 +4744,7 @@ elif page == "Explore Stocks":
             if detailed_period == "Custom Range":
                 history_period, history_interval = "max", "1d"
             else:
-                history_period, history_interval = chart_period_options.get(detailed_period, chart_period_options["6M"])
+                history_period, history_interval = chart_period_options[detailed_period]
             detailed_frame = get_history(exchange_symbol, history_period, history_interval)
             if detailed_period == "Custom Range" and not detailed_frame.empty and isinstance(custom_chart_dates, (tuple, list)) and len(custom_chart_dates) == 2:
                 _custom_start, _custom_end = custom_chart_dates
@@ -4933,9 +4754,6 @@ elif page == "Explore Stocks":
                 detailed_frame = detailed_frame.copy()
                 detailed_frame.index = _custom_index
                 detailed_frame = detailed_frame.loc[(detailed_frame.index.date >= _custom_start) & (detailed_frame.index.date <= _custom_end)]
-            if detailed_period == "1W" and not detailed_frame.empty:
-                _trading_days = list(dict.fromkeys(pd.DatetimeIndex(detailed_frame.index).date))[-5:]
-                detailed_frame = detailed_frame.loc[pd.Index(detailed_frame.index.date).isin(_trading_days)]
             if not detailed_frame.empty:
                 detailed_frame = prepare_chart_bars(detailed_frame)
                 if not detailed_frame.empty:
@@ -4945,6 +4763,9 @@ elif page == "Explore Stocks":
                     detailed_frame.index = _chart_index
                     detailed_frame = detailed_frame.loc[~detailed_frame.index.isna()]
                     detailed_frame = detailed_frame.loc[~detailed_frame.index.duplicated(keep="last")].sort_index()
+                if detailed_period == "1W" and not detailed_frame.empty:
+                    trading_days = list(dict.fromkeys(pd.DatetimeIndex(detailed_frame.index).date))[-5:]
+                    detailed_frame = detailed_frame.loc[pd.Index(detailed_frame.index.date).isin(trading_days)]
                 chart_type = segmented_choice("Chart type", ["Candlestick", "Line"], "Candlestick", f"sv_detailed_chart_type_{_slug(exchange_symbol)}")
                 # Use ISO date strings for Plotly's date axis; this avoids browser
                 # timezone coercion that can push bars outside a manually fixed range.
@@ -5031,23 +4852,13 @@ elif page == "Explore Stocks":
                 st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
             else:
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
-            # Period controls intentionally sit below the chart. State is read
-            # before rendering, so a changed button updates the chart on rerun.
-            detailed_period = segmented_choice(
-                "Chart period", ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"],
-                "6M", chart_period_key,
-            )
-            if detailed_period == "Custom Range":
-                st.date_input(
-                    "Custom chart range", value=custom_chart_dates,
-                    key=custom_dates_key,
-                )
 
         elif detail_tab == "Research":
             # Research combines the recommendation, forecasting, valuation and risk modules inline.
-            research_history = get_history(exchange_symbol, "5y")
+            research_history = get_history(exchange_symbol, "2y")
             if not research_history.empty:
-                research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
+                research_rec = recommendation_for_stock(research_history)
+                show_recommendation_panel(research_history, "Our recommendation")
 
                 # A compact downloadable summary report complements the layout's
                 # Summary report link without adding another dashboard/card section.
@@ -5068,8 +4879,6 @@ elif page == "Explore Stocks":
                         f"Stop / exit level: {inr(research_rec.get('stop'))}",
                         f"Potential profit per share: {inr(research_rec.get('potential_profit_per_share'))}",
                         f"Potential return: {pct(research_rec.get('expected_return'), signed=False)}",
-                        f"Estimated target timeline: {str(research_rec.get('target_timeframe_months')) + ' months' if research_rec.get('target_timeframe_months') else 'No reliable timeframe available'}",
-                        f"Estimated target date: {research_rec.get('target_timeframe_date') or 'Not available'}",
                         "",
                         "This is a rule-based research summary, not a personalized recommendation or order instruction.",
                         "Provider data may be delayed or incomplete. Verify market data before making decisions.",
@@ -5199,10 +5008,15 @@ elif page == "Explore Stocks":
         elif detail_tab == "Financials":
             st.markdown("### Financials")
             statement_choice = segmented_choice("Financial statement", ["Quarterly P&L", "Annual P&L", "Cash Flow", "Balance Sheet", "Ratios"], "Quarterly P&L", f"sv_detail_fin_statement_{_slug(exchange_symbol)}")
-            # Use the provider's default available reporting basis automatically.
-            # The old Standalone/Consolidated controls were misleading when the
-            # data provider supplied only one basis for a given company/period.
-            reporting_basis = "standalone"
+            basis_supported = bool(get_partner_api_key() and statement_choice == "Quarterly P&L" and partner_company_records(exchange_symbol).get("isin"))
+            if basis_supported:
+                reporting_basis = segmented_choice("Reporting basis", ["Standalone", "Consolidated"], "Standalone", f"sv_detail_basis_{_slug(exchange_symbol)}")
+            else:
+                reporting_basis = "Standalone"
+                basis_cols = st.columns([1, 1, 4])
+                basis_cols[0].button("STANDALONE", key=f"sv_detail_basis_standalone_{_slug(exchange_symbol)}", disabled=False, type="primary", help="Provider-reported default basis")
+                basis_cols[1].button("CONSOLIDATED", key=f"sv_detail_basis_consolidated_{_slug(exchange_symbol)}", disabled=True, help="Configure the authenticated provider; basis switch is not available for this statement")
+                st.caption("Standalone/consolidated selection is enabled only for quarterly P&L when the authenticated provider exposes both reporting bases.")
             if statement_choice == "Ratios":
                 annual_statements = get_statements(exchange_symbol, "annual")
                 ratios = ratio_history_from_statements(annual_statements.get("Income statement", pd.DataFrame()), annual_statements.get("Balance sheet", pd.DataFrame()), info)
@@ -5213,10 +5027,10 @@ elif page == "Explore Stocks":
                     display = ratios.T.copy()
                     display.columns = [pd.Timestamp(x).strftime("%b '%y") for x in display.columns]
                     sv_dataframe(display, width="stretch", column_config={c: st.column_config.NumberColumn(format="%.2f") for c in display.columns})
-                    render_financial_metric_charts(ratios.tail(5), currency=False, key_prefix=f"detail_ratios_{_slug(exchange_symbol)}", chart_height=340, columns_count=2)
+                    render_financial_metric_charts(ratios.tail(5), currency=False, key_prefix=f"detail_ratios_{_slug(exchange_symbol)}", chart_height=245, columns_count=2)
             else:
                 frequency = "quarterly" if statement_choice == "Quarterly P&L" else "annual"
-                statements = get_statements(exchange_symbol, frequency, reporting_basis)
+                statements = get_statements(exchange_symbol, frequency, reporting_basis.lower())
                 if statement_choice in {"Quarterly P&L", "Annual P&L"}:
                     statement = statements.get("Income statement", pd.DataFrame())
                     defs = {"Revenue": ["Total Revenue", "Operating Revenue", "Total Operating Revenue"], "Operating expenses": ["Operating Expense", "Total Expenses"], "Operating profit": ["Operating Income", "EBIT"], "Depreciation": ["Reconciled Depreciation", "Depreciation And Amortization"], "Interest": ["Interest Expense", "Interest Expense Non Operating"], "Tax": ["Tax Provision"], "Net profit": ["Net Income", "Net Income Common Stockholders"]}
@@ -5230,28 +5044,15 @@ elif page == "Explore Stocks":
                     defs = {"Total assets": ["Total Assets"], "Total debt": ["Total Debt"], "Net debt": ["Net Debt"], "Shareholders' equity": ["Stockholders Equity", "Total Equity Gross Minority Interest"], "Working capital": ["Working Capital"]}
                     bottom_defaults = list(defs)[:3]
                 display = statement_period_frame(statement, defs)
-                statement_fallback_note = ""
-                if display.empty and statement_choice == "Quarterly P&L":
-                    # Several public feeds omit quarterly Indian-company rows.
-                    # If so, show the genuine annual provider statement rather
-                    # than leaving the Financials page blank or fabricating data.
-                    annual_statements = get_statements(exchange_symbol, "annual", reporting_basis)
-                    annual_statement = annual_statements.get("Income statement", pd.DataFrame())
-                    annual_display = statement_period_frame(annual_statement, defs)
-                    if not annual_display.empty:
-                        statement = annual_statement
-                        display = annual_display
-                        statement_fallback_note = "Quarterly P&L was unavailable; showing provider-reported annual P&L instead."
                 if display.empty:
-                    st.info("The selected financial statement is not available from the current provider. Try Annual P&L or another statement tab.")
+                    st.info("The selected financial statement is not available from the current provider.")
                 else:
-                    if statement_fallback_note:
-                        st.info(statement_fallback_note)
+                    display = display.iloc[:5]
                     table = display.T.copy()
                     table.columns = [pd.Timestamp(x).strftime("%b '%y") for x in table.columns]
                     table.insert(0, "Indicator", table.index)
                     sv_dataframe(table, width="stretch", hide_index=True, column_config={c: st.column_config.NumberColumn(format="₹%.2f Cr") for c in table.columns if c != "Indicator"})
-                    render_financial_metric_charts(display, currency=True, key_prefix=f"detail_fin_{statement_choice}_{_slug(exchange_symbol)}", chart_height=340, columns_count=2)
+                    render_financial_metric_charts(display, currency=True, key_prefix=f"detail_fin_{statement_choice}_{_slug(exchange_symbol)}", chart_height=245, columns_count=2)
                 with st.expander("Raw provider statement · values in ₹ Cr"):
                     if statement.empty: st.info("No raw statement returned.")
                     else: sv_dataframe(raw_statement_as_crore(statement), width="stretch")
@@ -5460,7 +5261,7 @@ elif page == "Fundamental Analysis":
                 display=ratios.copy(); display.index=[pd.Timestamp(x).strftime("%b '%y") for x in display.index]
                 st.markdown("**INDICATOR**")
                 sv_dataframe(display.T.rename_axis("Indicator"),width="stretch",column_config={c:st.column_config.NumberColumn(format="%.2f") for c in display.index})
-                render_financial_metric_charts(ratios.tail(5), currency=False, key_prefix="fund_ratios", chart_height=340, columns_count=2)
+                render_financial_metric_charts(ratios.tail(5), currency=False, key_prefix="fund_ratios", chart_height=245, columns_count=2)
                 st.caption("Historical ratios are calculated only from rows exposed by the provider. Missing metrics are omitted; ratios may differ from exchange filings.")
         else:
             frequency="quarterly" if period_choice=="Quarterly P&L" else "annual"
@@ -5480,7 +5281,7 @@ elif page == "Fundamental Analysis":
             else:
                 table=display.T.copy(); table.columns=[pd.Timestamp(x).strftime("%b '%y") for x in table.columns]
                 sv_dataframe(table,width="stretch",column_config={c:st.column_config.NumberColumn(format="₹%.2f Cr") for c in table.columns})
-                render_financial_metric_charts(display, currency=True, key_prefix=f"fund_stmt_{period_choice}", chart_height=340, columns_count=2)
+                render_financial_metric_charts(display, currency=True, key_prefix=f"fund_stmt_{period_choice}", chart_height=245, columns_count=2)
             with st.expander("Raw provider statement · values in ₹ Cr"):
                 if statement.empty: st.info("No raw statement returned.")
                 else: sv_dataframe(raw_statement_as_crore(statement),width="stretch")
