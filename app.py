@@ -48,7 +48,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.28.0"
+APP_VERSION = "4.28.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -3497,23 +3497,122 @@ RECOMMENDATION_MAX_MONTHS = 12
 
 
 def recommendation_action_from_return(signed_target_return: float) -> tuple[str, str]:
-    """Map signed target return to the user's requested recommendation bands.
+    """Map forecast return to the user's requested ±3% neutral core.
 
-    The requested HOLD core is ±3%. The unassigned 3–6% transition bands are
-    conservatively treated as HOLD until a stronger ADD/REDUCE threshold is met.
+    The transition bands from 3% to 6% are assigned to ADD/REDUCE so a
+    +4% forecast is not incorrectly labelled HOLD. Stronger thresholds at
+    ±12% retain BUY/SELL labels.
     """
     value = safe_num(signed_target_return)
     if not np.isfinite(value):
         return "UNAVAILABLE", "A reliable target return could not be calculated."
     if value >= 0.12:
-        return "BUY", "The target implies at least 12% upside from the latest price."
-    if value >= 0.06:
-        return "ADD", "The target implies 6% to less than 12% upside from the latest price."
+        return "BUY", "The forecast implies at least 12% upside from the latest price."
+    if value > 0.03:
+        return "ADD", "The forecast implies more than 3% and less than 12% upside."
     if value <= -0.12:
-        return "SELL", "The target implies at least 12% downside from the latest price."
-    if value <= -0.06:
-        return "REDUCE", "The target implies 6% to less than 12% downside from the latest price."
-    return "HOLD", "The target is within the neutral range; no stronger action threshold is met."
+        return "SELL", "The forecast implies at least 12% downside from the latest price."
+    if value < -0.03:
+        return "REDUCE", "The forecast implies more than 3% and less than 12% downside."
+    return "HOLD", "The forecast is within the neutral range of -3% to +3%."
+
+
+def select_best_recommendation_forecast(
+    frame: pd.DataFrame,
+    symbol: str = "",
+) -> dict[str, Any] | None:
+    """Choose a validated 3–12 month forecast for the recommendation card.
+
+    Each horizon is evaluated with the same chronological holdout and zero-return
+    baseline. Among statistically validated horizons, the best-balanced score is
+    calculated from relative MAE improvement and directional edge. If longer
+    horizons are within a small tolerance of the best score, the longer horizon
+    is preferred. This avoids forcing every stock to the 3-month floor.
+    """
+    if frame is None or frame.empty or len(frame) < 260:
+        return None
+    try:
+        close = float(pd.to_numeric(frame["Close"], errors="coerce").dropna().iloc[-1])
+        stamp = pd.Timestamp(frame.index[-1]).isoformat()
+    except Exception:
+        return None
+    if not np.isfinite(close) or close <= 0:
+        return None
+
+    cache = st.session_state.setdefault("sv_recommendation_forecast_cache", {})
+    cache_key = f"rec-forecast-v1|{symbol}|{stamp}|{close:.4f}|{len(frame)}"
+    if cache_key in cache:
+        return cache[cache_key]
+
+    news_features = None
+    if symbol:
+        try:
+            news_features = build_news_feature_frame(
+                frame.index,
+                load_forecast_news_archive(symbol),
+                load_forecast_news_polls(symbol),
+            )
+        except Exception:
+            news_features = None
+
+    candidates: list[dict[str, Any]] = []
+    for horizon_months in range(RECOMMENDATION_MIN_MONTHS, RECOMMENDATION_MAX_MONTHS + 1):
+        horizon = horizon_months * 21
+        try:
+            result = choose_best_forecast(frame, horizon, news_features=news_features)
+            verdict = forecast_verdict(result, 0.0)
+            if not verdict.get("validation_passed"):
+                continue
+            forecast_return = safe_num(result.get("return"))
+            mae = safe_num(result.get("mae"))
+            baseline_mae = safe_num(result.get("baseline_mae"))
+            directional = safe_num(result.get("directional_accuracy"))
+            if not all(np.isfinite(v) for v in (forecast_return, mae, baseline_mae, directional)) or baseline_mae <= 0:
+                continue
+            if forecast_return <= -0.95:
+                continue
+            relative_mae_gain = max(0.0, (baseline_mae - mae) / baseline_mae)
+            directional_edge = max(0.0, directional - 0.50)
+            quality_score = 0.60 * relative_mae_gain + 0.40 * (directional_edge / 0.50)
+            candidates.append({
+                "horizon_bars": int(horizon),
+                "horizon_months": int(horizon_months),
+                "forecast_return": float(forecast_return),
+                "forecast_price": float(close * (1.0 + forecast_return)),
+                "selected_model": str(result.get("selected_model", "Selected model")),
+                "news_used": bool(result.get("news_used", False)),
+                "mae": float(mae),
+                "baseline_mae": float(baseline_mae),
+                "directional_accuracy": float(directional),
+                "relative_mae_gain": float(relative_mae_gain),
+                "quality_score": float(quality_score),
+                "news_model_status": str(result.get("news_model_status", "")),
+            })
+        except Exception:
+            continue
+
+    if not candidates:
+        selected = None
+    else:
+        best_score = max(item["quality_score"] for item in candidates)
+        # Prefer a longer forecast only when its measured holdout quality is
+        # close to the best candidate; do not pick a long horizon just for being long.
+        tolerance = max(0.025, best_score * 0.15)
+        near_best = [item for item in candidates if item["quality_score"] >= best_score - tolerance]
+        selected = max(near_best, key=lambda item: (item["horizon_bars"], item["quality_score"]))
+        selected = dict(selected)
+        selected["status"] = (
+            f"Validated {selected['horizon_months']}-month model forecast · "
+            f"{selected['selected_model']} · MAE improvement {selected['relative_mae_gain']:.1%} · "
+            f"directional accuracy {selected['directional_accuracy']:.1%}"
+            + (" · timestamped news features included" if selected["news_used"] else " · price/technical features")
+        )
+
+    cache[cache_key] = selected
+    if len(cache) > 100:
+        for stale_key in list(cache.keys())[:-100]:
+            cache.pop(stale_key, None)
+    return selected
 
 
 def target_months_from_trading_bars(trading_bars: float) -> int:
@@ -3665,9 +3764,11 @@ def _historical_target_hit_analog(
     q25, q75 = np.quantile(reached, [0.25, 0.75])
     if not np.isfinite(median_bars) or median_bars <= 0:
         return None
-    # Recommendation timelines are intentionally limited to whole months 3–12.
-    # The range is a policy constraint; target-hit evidence still determines
-    # the estimated month within that range.
+    # A median first-touch before the requested 3-month minimum is not
+    # relabelled as a 3-month estimate. The analogue is not suitable for this
+    # medium-term recommendation window, so let the caller report unavailable.
+    if median_bars < RECOMMENDATION_MIN_MONTHS * 21:
+        return None
     months = target_months_from_trading_bars(median_bars)
     confidence = (
         "Moderate" if len(reached) >= 12 and hit_rate >= 0.25
@@ -3694,130 +3795,111 @@ def estimate_target_timeline_months(
     recommendation: dict[str, Any],
     symbol: str = "",
 ) -> dict[str, Any]:
-    """Estimate time-to-target using validated ML horizons, then historical analogs.
+    """Estimate a stock-specific 3–12 month target horizon.
 
-    The earlier implementation required one validated 252-trading-day forecast.
-    That was overly restrictive: a model can be informative at shorter horizons
-    even when its one-year holdout fails. This version evaluates several horizons
-    and falls back to a target-specific nearest-neighbour first-passage model.
-    The fallback is explicitly labelled as historical-analogue evidence, not a
-    validated ML forecast or a guaranteed target date.
+    The preferred source is a validated ML forecast across whole-month horizons from 3 to 12.
+    A historical first-touch analogue is used only when its median crossing
+    actually falls within the 3–12 month window. Estimates below 3 months are
+    not silently rounded up to 3 months.
     """
-    unavailable = {"months": None, "target_date": None, "status": "No reliable timeframe available"}
-    if frame is None or frame.empty or len(frame) < 260:
+    unavailable = {"months": None, "target_date": None, "status": "No validated 3–12 month timeframe available"}
+    if frame is None or frame.empty:
         return unavailable.copy()
+
+    selected_forecast = select_best_recommendation_forecast(frame, symbol)
+    if selected_forecast:
+        months = int(selected_forecast["horizon_months"])
+        return {
+            "months": months,
+            "target_date": (pd.Timestamp.now().normalize() + pd.DateOffset(months=months)).date(),
+            "status": selected_forecast["status"],
+            "forecast_return": selected_forecast["forecast_return"],
+            "forecast_price": selected_forecast["forecast_price"],
+            "forecast_horizon_bars": selected_forecast["horizon_bars"],
+            "forecast_model": selected_forecast["selected_model"],
+            "forecast_news_used": selected_forecast["news_used"],
+            "forecast_validation": {
+                "mae": selected_forecast["mae"],
+                "baseline_mae": selected_forecast["baseline_mae"],
+                "directional_accuracy": selected_forecast["directional_accuracy"],
+            },
+        }
+
     spot = safe_num(recommendation.get("spot"))
     target = safe_num(recommendation.get("target"))
     if not (np.isfinite(spot) and spot > 0 and np.isfinite(target) and target > 0) or math.isclose(spot, target):
         return unavailable.copy()
     target_return = target / spot - 1.0
-    if not np.isfinite(target_return) or abs(target_return) < 0.001:
+    try:
+        analogue = _historical_target_hit_analog(frame, target_return)
+    except Exception:
+        analogue = None
+    if analogue is None:
         return unavailable.copy()
+    analogue["status"] = "Historical analogue · not a validated ML forecast · " + str(analogue.get("status", ""))
+    return analogue
 
-    cache = st.session_state.setdefault("sv_recommendation_timeline_cache", {})
-    last_stamp = pd.Timestamp(frame.index[-1]).isoformat()
-    cache_key = f"t2t-v3-3to12|{symbol}|{last_stamp}|{spot:.4f}|{target:.4f}"
-    if cache_key in cache:
-        return cache[cache_key]
 
-    news_features = None
-    if symbol:
-        try:
-            news_features = build_news_feature_frame(
-                frame.index,
-                load_forecast_news_archive(symbol),
-                load_forecast_news_polls(symbol),
-            )
-        except Exception:
-            news_features = None
+def apply_forecast_to_recommendation(
+    recommendation: dict[str, Any],
+    timeline: dict[str, Any],
+) -> dict[str, Any]:
+    """Use the selected validated forecast as the recommendation's target."""
+    forecast_return = safe_num(timeline.get("forecast_return"))
+    forecast_price = safe_num(timeline.get("forecast_price"))
+    spot = safe_num(recommendation.get("spot"))
+    if not (np.isfinite(forecast_return) and np.isfinite(forecast_price) and np.isfinite(spot) and spot > 0 and forecast_price > 0):
+        return recommendation
 
-    # Evaluate only medium/long horizons: 3, 6, 9 and 12 months. The estimated
-    # crossing time is interpolated from each validated model trajectory, then
-    # rounded to a whole month and constrained to the requested 3–12 month band.
-    # This avoids systematically surfacing 1–2 month recommendations.
-    model_crossings: list[dict[str, Any]] = []
-    for horizon in (63, 126, 189, 252):
-        try:
-            model_result = choose_best_forecast(frame, horizon, news_features=news_features)
-            validation = forecast_verdict(model_result, 0.0)
-            model_return = safe_num(model_result.get("return"))
-            if not validation.get("validation_passed") or not np.isfinite(model_return):
-                continue
-            if (target_return > 0 and model_return <= 0) or (target_return < 0 and model_return >= 0):
-                continue
-            denominator = math.log1p(model_return)
-            numerator = math.log1p(target_return)
-            if abs(denominator) < 1e-9:
-                continue
-            crossing_bars = horizon * numerator / denominator
-            if not np.isfinite(crossing_bars) or crossing_bars <= 0 or crossing_bars > horizon:
-                continue
-            # Keep the recommendation horizon within 3–12 months. A crossing
-            # implied earlier than the minimum is reported at the 3-month floor
-            # as the requested medium-term planning window, not as a 1–2m call.
-            crossing_bars = max(63.0, float(crossing_bars))
-            model_crossings.append({
-                "bars": float(crossing_bars),
-                "horizon": int(horizon),
-                "model": str(model_result.get("selected_model", "Selected model")),
-                "news_used": bool(model_result.get("news_used", False)),
-            })
-        except Exception:
-            # A horizon may not have enough clean observations after the
-            # forward-label purge. Continue to shorter/longer available ranges.
-            continue
-
-    if model_crossings:
-        # Median across validated model horizons reduces dependence on any one
-        # horizon's endpoint extrapolation.
-        estimated_bars = float(np.median([item["bars"] for item in model_crossings]))
-        months = target_months_from_trading_bars(estimated_bars)
-        result = {
-            "months": months,
-            "target_date": (pd.Timestamp.now().normalize() + pd.DateOffset(months=months)).date(),
-            "status": (
-                "Validated multi-horizon ML estimate · "
-                + ", ".join(sorted({item["model"] for item in model_crossings}))
-                + (" · timestamped news features included" if any(item["news_used"] for item in model_crossings) else " · price/technical features")
-            ),
-            "confidence": "Validated",
-            "estimated_trading_days": int(round(estimated_bars)),
-            "supporting_horizons": [item["horizon"] for item in model_crossings],
-        }
+    # Retain the technical ATR-based entry and stop framework, but set the
+    # target and recommendation action from the validated model forecast.
+    previous_stop = safe_num(recommendation.get("stop"))
+    atr_estimate = abs(previous_stop - spot) / 1.5 if np.isfinite(previous_stop) else spot * 0.02
+    atr_estimate = max(atr_estimate, spot * 0.005)
+    bullish = forecast_return > 0
+    if bullish:
+        entry = max(0.01, spot - 0.20 * atr_estimate)
+        entry_low = max(0.01, spot - 0.60 * atr_estimate)
+        entry_high = max(entry, spot - 0.05 * atr_estimate)
+        stop = max(0.01, entry - 1.5 * atr_estimate)
     else:
-        # Many individual-stock price models do not beat the zero-return
-        # baseline on every horizon. Use a transparent historical analogue
-        # rather than displaying the same empty message for almost all stocks.
-        try:
-            result = _historical_target_hit_analog(frame, target_return)
-        except Exception:
-            result = None
-        if result is None:
-            result = unavailable.copy()
+        entry = spot
+        entry_low = max(0.01, spot - 0.10 * atr_estimate)
+        entry_high = spot + 0.10 * atr_estimate
+        stop = entry + 1.5 * atr_estimate
 
-    if result and result.get("months") is not None:
-        result["months"] = int(np.clip(int(result["months"]), RECOMMENDATION_MIN_MONTHS, RECOMMENDATION_MAX_MONTHS))
-        result["target_date"] = (
-            pd.Timestamp.now().normalize() + pd.DateOffset(months=result["months"])
-        ).date()
-    cache[cache_key] = result
-    if len(cache) > 100:
-        for stale_key in list(cache.keys())[:-100]:
-            cache.pop(stale_key, None)
-    return result
-
+    action, reason = recommendation_action_from_return(forecast_return)
+    recommendation.update({
+        "action": action,
+        "reason": reason,
+        "entry": float(entry),
+        "entry_low": float(entry_low),
+        "entry_high": float(entry_high),
+        "target": float(forecast_price),
+        "exit": float(forecast_price),
+        "stop": float(stop),
+        "expected_return": float(forecast_return),
+        "potential_profit_per_share": float(abs(forecast_price - entry)),
+        "call_status": "Validated model forecast · not outcome-tracked",
+        "forecast_model": timeline.get("forecast_model"),
+        "forecast_horizon_bars": timeline.get("forecast_horizon_bars"),
+        "forecast_validation": timeline.get("forecast_validation"),
+        "forecast_news_used": bool(timeline.get("forecast_news_used", False)),
+    })
+    return recommendation
 
 def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation", symbol: str = "") -> dict[str, Any]:
     """Compact two-column recommendation layout matching the supplied reference."""
     rec = recommendation_for_stock(frame)
-    timeline = estimate_target_timeline_months(frame, rec, symbol) if rec.get("action") != "UNAVAILABLE" else {"months": None, "target_date": None, "status": "No reliable timeframe available"}
+    timeline = estimate_target_timeline_months(frame, rec, symbol) if rec.get("action") != "UNAVAILABLE" else {"months": None, "target_date": None, "status": "No validated 3–12 month timeframe available"}
+    rec = apply_forecast_to_recommendation(rec, timeline)
     rec["target_timeframe_months"] = timeline.get("months")
     rec["target_timeframe_date"] = timeline.get("target_date")
     rec["target_timeframe_status"] = timeline.get("status")
     timeframe_months = timeline.get("months")
     timeframe_text = (
         f"{timeframe_months} month{'s' if timeframe_months != 1 else ''}"
-        if timeframe_months else "No reliable timeframe available"
+        if timeframe_months else "No validated timeframe available"
     )
     st.markdown(f"<div style='color:#39a9e8;font-weight:700;margin:5px 0 10px'>{title}</div>", unsafe_allow_html=True)
     if rec.get("action") == "UNAVAILABLE":
