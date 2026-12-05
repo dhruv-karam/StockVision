@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.27"
+APP_VERSION = "4.34.28"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -7289,6 +7289,10 @@ elif page == "Explore Stocks":
                 a,b=st.columns(2); a.markdown(f"**Last traded date**\n\n{last_time}"); b.markdown(f"**Last bar quantity**\n\n{short_count(last_bar_volume)}")
             with right:
                 if is_etf:
+                    st.markdown(
+                        "<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Fundamentals</div>",
+                        unsafe_allow_html=True,
+                    )
                     etf_profile = get_etf_profile_data(exchange_symbol, company_name)
                     etf_profile_items = [
                         ("AUM", etf_profile["aum_display"], "aum"),
