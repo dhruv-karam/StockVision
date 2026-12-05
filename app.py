@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.32.6"
+APP_VERSION = "4.32.7"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2368,13 +2368,68 @@ def render_searched_index_overview_chart(index_name: str) -> None:
             f"""
             <script>
             (() => {{
-                const target = window.parent.document.getElementById("{_index_anchor_id}");
-                if (target) {{
-                    target.scrollIntoView({{behavior: "smooth", block: "start"}});
-                    window.parent.setTimeout(() => window.parent.scrollBy({{top: 1000, behavior: "smooth"}}), 250);
-                }} else {{
-                    window.parent.scrollTo({{top: 1000, behavior: "smooth"}});
+                const parentWindow = window.parent;
+                const parentDoc = parentWindow.document;
+                const targetId = "{_index_anchor_id}";
+                let attempts = 0;
+
+                function scrollToIndexChart() {{
+                    const target = parentDoc.getElementById(targetId);
+                    if (!target) {{
+                        if (attempts++ < 12) parentWindow.setTimeout(scrollToIndexChart, 150);
+                        return;
+                    }}
+
+                    // Leave a little breathing room below the Streamlit header.
+                    target.style.scrollMarginTop = "105px";
+                    const targetTop = target.getBoundingClientRect().top;
+
+                    // Streamlit often scrolls its own app container, not window.
+                    // Find the nearest ancestor that actually has vertical overflow.
+                    let node = target.parentElement;
+                    let scroller = null;
+                    while (node && node !== parentDoc.body) {{
+                        const style = parentWindow.getComputedStyle(node);
+                        const canScroll = /(auto|scroll)/.test(style.overflowY)
+                            && node.scrollHeight > node.clientHeight + 4;
+                        if (canScroll) {{
+                            scroller = node;
+                            break;
+                        }}
+                        node = node.parentElement;
+                    }}
+
+                    if (!scroller) {{
+                        const candidates = [
+                            parentDoc.querySelector('[data-testid="stAppViewContainer"]'),
+                            parentDoc.querySelector('[data-testid="stMain"]'),
+                            parentDoc.querySelector("section.main"),
+                            parentDoc.scrollingElement
+                        ].filter(Boolean);
+                        scroller = candidates.find(el => {{
+                            const style = parentWindow.getComputedStyle(el);
+                            return (/(auto|scroll)/.test(style.overflowY)
+                                && el.scrollHeight > el.clientHeight + 4)
+                                || el === parentDoc.scrollingElement;
+                        }}) || parentDoc.scrollingElement;
+                    }}
+
+                    if (scroller && scroller !== parentDoc.scrollingElement) {{
+                        const scrollerTop = scroller.getBoundingClientRect().top;
+                        const nextTop = scroller.scrollTop + targetTop - scrollerTop - 105;
+                        scroller.scrollTo({{top: Math.max(0, nextTop), behavior: "smooth"}});
+                    }} else {{
+                        const nextTop = parentWindow.scrollY + targetTop - 105;
+                        parentWindow.scrollTo({{top: Math.max(0, nextTop), behavior: "smooth"}});
+                    }}
                 }}
+
+                // Retry after Streamlit has switched pages and completed layout.
+                parentWindow.requestAnimationFrame(() => {{
+                    parentWindow.setTimeout(scrollToIndexChart, 120);
+                }});
+                parentWindow.setTimeout(scrollToIndexChart, 420);
+                parentWindow.setTimeout(scrollToIndexChart, 850);
             }})();
             </script>
             """,
