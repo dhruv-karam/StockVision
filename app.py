@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.7"
+APP_VERSION = "4.34.8"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -155,7 +155,8 @@ button.search:hover { filter:brightness(1.06); }
 .option-sub { color:#91a0b4; font-size:10px; margin-top:2px; }
 .kind { flex:0 0 auto; color:#3ac8a5; font-size:9px; letter-spacing:.08em; text-transform:uppercase; }
 .option-watchlist { cursor:default; }
-.option-pick { flex:1;min-width:0;display:block;padding:0;background:transparent;border:0;color:inherit;text-align:left;cursor:pointer;font:inherit; }
+.option-pick { flex:1 1 auto;min-width:0;display:flex;align-items:center;padding:0;background:transparent;border:0;color:inherit;text-align:left;cursor:pointer;font:inherit; }
+ .option-watchlist { display:flex;align-items:center;justify-content:space-between;gap:12px; }
 .option-pick:hover { background:transparent; }
 .option-side { flex:0 0 auto;display:flex;align-items:center;gap:10px; }
 button.bookmark { flex:0 0 34px;width:34px;height:34px;border:0;border-radius:8px;background:transparent;cursor:pointer;display:grid;place-items:center;padding:0; }
@@ -243,7 +244,11 @@ button.bookmark.saved svg { filter:drop-shadow(0 0 4px rgba(58,200,165,.22)); }
     } else {
       matches.forEach((item, idx) => {
         const itemType = String(item.type || '').toLowerCase();
-        const hasBookmark = item.watchlist_bookmarkable === true || itemType === 'company' || itemType === 'index';
+        const itemKind = String(item.kind || '').toLowerCase();
+        const hasBookmark =
+          item.watchlist_bookmarkable === true ||
+          itemType === 'company' || itemType === 'index' ||
+          itemKind === 'company' || itemKind === 'index';
         const row = hasBookmark ? document.createElement('div') : document.createElement('button');
         if (row.tagName === 'BUTTON') row.type = 'button';
         row.className = hasBookmark ? 'option option-watchlist' : 'option';
@@ -381,10 +386,10 @@ button.bookmark.saved svg { filter:drop-shadow(0 0 4px rgba(58,200,165,.22)); }
 </body>
 </html>"""
 
-_LIVE_SEARCH_DIR = Path(os.getenv("STOCKVISION_SEARCH_COMPONENT_DIR", str(Path(__import__("tempfile").gettempdir()) / "stockvision_live_search_component")))
+_LIVE_SEARCH_DIR = Path(os.getenv("STOCKVISION_SEARCH_COMPONENT_DIR", str(Path(__import__("tempfile").gettempdir()) / "stockvision_live_search_component_v2")))
 _LIVE_SEARCH_DIR.mkdir(parents=True, exist_ok=True)
 (_LIVE_SEARCH_DIR / "index.html").write_text(_LIVE_SEARCH_HTML, encoding="utf-8")
-sv_live_search_component = components.declare_component("stockvision_live_search", path=str(_LIVE_SEARCH_DIR))
+sv_live_search_component = components.declare_component("stockvision_live_search_v2", path=str(_LIVE_SEARCH_DIR))
 
 
 # Drag-and-drop pinned-index manager. The iframe returns an ordered list only
@@ -5486,7 +5491,7 @@ with control_cols[0]:
         if action == "bookmark":
             item = live_search_event.get("item") or {}
             bookmark_symbol = str(item.get("symbol") or "").strip().upper()
-            bookmark_type = str(item.get("type") or "").lower()
+            bookmark_type = str(item.get("type") or item.get("kind") or "").lower()
             event_id = str(live_search_event.get("event_id") or "")
             bookmark_event_key = (event_id, bookmark_symbol, global_bookmark_list)
 
@@ -7741,7 +7746,7 @@ elif page == "Watchlist & Alerts":
                     elif search_action == "bookmark":
                         item = watch_search_event.get("item") or {}
                         bookmark_symbol = str(item.get("symbol") or "").strip().upper()
-                        bookmark_type = str(item.get("type") or "").lower()
+                        bookmark_type = str(item.get("type") or item.get("kind") or "").lower()
                         event_id = str(watch_search_event.get("event_id") or "")
                         event_key = (event_id, bookmark_symbol, selected_name)
                         if (
