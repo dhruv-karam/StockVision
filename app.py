@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.15"
+APP_VERSION = "4.34.16"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1136,7 +1136,7 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
  .sv-watch-search-name {{font-size:.9rem;}}\n div[class*='st-key-sv_watch_search_open_'] button {{font-size:.9rem!important;}}
  .sv-watch-search-input input {{min-height:54px!important;}}
 }}
-.sv-watch-manager-row {{display:flex;align-items:center;gap:10px;padding:11px 8px;border-bottom:1px solid rgba(140,158,180,.18);}}
+.sv-watch-manager-row {{display:flex;align-items:center;gap:10px;box-sizing:border-box;min-height:62px;height:62px;padding:0 8px;border-bottom:1px solid rgba(140,158,180,.18);}}
 .sv-watch-manager-name {{font-size:.9rem;font-weight:700;color:var(--sv-text);min-width:0;overflow-wrap:anywhere;}}
 .sv-watch-manager-sub {{font-size:.68rem;color:var(--sv-muted);margin-top:3px;}}
 .sv-watch-edit-note {{font-size:.68rem;color:var(--sv-muted);margin:4px 0 10px;}}
@@ -1163,7 +1163,13 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 .sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
 div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button,div[class*="st-key-sv_watch_edit_remove_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
 div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover,div[class*="st-key-sv_watch_edit_remove_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
-div[class*="st-key-sv_watch_manager_delete_"],div[class*="st-key-sv_watch_edit_remove_"] {{padding-top:1px!important;}}
+div[class*="st-key-sv_watch_manager_delete_column"] > [data-testid="stVerticalBlock"] {{gap:0!important;padding:0!important;margin:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) {{display:flex!important;align-items:center!important;justify-content:center!important;height:62px!important;min-height:62px!important;max-height:62px!important;box-sizing:border-box!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) > [data-testid="stVerticalBlock"] {{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;height:62px!important;min-height:62px!important;padding:0!important;margin:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) [data-testid="stButton"] {{width:40px!important;height:40px!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_fallback_"] {{height:62px!important;min-height:62px!important;display:flex!important;align-items:center!important;justify-content:center!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_fallback_"] [data-testid="stButton"] {{margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_edit_remove_"] {{padding-top:1px!important;}}
 .sv-watch-delete-column button:hover {{background:#ff6974!important;color:#210d12!important;}}
 .sv-watch-sort-note {{font-size:.69rem;color:#8391a4;margin:4px 0 11px;}}
 .sv-watch-new-list-row {{display:flex;align-items:center;gap:10px;padding:15px 6px;margin-top:10px;color:#9aa8b8;font-weight:700;}}
@@ -1466,26 +1472,27 @@ def db_init() -> None:
                 )
                 positions[list_id] = position + 1
 
-        # Ensure a default list exists and append it without disturbing existing list order.
+        # Seed the legacy/default list only when the saved-list table is empty.
+        # If a user deletes "Watchlist 1" while other lists remain, do not
+        # recreate it on the next Streamlit rerun.
+        saved_list_count = int(con.execute(
+            "SELECT COUNT(*) FROM saved_watchlists"
+        ).fetchone()[0])
+        if saved_list_count == 0:
+            con.execute(
+                "INSERT INTO saved_watchlists(name, created_at, sort_order) VALUES(?, ?, 0)",
+                ("Watchlist 1", datetime.now(timezone.utc).isoformat()),
+            )
+
         default_row = con.execute(
             "SELECT id FROM saved_watchlists WHERE name=?", ("Watchlist 1",)
         ).fetchone()
-        if default_row is None:
-            next_list_order = int(con.execute(
-                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_watchlists"
-            ).fetchone()[0])
+        if default_row is not None:
+            default_id = int(default_row["id"])
             con.execute(
-                "INSERT INTO saved_watchlists(name, created_at, sort_order) VALUES(?, ?, ?)",
-                ("Watchlist 1", datetime.now(timezone.utc).isoformat(), next_list_order),
+                "INSERT OR IGNORE INTO saved_watchlist_items(watchlist_id,symbol,label,added_at) "
+                "SELECT ?,symbol,label,added_at FROM watchlist", (default_id,)
             )
-            default_row = con.execute(
-                "SELECT id FROM saved_watchlists WHERE name=?", ("Watchlist 1",)
-            ).fetchone()
-        default_id = int(default_row["id"])
-        con.execute(
-            "INSERT OR IGNORE INTO saved_watchlist_items(watchlist_id,symbol,label,added_at) "
-            "SELECT ?,symbol,label,added_at FROM watchlist", (default_id,)
-        )
 
 
 def db_get_watchlist_names() -> list[str]:
@@ -1557,11 +1564,36 @@ def db_rename_watchlist(old_name: str, new_name: str) -> None:
 
 
 def db_delete_watchlist(name: str) -> None:
+    clean_name = str(name or "").strip()
     with db_connection() as con:
+        row = con.execute(
+            "SELECT id FROM saved_watchlists WHERE name=?", (clean_name,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("This watchlist no longer exists.")
         count = int(con.execute("SELECT COUNT(*) FROM saved_watchlists").fetchone()[0])
         if count <= 1:
             raise ValueError("Keep at least one watchlist.")
-        con.execute("DELETE FROM saved_watchlists WHERE name=?", (name,))
+
+        list_id = int(row["id"])
+        symbols = [
+            str(item["symbol"])
+            for item in con.execute(
+                "SELECT symbol FROM saved_watchlist_items WHERE watchlist_id=?",
+                (list_id,),
+            ).fetchall()
+        ]
+        con.execute("DELETE FROM saved_watchlists WHERE id=?", (list_id,))
+
+        # The legacy single-list table is only a mirror. Keep symbols still
+        # present in another saved list; remove orphaned ones.
+        for symbol in symbols:
+            still_saved = con.execute(
+                "SELECT 1 FROM saved_watchlist_items WHERE symbol=? LIMIT 1",
+                (symbol,),
+            ).fetchone()
+            if still_saved is None:
+                con.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
 
 
 def render_watchlist_picker(symbol: str, label: str) -> None:
@@ -7580,16 +7612,16 @@ elif page == "Watchlist & Alerts":
                     )
                     sorted_display_names = sorted_display_names or list(display_to_name.keys())
                 with delete_col:
-                    st.markdown("<div style='height:2px'></div>", unsafe_allow_html=True)
-                    for list_index, display_name in enumerate(sorted_display_names):
-                        with st.container(key=f"sv_watch_manager_delete_{list_index}"):
-                            if st.button(
-                                "×",
-                                key=f"sv_watch_manager_delete_button_{list_index}",
-                                help=f"Delete {display_name}",
-                            ):
-                                st.session_state["sv_watch_delete_confirm"] = display_to_name[display_name]
-                                st.rerun()
+                    with st.container(key="sv_watch_manager_delete_column"):
+                        for list_index, display_name in enumerate(sorted_display_names):
+                            with st.container(key=f"sv_watch_manager_delete_{list_index}"):
+                                if st.button(
+                                    "×",
+                                    key=f"sv_watch_manager_delete_button_{list_index}",
+                                    help=f"Delete {display_name}",
+                                ):
+                                    st.session_state["sv_watch_delete_confirm"] = display_to_name[display_name]
+                                    st.rerun()
 
                 reordered_names = [display_to_name[label] for label in sorted_display_names if label in display_to_name]
                 if reordered_names != names:
