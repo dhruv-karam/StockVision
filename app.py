@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.9"
+APP_VERSION = "4.32.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2085,7 +2085,7 @@ def _close_searched_index_detailed_chart() -> None:
 
 
 def render_searched_index_detailed_chart(index_name: str) -> None:
-    """Render an expanded line/volume chart and a price-alert control inline."""
+    """Render the expanded index chart, with period controls below the chart."""
     index_name = str(index_name or "").strip()
     ticker = INDEXES.get(index_name)
     if not ticker:
@@ -2096,13 +2096,8 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
     st.markdown(f"### {index_name} · Detailed chart")
     st.caption("Detailed index-level history with traded volume where supplied by the data provider.")
 
-    # Keep the range selector compact and remove chart-style and custom-range controls.
-    period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All"]
-    period_key = f"sv_search_index_detail_period_{_slug(index_name)}"
-    toolbar_period, toolbar_alert = st.columns([5.4, 1.0], vertical_alignment="center")
-    with toolbar_period:
-        period = segmented_choice("Detailed chart period", period_options, "6M", period_key)
-
+    # Keep the alert action above the graph.
+    _alert_spacer, toolbar_alert = st.columns([5.4, 1.0], vertical_alignment="center")
     with toolbar_alert:
         with st.popover("Set alert", use_container_width=False, icon=":material/notifications_active:"):
             _alert_latest, _alert_change, _alert_percent = get_index_quote_summary(ticker)
@@ -2147,17 +2142,44 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
                 st.success(f"Price alert saved for {index_name}.")
                 st.caption("The alert is evaluated when index market data is refreshed in Watchlist & Alerts.")
 
+    # Create the visual slots in chart-then-controls order. Streamlit placeholders
+    # let us render the controls first (to obtain the selected period for the data
+    # request) while keeping them visually below the chart.
+    chart_placeholder = st.empty()
+    controls_placeholder = st.empty()
+
+    period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
+    period_key = f"sv_search_index_detail_period_{_slug(index_name)}"
+    custom_dates_key = f"sv_search_index_detail_custom_dates_{_slug(index_name)}"
+    default_custom_end = datetime.now().date()
+    default_custom_start = default_custom_end - timedelta(days=365)
+    st.session_state.setdefault(custom_dates_key, (default_custom_start, default_custom_end))
+
+    with controls_placeholder.container():
+        period = segmented_choice("Detailed chart period", period_options, "6M", period_key)
+        selected_custom_dates = st.session_state.get(custom_dates_key, (default_custom_start, default_custom_end))
+        if period == "Custom Range":
+            selected_custom_dates = st.date_input(
+                "Custom date range",
+                value=selected_custom_dates,
+                key=custom_dates_key,
+            )
+
     period_map = {
         "1D": ("1d", "5m"), "1W": ("5d", "15m"),
         "1M": ("1mo", "1d"), "3M": ("3mo", "1d"),
         "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
         "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
     }
-    history_range, interval = period_map.get(period, period_map["6M"])
+    if period == "Custom Range":
+        history_range, interval = "max", "1d"
+    else:
+        history_range, interval = period_map.get(period, period_map["6M"])
     frame = get_history(ticker, history_range, interval)
 
     if frame is None or frame.empty or "Close" not in frame:
-        st.info(f"Detailed historical data is currently unavailable for {index_name}.")
+        with chart_placeholder.container():
+            st.info(f"Detailed historical data is currently unavailable for {index_name}.")
     else:
         chart_frame = frame.copy()
         for column in ("Open", "High", "Low", "Close"):
@@ -2168,83 +2190,106 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
             np.isfinite(chart_frame["Close"].to_numpy(dtype=float))
             & (chart_frame["Close"].to_numpy(dtype=float) > 0)
         ]
-        if chart_frame.empty:
-            st.info(f"No valid observations were returned for {index_name}.")
-        else:
-            _close_colour = "#32B58D"
-            if len(chart_frame) > 1 and float(chart_frame["Close"].iloc[-1]) < float(chart_frame["Close"].iloc[0]):
-                _close_colour = "#EF777D"
 
-            price_trace = go.Scatter(
-                x=chart_frame.index,
-                y=chart_frame["Close"],
-                mode="lines",
-                name=index_name,
-                line=dict(color=_close_colour, width=2.15),
-                connectgaps=False,
-                hovertemplate=(
-                    "<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}"
-                    "<br>Index level: %{y:,.2f}<extra></extra>"
-                ),
-            )
+        _custom_range_error = False
+        if period == "Custom Range":
+            if isinstance(selected_custom_dates, (tuple, list)) and len(selected_custom_dates) == 2:
+                _custom_start, _custom_end = selected_custom_dates
+                if _custom_start and _custom_end and _custom_start <= _custom_end:
+                    _chart_index = pd.DatetimeIndex(pd.to_datetime(chart_frame.index, errors="coerce"))
+                    if _chart_index.tz is not None:
+                        _chart_index = _chart_index.tz_localize(None)
+                    chart_frame.index = _chart_index
+                    chart_frame = chart_frame.loc[
+                        ~chart_frame.index.isna()
+                        & (chart_frame.index.date >= _custom_start)
+                        & (chart_frame.index.date <= _custom_end)
+                    ]
+                else:
+                    _custom_range_error = True
+            else:
+                _custom_range_error = True
 
-            _volume = (
-                pd.to_numeric(chart_frame["Volume"], errors="coerce").fillna(0)
-                if "Volume" in chart_frame.columns
-                else pd.Series(0, index=chart_frame.index)
-            )
-            _volume_colours = [
-                "#32B58D" if pd.notna(_o) and pd.notna(_c) and _c >= _o else "#EF777D"
-                for _o, _c in zip(
-                    chart_frame["Open"] if "Open" in chart_frame.columns else chart_frame["Close"],
-                    chart_frame["Close"],
-                )
-            ]
-            fig = make_subplots(
-                rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.035,
-                row_heights=[0.76, 0.24], specs=[[{"secondary_y": False}], [{"secondary_y": False}]],
-            )
-            fig.add_trace(price_trace, row=1, col=1)
-            if "Volume" in chart_frame.columns:
-                fig.add_trace(
-                    go.Bar(
-                        x=chart_frame.index, y=_volume, name="Volume",
-                        marker_color=_volume_colours, opacity=0.72,
-                        hovertemplate="Volume: %{y:,.0f}<extra></extra>",
+        with chart_placeholder.container():
+            if _custom_range_error:
+                st.warning("Choose a valid start and end date for the custom chart range.")
+            elif chart_frame.empty:
+                st.info(f"No index observations were found for {index_name} in the selected range.")
+            else:
+                _close_colour = "#32B58D"
+                if len(chart_frame) > 1 and float(chart_frame["Close"].iloc[-1]) < float(chart_frame["Close"].iloc[0]):
+                    _close_colour = "#EF777D"
+
+                price_trace = go.Scatter(
+                    x=chart_frame.index,
+                    y=chart_frame["Close"],
+                    mode="lines",
+                    name=index_name,
+                    line=dict(color=_close_colour, width=2.15),
+                    connectgaps=False,
+                    hovertemplate=(
+                        "<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}"
+                        "<br>Index level: %{y:,.2f}<extra></extra>"
                     ),
-                    row=2, col=1,
                 )
-            fig.update_layout(
-                title=None, height=480, showlegend=False, hovermode="x unified",
-                margin=dict(l=12, r=14, t=16, b=18),
-                xaxis_rangeslider_visible=False,
-            )
-            _detail_y_range = _dynamic_price_range(chart_frame["Close"].to_numpy(dtype=float), pad_fraction=0.06)
-            fig.update_yaxes(
-                title_text="Index level", tickformat=",.0f",
-                gridcolor=C["grid"], zeroline=False,
-                range=_detail_y_range, autorange=False if _detail_y_range else True,
-                row=1, col=1,
-            )
-            fig.update_yaxes(
-                title_text="Volume", tickformat="~s", gridcolor=C["grid"],
-                zeroline=False, row=2, col=1,
-            )
-            fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False, row=1, col=1)
-            fig.update_xaxes(gridcolor=C["grid"], zeroline=False, row=2, col=1)
-            render_chart(chart_layout(fig, 480, False), width="stretch", config={"displayModeBar": False})
 
-            last_level = safe_num(chart_frame["Close"].iloc[-1])
-            first_level = safe_num(chart_frame["Close"].iloc[0])
-            _detail_change = (
-                last_level / first_level - 1
-                if np.isfinite(last_level) and np.isfinite(first_level) and first_level > 0
-                else np.nan
-            )
-            detail_stats = st.columns(3)
-            detail_stats[0].metric("Latest level", nfmt(last_level))
-            detail_stats[1].metric("Period change", pct(_detail_change))
-            detail_stats[2].metric("Observations", f"{len(chart_frame):,}")
+                _volume = (
+                    pd.to_numeric(chart_frame["Volume"], errors="coerce").fillna(0)
+                    if "Volume" in chart_frame.columns
+                    else pd.Series(0, index=chart_frame.index)
+                )
+                _volume_colours = [
+                    "#32B58D" if pd.notna(_o) and pd.notna(_c) and _c >= _o else "#EF777D"
+                    for _o, _c in zip(
+                        chart_frame["Open"] if "Open" in chart_frame.columns else chart_frame["Close"],
+                        chart_frame["Close"],
+                    )
+                ]
+                fig = make_subplots(
+                    rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.035,
+                    row_heights=[0.76, 0.24], specs=[[{"secondary_y": False}], [{"secondary_y": False}]],
+                )
+                fig.add_trace(price_trace, row=1, col=1)
+                if "Volume" in chart_frame.columns:
+                    fig.add_trace(
+                        go.Bar(
+                            x=chart_frame.index, y=_volume, name="Volume",
+                            marker_color=_volume_colours, opacity=0.72,
+                            hovertemplate="Volume: %{y:,.0f}<extra></extra>",
+                        ),
+                        row=2, col=1,
+                    )
+                fig.update_layout(
+                    title=None, height=480, showlegend=False, hovermode="x unified",
+                    margin=dict(l=12, r=14, t=16, b=18),
+                    xaxis_rangeslider_visible=False,
+                )
+                _detail_y_range = _dynamic_price_range(chart_frame["Close"].to_numpy(dtype=float), pad_fraction=0.06)
+                fig.update_yaxes(
+                    title_text="Index level", tickformat=",.0f",
+                    gridcolor=C["grid"], zeroline=False,
+                    range=_detail_y_range, autorange=False if _detail_y_range else True,
+                    row=1, col=1,
+                )
+                fig.update_yaxes(
+                    title_text="Volume", tickformat="~s", gridcolor=C["grid"],
+                    zeroline=False, row=2, col=1,
+                )
+                fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False, row=1, col=1)
+                fig.update_xaxes(gridcolor=C["grid"], zeroline=False, row=2, col=1)
+                render_chart(chart_layout(fig, 480, False), width="stretch", config={"displayModeBar": False})
+
+                last_level = safe_num(chart_frame["Close"].iloc[-1])
+                first_level = safe_num(chart_frame["Close"].iloc[0])
+                _detail_change = (
+                    last_level / first_level - 1
+                    if np.isfinite(last_level) and np.isfinite(first_level) and first_level > 0
+                    else np.nan
+                )
+                detail_stats = st.columns(3)
+                detail_stats[0].metric("Latest level", nfmt(last_level))
+                detail_stats[1].metric("Period change", pct(_detail_change))
+                detail_stats[2].metric("Observations", f"{len(chart_frame):,}")
 
     st.button(
         "← Back to overview chart",
