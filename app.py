@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.5"
+APP_VERSION = "4.34.6"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -5434,18 +5434,81 @@ control_cols = st.columns([1.0])
 with control_cols[0]:
     search_query = st.session_state.get("sv_live_search_query", "")
     search_options = build_live_search_options(search_query)
+
+    # Add a bookmark control to global suggestions. The destination is the
+    # active watchlist when available, otherwise the first saved list.
+    global_watchlist_names = db_get_watchlist_names()
+    global_bookmark_list = (
+        st.session_state.get("sv_watchlist_selected_name")
+        or st.session_state.get("sv_selected_watchlist")
+        or (global_watchlist_names[0] if global_watchlist_names else "")
+    )
+    if global_bookmark_list not in global_watchlist_names and global_watchlist_names:
+        global_bookmark_list = global_watchlist_names[0]
+
+    global_saved_symbols = set()
+    if global_bookmark_list:
+        global_saved_rows = db_get_watchlist(global_bookmark_list)
+        if not global_saved_rows.empty:
+            global_saved_symbols = {
+                str(value).upper()
+                for value in global_saved_rows["symbol"].tolist()
+            }
+
+    for option in search_options:
+        option_symbol = str(option.get("symbol") or "").upper().strip()
+        option_type = str(option.get("type") or "").lower()
+        option["watchlist_bookmarkable"] = (
+            bool(option_symbol) and option_type in {"company", "index"}
+        )
+        option["watchlist_saved"] = option_symbol in global_saved_symbols
+
     live_search_event = sv_live_search_component(
         options=search_options,
         query=search_query,
         dismissed_query=st.session_state.get("sv_live_search_dismissed_query", ""),
         key="sv_live_search_component",
+        bookmark_enabled=True,
         default=None,
     )
 
     if isinstance(live_search_event, dict):
         action = live_search_event.get("action")
         event_query = str(live_search_event.get("query", "")).strip()
-        if action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
+        if action == "bookmark":
+            item = live_search_event.get("item") or {}
+            bookmark_symbol = str(item.get("symbol") or "").strip().upper()
+            bookmark_type = str(item.get("type") or "").lower()
+            event_id = str(live_search_event.get("event_id") or "")
+            bookmark_event_key = (event_id, bookmark_symbol, global_bookmark_list)
+
+            if (
+                bookmark_symbol
+                and bookmark_type in {"company", "index"}
+                and global_bookmark_list
+                and st.session_state.get("sv_global_search_bookmark_processed") != bookmark_event_key
+            ):
+                st.session_state["sv_global_search_bookmark_processed"] = bookmark_event_key
+                try:
+                    if bookmark_symbol in global_saved_symbols:
+                        db_remove_watch(bookmark_symbol, global_bookmark_list)
+                        st.toast(
+                            f"Removed {item.get('label') or bookmark_symbol} from {global_bookmark_list}."
+                        )
+                    else:
+                        bookmark_label = re.sub(
+                            r"\s+\(NSE\)$",
+                            "",
+                            str(item.get("label") or bookmark_symbol),
+                            flags=re.I,
+                        )
+                        db_add_watch(bookmark_symbol, bookmark_label, global_bookmark_list)
+                        st.toast(f"Added {bookmark_label} to {global_bookmark_list}.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+
+        elif action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
             st.session_state["sv_live_search_query"] = event_query
             # Start a fresh selection cycle, including when the same index is
             # selected again later in the session.
