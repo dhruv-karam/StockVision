@@ -491,70 +491,75 @@ sv_content_fit_stock_tabs_component = components.declare_component(
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render compact, text-width buttons in a single horizontal tab strip."""
+    """Render compact, content-width segmented tabs with a legacy fallback."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
 
     current = selected if selected in clean else clean[0]
-    strip_key = "sv_tabstrip_" + re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
+    strip_key = "sv_intrinsic_segment_" + re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
 
+    # Use the native segmented control so adjacent options form one grouped
+    # selector, like the Chart type and Allocation Analysis controls.
     st.markdown(
         f"""
         <style>
-        /* Streamlit may put the key class on the vertical block itself,
-           rather than on a parent. Target both DOM arrangements. */
-        .st-key-{strip_key},
-        .st-key-{strip_key} [data-testid="stVerticalBlock"] {{
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            align-items: center !important;
-            justify-content: flex-start !important;
-            gap: 8px !important;
+        .st-key-{strip_key} {{
+            width: max-content !important;
+            max-width: 100% !important;
+        }}
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] {{
+            display: inline-flex !important;
             width: max-content !important;
             max-width: 100% !important;
             overflow-x: auto !important;
+            flex-wrap: nowrap !important;
+            scrollbar-width: thin !important;
         }}
-
-        /* Each Streamlit element wrapper should take only its own content width. */
-        .st-key-{strip_key} [data-testid="stElementContainer"] {{
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] > div {{
             display: flex !important;
             flex: 0 0 auto !important;
+            flex-wrap: nowrap !important;
+            width: max-content !important;
+            min-width: 0 !important;
+        }}
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] button,
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] [role="radio"] {{
+            box-sizing: border-box !important;
+            display: inline-flex !important;
             align-items: center !important;
-            width: max-content !important;
-            min-width: 0 !important;
-            max-width: none !important;
-            margin: 0 !important;
-        }}
-
-        .st-key-{strip_key} [data-testid="stButton"] {{
-            display: inline-flex !important;
+            justify-content: center !important;
             flex: 0 0 auto !important;
-            width: max-content !important;
-            min-width: 0 !important;
-            max-width: none !important;
-        }}
-
-        .st-key-{strip_key} [data-testid="stButton"] > button {{
-            display: inline-flex !important;
-            flex: 0 0 auto !important;
-            width: max-content !important;
+            width: auto !important;
             min-width: 0 !important;
             max-width: none !important;
             height: {int(tab_height)}px !important;
             min-height: {int(tab_height)}px !important;
             padding: 0 14px !important;
             white-space: nowrap !important;
-            border-radius: 8px !important;
-            font-size: 12px !important;
-            font-weight: 600 !important;
         }}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
+    segmented = getattr(st, "segmented_control", None)
+    if callable(segmented):
+        with st.container(key=strip_key):
+            try:
+                value = segmented(
+                    " ", options=clean, default=current, key=key,
+                    label_visibility="collapsed", width="content",
+                )
+            except TypeError:
+                # Older Streamlit releases may not accept the width argument.
+                value = segmented(
+                    " ", options=clean, default=current, key=key,
+                    label_visibility="collapsed",
+                )
+        return value if value in clean else current
+
+    # Older Streamlit fallback: same compact inline group, no stretched columns.
     with st.container(key=strip_key):
         for i, option in enumerate(clean):
             clicked = st.button(
@@ -907,7 +912,7 @@ div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"] bu
 div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:36px!important;}}
 div[class*="st-key-sv_tech_ma_type_"] [data-testid="stSegmentedControl"] button {{flex:0 0 132px!important;width:132px!important;min-width:132px!important;max-width:132px!important;height:38px!important;}}
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button,
-div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:38px!important;}}
+div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 auto!important;width:auto!important;min-width:0!important;max-width:none!important;height:38px!important;}}
 
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
@@ -948,10 +953,10 @@ div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl
 div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
  background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
 }}
-/* Fixed-size stock-chart range buttons. */
+/* Content-width stock-chart range options. */
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button,
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button {{
- flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:38px!important;min-height:38px!important;white-space:nowrap!important;
+ flex:0 0 auto!important;width:auto!important;min-width:0!important;max-width:none!important;height:38px!important;min-height:38px!important;padding-left:14px!important;padding-right:14px!important;white-space:nowrap!important;
 }}
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
