@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.2"
+APP_VERSION = "4.29.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -357,7 +357,7 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
 .tab:last-child { border-right-width: 1px; border-radius: 0 8px 8px 0; }
 .tab:only-child { border-radius: 8px; }
 .tab:hover { background: #192431; border-color: #596779; }
-.tab[aria-selected="true"] {
+.tab[aria-pressed="true"] {
   position: relative; z-index: 1; color: #ffffff; background: #21171b;
   border: 1px solid #b44d5d; box-shadow: inset 0 0 0 1px rgba(180,77,93,.45), 0 0 0 1px rgba(180,77,93,.12);
 }
@@ -366,7 +366,7 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
 </head>
 <body>
 <div class="viewport" id="viewport">
-  <div class="tabs" id="tabs" role="tablist" aria-label="Company sections"></div>
+  <div class="tabs" id="tabs" role="group" aria-label="Selection options"></div>
 </div>
 <script>
 (function () {
@@ -374,6 +374,9 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
   const viewport = document.getElementById('viewport');
   let options = [];
   let selected = '';
+  let tabWidth = 128;
+  let tabHeight = 40;
+  let frameHeight = 51;
 
   function sendValue(value) {
     window.parent.postMessage({
@@ -388,7 +391,7 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
     window.parent.postMessage({
       isStreamlitMessage: true,
       type: 'streamlit:setFrameHeight',
-      height: 51
+      height: frameHeight
     }, '*');
   }
 
@@ -406,10 +409,15 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
       button.type = 'button';
       button.className = 'tab';
       button.textContent = value;
-      button.setAttribute('role', 'tab');
-      button.setAttribute('aria-selected', value === selected ? 'true' : 'false');
-      button.setAttribute('aria-controls', 'company-detail-panel');
-      button.tabIndex = value === selected ? 0 : -1;
+      button.setAttribute('aria-pressed', value === selected ? 'true' : 'false');
+      button.tabIndex = 0;
+      button.style.flex = `0 0 ${tabWidth}px`;
+      button.style.width = `${tabWidth}px`;
+      button.style.minWidth = `${tabWidth}px`;
+      button.style.maxWidth = `${tabWidth}px`;
+      button.style.height = `${tabHeight}px`;
+      button.style.minHeight = `${tabHeight}px`;
+      button.style.maxHeight = `${tabHeight}px`;
       button.addEventListener('click', () => choose(value));
       button.addEventListener('keydown', (event) => {
         if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
@@ -431,11 +439,18 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
     const args = data.args || {};
     const nextOptions = Array.isArray(args.options) ? args.options.map(String) : [];
     const nextSelected = String(args.selected || '');
+    const nextWidth = Number.isFinite(Number(args.tab_width)) && Number(args.tab_width) > 0 ? Number(args.tab_width) : 128;
+    const nextHeight = Number.isFinite(Number(args.tab_height)) && Number(args.tab_height) > 0 ? Number(args.tab_height) : 40;
+    const nextFrameHeight = Number.isFinite(Number(args.frame_height)) && Number(args.frame_height) > 0 ? Number(args.frame_height) : 51;
     const optionsChanged = JSON.stringify(nextOptions) !== JSON.stringify(options);
     const selectionChanged = nextSelected !== selected;
+    const dimensionsChanged = nextWidth !== tabWidth || nextHeight !== tabHeight || nextFrameHeight !== frameHeight;
     options = nextOptions;
+    tabWidth = nextWidth;
+    tabHeight = nextHeight;
+    frameHeight = nextFrameHeight;
     if (options.length) selected = options.includes(nextSelected) ? nextSelected : options[0];
-    if (optionsChanged || selectionChanged) render();
+    if (optionsChanged || selectionChanged || dimensionsChanged) render();
     else setFrameHeight();
   });
 
@@ -4660,6 +4675,7 @@ elif page == "Explore Stocks":
             selected=current_detail_tab,
             default=current_detail_tab,
             key="sv_stock_detail_tabs_fixed",
+            tab_width=128, tab_height=40, frame_height=51,
         )
         if selected_detail_tab in stock_sections:
             st.session_state["sv_stock_detail_tab"] = selected_detail_tab
@@ -4726,11 +4742,19 @@ elif page == "Explore Stocks":
                 chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
-            # Range selector is below the price graph and preserves fixed sizing.
-            segmented_choice(
-                "Price history", ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"],
-                "5Y", overview_period_key,
+            # Fixed 148 x 32 px segments. The labels never determine width;
+            # narrow viewports scroll horizontally instead of compressing tabs.
+            overview_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
+            selected_overview_period = sv_fixed_stock_tabs_component(
+                options=overview_period_options,
+                selected=st.session_state.get(overview_period_key, chart_period),
+                default=st.session_state.get(overview_period_key, chart_period),
+                key="sv_stock_overview_period_fixed",
+                tab_width=148, tab_height=32, frame_height=43,
             )
+            if selected_overview_period in overview_period_options and selected_overview_period != st.session_state.get(overview_period_key, chart_period):
+                st.session_state[overview_period_key] = selected_overview_period
+                st.rerun()
             if st.session_state.get(overview_period_key) == "Custom Range":
                 st.date_input("Custom chart range", value=custom_overview_dates, key=overview_custom_key)
 
@@ -4923,12 +4947,20 @@ elif page == "Explore Stocks":
                 st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
             else:
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
-            # Period controls intentionally sit below the chart. State is read
-            # before rendering, so a changed button updates the chart on rerun.
-            detailed_period = segmented_choice(
-                "Chart period", ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"],
-                "6M", chart_period_key,
+            # Fixed 148 x 32 px period segments; same dimensions for every label.
+            # On narrow screens the strip scrolls horizontally without shrinking.
+            detailed_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
+            selected_detailed_period = sv_fixed_stock_tabs_component(
+                options=detailed_period_options,
+                selected=st.session_state.get(chart_period_key, detailed_period),
+                default=st.session_state.get(chart_period_key, detailed_period),
+                key=f"{chart_period_key}_fixed",
+                tab_width=148, tab_height=32, frame_height=43,
             )
+            if selected_detailed_period in detailed_period_options and selected_detailed_period != st.session_state.get(chart_period_key, detailed_period):
+                st.session_state[chart_period_key] = selected_detailed_period
+                st.rerun()
+            detailed_period = st.session_state.get(chart_period_key, detailed_period)
             if detailed_period == "Custom Range":
                 st.date_input(
                     "Custom chart range", value=custom_chart_dates,
