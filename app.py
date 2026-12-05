@@ -39,13 +39,13 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 # =============================================================================
 
 st.set_page_config(
-    page_title="STOCKVISION AI | Equity Intelligence",
+    page_title="STOCKVISION | Equity Intelligence",
     page_icon="◈",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.3"
+APP_VERSION = "4.31.4"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -4274,6 +4274,14 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         st.session_state.sv_page = "News & Sentiment"
 
 
+# Main-page product masthead. Keep it first in the page content, above ticker/search.
+st.markdown(
+    "<div style='display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
+    "<div><div class='sv-brand'>STOCK<span>VISION</span></div>"
+    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div></div>",
+    unsafe_allow_html=True,
+)
+
 # The ticker is fixed at the top of the viewport and remains visible across every page.
 render_market_index_ticker_ribbon()
 
@@ -4344,13 +4352,6 @@ with control_cols[0]:
 
 
 
-# Main-page product masthead.
-st.markdown(
-    "<div style='display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
-    "<div><div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
-    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div></div>",
-    unsafe_allow_html=True,
-)
 # Main navigation is provided by the persistent bottom ribbon at the end of the page.
 
 # The secondary Workspace selector has been removed from the visible UI.
