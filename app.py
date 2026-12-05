@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.6"
+APP_VERSION = "4.31.7"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2070,6 +2070,22 @@ def selected_period_return(frame: pd.DataFrame, period_label: str, previous_clos
     return float(last / base - 1) if np.isfinite(base) and base > 0 else np.nan
 
 
+def _open_searched_index_detailed_chart(index_name: str) -> None:
+    """Callback: switch to detailed index performance before widgets are rebuilt."""
+    index_name = str(index_name or "").strip()
+    if index_name not in INDEXES:
+        return
+    st.session_state["sv_dashboard_index_pick"] = [index_name]
+    st.session_state["sv_dashboard_index_search_name"] = index_name
+    st.session_state["sv_index_compare_slot_1"] = index_name
+    st.session_state["sv_index_compare_slot_2"] = ""
+    st.session_state["sv_index_compare_slot_3"] = ""
+    st.session_state["sv_overview_selected_indices"] = [index_name]
+    # This is called by Streamlit before the next script run, so it is safe to
+    # update the segmented_control widget's key before that widget is created.
+    st.session_state["sv_dashboard_view"] = "Index performance"
+
+
 def render_searched_index_overview_chart(index_name: str) -> None:
     """Show the index selected from global search directly on Market Overview."""
     index_name = str(index_name or "").strip()
@@ -2161,20 +2177,14 @@ def render_searched_index_overview_chart(index_name: str) -> None:
 
     detail_cols = st.columns([1, 4], vertical_alignment="center")
     with detail_cols[0]:
-        if st.button(
+        st.button(
             "Detailed chart",
             key=f"sv_searched_index_detailed_{_slug(index_name)}",
             width="content",
             type="secondary",
-        ):
-            st.session_state["sv_dashboard_index_pick"] = [index_name]
-            st.session_state["sv_dashboard_index_search_name"] = index_name
-            st.session_state["sv_index_compare_slot_1"] = index_name
-            st.session_state["sv_index_compare_slot_2"] = ""
-            st.session_state["sv_index_compare_slot_3"] = ""
-            st.session_state["sv_overview_selected_indices"] = [index_name]
-            st.session_state["sv_dashboard_view"] = "Index performance"
-            st.rerun()
+            on_click=_open_searched_index_detailed_chart,
+            args=(index_name,),
+        )
 
 
 def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
