@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.19"
+APP_VERSION = "4.34.20"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -454,7 +454,7 @@ html,body{margin:0;padding:0;width:100%;background:transparent;color:#e9eff7;ove
 .row{display:grid;grid-template-columns:32px minmax(0,1fr) 44px;align-items:center;gap:10px;width:100%;height:70px;min-height:70px;max-height:70px;padding:0 10px;border-bottom:1px solid rgba(140,158,180,.22);background:#171716;transition:background .12s,opacity .12s}
 .row:hover{background:#1c1d1c}.row.dragging{opacity:.42;background:#1c2b36}.row.drop-target{background:#1c2b36;box-shadow:inset 0 0 0 1px rgba(58,200,165,.48)}
 .handle{width:28px;height:42px;display:flex;align-items:center;justify-content:center;color:#8998aa;font-size:22px;line-height:1;letter-spacing:-4px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
-.handle:active{cursor:grabbing}.details{min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;text-align:center;overflow:hidden}
+.handle:active{cursor:grabbing}.details{min-width:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;text-align:left;overflow:hidden}
 .name{width:100%;color:#edf2f8;font-size:13px;font-weight:760;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .exchange{width:100%;color:#9aa7b7;font-size:12px;font-weight:650;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .remove{justify-self:end;width:38px;height:38px;min-width:38px;border:0;border-radius:50%;background:#ed5965;color:#210d12;display:grid;place-items:center;font-size:22px;font-weight:800;line-height:1;cursor:pointer;padding:0}
