@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.5"
+APP_VERSION = "4.29.6"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -340,12 +340,12 @@ _CONTENT_FIT_STOCK_TABS_HTML = r"""<!doctype html>
 <style>
 :root { color-scheme: dark; font-family: Manrope, Arial, sans-serif; }
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: transparent; color: #e9eff7; }
-.viewport { display: block; width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 1px 1px 4px; scrollbar-width: thin; scrollbar-color: #435064 transparent; }
-/* The strip is content-sized: its total length is the sum of the tab widths,
-   never 100% of the browser window. The viewport alone fills the parent and
-   scrolls horizontally when the content-sized strip is wider than the screen. */
-.tabs { display: flex; flex: 0 0 auto; flex-flow: row nowrap; align-items: stretch; width: max-content; min-width: max-content; max-width: none; gap: 0; }
+html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width: none; overflow: visible; background: transparent; color: #e9eff7; }
+/* Do not let the component's full-width iframe viewport become the tab strip.
+   Every wrapper is intrinsic-width; only the individual buttons determine the
+   overall strip length. On narrow screens the page can scroll horizontally. */
+.viewport { display: inline-block; width: max-content; min-width: 0; max-width: none; overflow: visible; padding: 1px 1px 4px; }
+.tabs { display: inline-flex; flex: 0 0 auto; flex-flow: row nowrap; align-items: stretch; width: max-content; min-width: 0; max-width: none; gap: 0; }
 .tab {
   appearance: none; -webkit-appearance: none; box-sizing: border-box;
   display: flex; flex: 0 0 auto; width: max-content; min-width: max-content; max-width: none;
@@ -4680,7 +4680,7 @@ elif page == "Explore Stocks":
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
             st.session_state.sv_stock_detail_tab = "Overview"
-        # The overall navigation strip fills its parent; each tab width follows its label.
+        # The navigation strip is intrinsic-width; each tab follows its own label.
         current_detail_tab = st.session_state.get("sv_stock_detail_tab", "Overview")
         selected_detail_tab = sv_content_fit_stock_tabs_component(
             options=stock_sections,
@@ -4754,7 +4754,7 @@ elif page == "Explore Stocks":
                 chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
-            # Fixed overall strip length; each period segment is sized by its label.
+            # Intrinsic overall strip length; each period segment is sized by its label.
             overview_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
             selected_overview_period = sv_content_fit_stock_tabs_component(
                 options=overview_period_options,
@@ -4958,7 +4958,7 @@ elif page == "Explore Stocks":
                 st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
             else:
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
-            # Fixed overall strip length; each period segment is sized by its label.
+            # Intrinsic overall strip length; each period segment is sized by its label.
             detailed_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
             selected_detailed_period = sv_content_fit_stock_tabs_component(
                 options=detailed_period_options,
