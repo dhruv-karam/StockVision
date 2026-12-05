@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.32.1"
+APP_VERSION = "4.32.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2085,17 +2085,13 @@ def _close_searched_index_detailed_chart() -> None:
 
 
 def render_searched_index_detailed_chart(index_name: str) -> None:
-    """Render the selected index in the same clean area-chart style as Stock Overview."""
+    """Render the detailed index chart as OHLC candles with SMA overlays."""
     index_name = str(index_name or "").strip()
     ticker = INDEXES.get(index_name)
     if not ticker:
         st.warning("The selected index does not have a supported chart symbol.")
         return
 
-    st.markdown("---")
-    st.markdown(f"### {index_name} · Detailed chart")
-
-    # Keep Set alert above the chart, without taking visual space from the chart.
     _alert_spacer, toolbar_alert = st.columns([5.4, 1.0], vertical_alignment="center")
     with toolbar_alert:
         with st.popover("Set alert", use_container_width=False, icon=":material/notifications_active:"):
@@ -2130,9 +2126,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
                 )
             if _alert_submitted:
                 _alert_operator = {
-                    "Moves above": "above",
-                    "Moves below": "below",
-                    "Hits": "hits",
+                    "Moves above": "above", "Moves below": "below", "Hits": "hits",
                 }[_alert_operator_label]
                 db_create_alert(
                     ticker, "price", _alert_operator, float(_alert_threshold),
@@ -2141,11 +2135,9 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
                 st.success(f"Price alert saved for {index_name}.")
                 st.caption("The alert is evaluated when index market data is refreshed in Watchlist & Alerts.")
 
-    # Placeholders are created in chart-then-controls order so the period
-    # selector and Custom Range picker appear directly below the chart.
+    # Placeholders are created chart-first, so the single period selector sits below it.
     chart_placeholder = st.empty()
     controls_placeholder = st.empty()
-
     period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
     period_key = f"sv_search_index_detail_period_{_slug(index_name)}"
     custom_dates_key = f"sv_search_index_detail_custom_dates_{_slug(index_name)}"
@@ -2158,9 +2150,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
         selected_custom_dates = st.session_state.get(custom_dates_key, (default_custom_start, default_custom_end))
         if period == "Custom Range":
             selected_custom_dates = st.date_input(
-                "Custom date range",
-                value=selected_custom_dates,
-                key=custom_dates_key,
+                "Custom date range", value=selected_custom_dates, key=custom_dates_key,
             )
 
     period_map = {
@@ -2169,10 +2159,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
         "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
         "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
     }
-    if period == "Custom Range":
-        history_range, interval = "max", "1d"
-    else:
-        history_range, interval = period_map.get(period, period_map["6M"])
+    history_range, interval = ("max", "1d") if period == "Custom Range" else period_map.get(period, period_map["6M"])
     frame = get_history(ticker, history_range, interval)
 
     if frame is None or frame.empty or "Close" not in frame:
@@ -2180,90 +2167,115 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
             st.info(f"Historical index data is currently unavailable for {index_name}.")
     else:
         chart_frame = frame.copy()
-        close = pd.to_numeric(chart_frame["Close"], errors="coerce")
-        valid = close.notna() & np.isfinite(close.to_numpy(dtype=float)) & (close > 0)
-        chart_frame = chart_frame.loc[valid].copy()
-        close = close.loc[valid]
+        ohlc_fields = {}
+        for field in ("Open", "High", "Low", "Close"):
+            ohlc_fields[field] = (
+                pd.to_numeric(chart_frame[field], errors="coerce")
+                if field in chart_frame.columns
+                else pd.to_numeric(chart_frame["Close"], errors="coerce")
+            )
+        candle_frame = pd.DataFrame(ohlc_fields, index=chart_frame.index).dropna()
 
         _custom_range_error = False
         if period == "Custom Range":
             if isinstance(selected_custom_dates, (tuple, list)) and len(selected_custom_dates) == 2:
                 _custom_start, _custom_end = selected_custom_dates
                 if _custom_start and _custom_end and _custom_start <= _custom_end:
-                    _chart_index = pd.DatetimeIndex(pd.to_datetime(chart_frame.index, errors="coerce"))
+                    _chart_index = pd.DatetimeIndex(pd.to_datetime(candle_frame.index, errors="coerce"))
                     if _chart_index.tz is not None:
                         _chart_index = _chart_index.tz_localize(None)
-                    chart_frame.index = _chart_index
-                    chart_frame = chart_frame.loc[
-                        ~chart_frame.index.isna()
-                        & (chart_frame.index.date >= _custom_start)
-                        & (chart_frame.index.date <= _custom_end)
+                    candle_frame.index = _chart_index
+                    candle_frame = candle_frame.loc[
+                        ~candle_frame.index.isna()
+                        & (candle_frame.index.date >= _custom_start)
+                        & (candle_frame.index.date <= _custom_end)
                     ]
-                    close = pd.to_numeric(chart_frame["Close"], errors="coerce")
                 else:
                     _custom_range_error = True
             else:
                 _custom_range_error = True
 
+        if not candle_frame.empty:
+            candle_frame = candle_frame.loc[
+                (candle_frame["High"] >= candle_frame[["Open", "Close", "Low"]].max(axis=1))
+                & (candle_frame["Low"] <= candle_frame[["Open", "Close", "High"]].min(axis=1))
+            ]
+
         with chart_placeholder.container():
             if _custom_range_error:
                 st.warning("Choose a valid start and end date for the custom chart range.")
-            elif chart_frame.empty:
-                st.info(f"No index observations were found for {index_name} in the selected range.")
+            elif candle_frame.empty:
+                st.info(f"OHLC candles are not available for {index_name} in the selected range.")
             else:
-                close_values = close.to_numpy(dtype=float)
-                _period_return = (
-                    float(close_values[-1] / close_values[0] - 1.0)
-                    if len(close_values) > 1 and close_values[0] > 0 else np.nan
-                )
-                _trend_up = not np.isfinite(_period_return) or _period_return >= 0
-                _line_colour = "#21bd82" if _trend_up else "#ef626d"
-                _fill_colour = "rgba(33,189,130,0.18)" if _trend_up else "rgba(239,98,109,0.16)"
+                close_values = candle_frame["Close"].to_numpy(dtype=float)
+                first_close = float(close_values[0])
+                last_close = float(close_values[-1])
+                period_return = last_close / first_close - 1.0 if len(close_values) > 1 and first_close > 0 else np.nan
+                _trend_colour = "#32B58D" if not np.isfinite(period_return) or period_return >= 0 else "#EF777D"
 
-                # Compact latest-period readout, matching the regular stock overview.
-                _return_cols = st.columns([3.0, 1.0], vertical_alignment="center")
-                with _return_cols[1]:
-                    st.markdown(
-                        f"<div style='text-align:right;font-size:10px;color:{C['muted']};font-weight:800'>{period} RETURN</div>"
-                        f"<div style='text-align:right;color:{_line_colour};font-weight:800'>{pct(_period_return)}</div>",
-                        unsafe_allow_html=True,
-                    )
-
-                fig = go.Figure(go.Scatter(
-                    x=chart_frame.index,
-                    y=close_values,
-                    mode="lines",
+                fig = go.Figure()
+                fig.add_trace(go.Candlestick(
+                    x=candle_frame.index,
+                    open=candle_frame["Open"],
+                    high=candle_frame["High"],
+                    low=candle_frame["Low"],
+                    close=candle_frame["Close"],
                     name=index_name,
-                    line=dict(color=_line_colour, width=2.1),
-                    fill="tozeroy",
-                    fillcolor=_fill_colour,
-                    connectgaps=False,
-                    hovertemplate=(
-                        "<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}"
-                        "<br>Index level: %{y:,.2f}<extra></extra>"
-                    ),
+                    increasing=dict(line=dict(color="#32B58D", width=1), fillcolor="#32B58D"),
+                    decreasing=dict(line=dict(color="#EF777D", width=1), fillcolor="#EF777D"),
+                    whiskerwidth=0.45,
                 ))
+
+                for window, colour in [(20, "#E5B85C"), (50, "#79B5F2"), (100, "#8F86C8")]:
+                    moving_average = candle_frame["Close"].rolling(window=window, min_periods=window).mean()
+                    if moving_average.notna().any():
+                        fig.add_trace(go.Scatter(
+                            x=candle_frame.index,
+                            y=moving_average,
+                            mode="lines",
+                            name=f"SMA {window}",
+                            line=dict(color=colour, width=1.55),
+                            connectgaps=False,
+                            hovertemplate=f"SMA {window}: %{{y:,.2f}}<extra></extra>",
+                        ))
+
+                fig.add_annotation(
+                    x=0.99, y=1.10, xref="paper", yref="paper",
+                    xanchor="right", yanchor="bottom",
+                    text=f"<b>{period} CHANGE&nbsp; {pct(period_return)}</b>",
+                    showarrow=False,
+                    font=dict(size=12, color=_trend_colour),
+                    bgcolor="rgba(12,18,28,0.72)",
+                    borderpad=4,
+                )
                 fig.update_layout(
                     title=None,
-                    height=330,
-                    showlegend=False,
-                    hovermode="x unified",
-                    margin=dict(l=10, r=10, t=12, b=16),
+                    height=480,
+                    showlegend=True,
+                    legend=dict(
+                        orientation="h", x=0.01, y=1.08,
+                        xanchor="left", yanchor="bottom",
+                        bgcolor="rgba(0,0,0,0)",
+                        font=dict(size=11, color=C["text"]),
+                    ),
+                    hovermode="x",
+                    margin=dict(l=12, r=14, t=62, b=18),
                     xaxis_title=None,
                     yaxis_title=None,
                     xaxis_rangeslider_visible=False,
                 )
-                _index_y_range = _dynamic_price_range(close_values, pad_fraction=0.06)
+                candle_bounds = np.concatenate([
+                    candle_frame["Low"].to_numpy(dtype=float),
+                    candle_frame["High"].to_numpy(dtype=float),
+                ])
+                y_range = _dynamic_price_range(candle_bounds, pad_fraction=0.06)
                 fig.update_yaxes(
-                    tickformat=",.0f",
-                    gridcolor=C["grid"],
-                    zeroline=False,
-                    range=_index_y_range,
-                    autorange=False if _index_y_range else True,
+                    tickformat=",.0f", gridcolor=C["grid"], zeroline=False,
+                    range=y_range, autorange=False if y_range else True,
                     rangemode="normal",
                 )
                 fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
-                render_chart(chart_layout(fig, 330, False), width="stretch", config={"displayModeBar": False})
+                render_chart(chart_layout(fig, 480, False), width="stretch", config={"displayModeBar": False})
 
     st.button(
         "← Back to overview chart",
@@ -2276,107 +2288,98 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
 
 
 def render_searched_index_overview_chart(index_name: str) -> None:
-    """Show the index selected from global search directly on Market Overview."""
+    """Show one selected-index chart at a time on Market Overview."""
     index_name = str(index_name or "").strip()
     ticker = INDEXES.get(index_name)
     if not ticker:
         st.warning("The selected index does not have a supported chart symbol.")
         return
 
-    st.markdown("---")
-    section(
-        f"{index_name} · Index chart",
-        "Historical index levels from the selected benchmark. Use Detailed chart for the expanded index comparison view.",
-    )
+    # Detailed mode replaces the overview chart instead of rendering beneath it.
+    if bool(st.session_state.get("sv_searched_index_detail_open", False)):
+        st.markdown(f"### {index_name} · Detailed chart")
+        render_searched_index_detailed_chart(index_name)
+        return
 
+    st.markdown("---")
+    section(f"{index_name} · Index chart", "Historical index levels from the selected benchmark.")
+    chart_placeholder = st.empty()
+    controls_placeholder = st.empty()
     period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"]
     period_key = f"sv_search_index_chart_period_{_slug(index_name)}"
-    period = segmented_choice("Index chart period", period_options, "1Y", period_key)
+
+    with controls_placeholder.container():
+        period = segmented_choice("Index chart period", period_options, "1Y", period_key)
+
     period_map = {
-        "1D": ("1d", "5m"),
-        "1W": ("5d", "15m"),
-        "1M": ("1mo", "1d"),
-        "3M": ("3mo", "1d"),
-        "6M": ("6mo", "1d"),
-        "1Y": ("1y", "1d"),
-        "3Y": ("3y", "1wk"),
-        "5Y": ("5y", "1wk"),
+        "1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"),
+        "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
+        "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"),
     }
     history_range, interval = period_map.get(period, period_map["1Y"])
     frame = get_history(ticker, history_range, interval)
 
     if frame is None or frame.empty or "Close" not in frame:
-        st.info(f"Historical chart data is currently unavailable for {index_name}.")
+        with chart_placeholder.container():
+            st.info(f"Historical index data is currently unavailable for {index_name}.")
     else:
         chart_frame = frame.copy()
         close = pd.to_numeric(chart_frame["Close"], errors="coerce")
         valid = close.notna() & np.isfinite(close.to_numpy(dtype=float)) & (close > 0)
         chart_frame = chart_frame.loc[valid].copy()
         close = close.loc[valid]
-        if chart_frame.empty:
-            st.info(f"No valid index observations were returned for {index_name}.")
-        else:
-            index_change = (
-                float(close.iloc[-1] / close.iloc[0] - 1.0)
-                if len(close) > 1 and float(close.iloc[0]) > 0 else np.nan
-            )
-            trend_colour = "#32B58D" if not np.isfinite(index_change) or index_change >= 0 else "#EF777D"
-            fill_colour = "rgba(50,181,141,0.15)" if trend_colour == "#32B58D" else "rgba(239,119,125,0.14)"
-            fig = go.Figure(go.Scatter(
-                x=chart_frame.index,
-                y=close.to_numpy(dtype=float),
-                mode="lines",
-                name=index_name,
-                line=dict(color=trend_colour, width=2.25),
-                fill="tozeroy",
-                fillcolor=fill_colour,
-                connectgaps=False,
-                hovertemplate="<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}<br>Index level: %{y:,.2f}<extra></extra>",
-            ))
-            fig.update_layout(
-                title=None,
-                height=330,
-                showlegend=False,
-                margin=dict(l=12, r=14, t=14, b=18),
-                xaxis_title=None,
-                yaxis_title="Index level",
-                hovermode="x unified",
-            )
-            # Explicitly bound the Y-axis to this selection's observed range.
-            # Without this, Plotly's "tozeroy" area fill can pull the lower axis
-            # down to zero and make a 60k-80k index series look almost flat.
-            index_y_range = _dynamic_price_range(close.to_numpy(dtype=float), pad_fraction=0.06)
-            fig.update_yaxes(
-                tickformat=",.0f",
-                gridcolor=C["grid"],
-                zeroline=False,
-                range=index_y_range,
-                autorange=False if index_y_range else True,
-                rangemode="normal",
-            )
-            fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
-            render_chart(chart_layout(fig, 330, False), width="stretch", config={"displayModeBar": False})
 
-            stat_cols = st.columns([1, 1, 2], vertical_alignment="center")
-            stat_cols[0].metric("Latest level", nfmt(float(close.iloc[-1])))
-            stat_cols[1].metric("Period change", pct(index_change))
-            stat_cols[2].caption(
-                f"Source: {DATA_SOURCE}. Latest observation: {pd.Timestamp(chart_frame.index[-1]).strftime('%d %b %Y')}."
-            )
+        with chart_placeholder.container():
+            if chart_frame.empty:
+                st.info(f"No valid index observations were returned for {index_name}.")
+            else:
+                close_values = close.to_numpy(dtype=float)
+                period_return = float(close_values[-1] / close_values[0] - 1.0) if len(close_values) > 1 and close_values[0] > 0 else np.nan
+                trend_colour = "#32B58D" if not np.isfinite(period_return) or period_return >= 0 else "#EF777D"
+                fill_colour = "rgba(50,181,141,0.15)" if trend_colour == "#32B58D" else "rgba(239,119,125,0.14)"
+                fig = go.Figure(go.Scatter(
+                    x=chart_frame.index,
+                    y=close_values,
+                    mode="lines",
+                    name=index_name,
+                    line=dict(color=trend_colour, width=2.25),
+                    fill="tozeroy",
+                    fillcolor=fill_colour,
+                    connectgaps=False,
+                    hovertemplate=f"<b>{index_name}</b><br>%{{x|%d %b %Y %H:%M}}<br>Index level: %{{y:,.2f}}<extra></extra>",
+                ))
+                fig.add_annotation(
+                    x=0.99, y=1.08, xref="paper", yref="paper",
+                    xanchor="right", yanchor="bottom",
+                    text=f"<b>{period} CHANGE&nbsp; {pct(period_return)}</b>",
+                    showarrow=False,
+                    font=dict(size=12, color=trend_colour),
+                    bgcolor="rgba(12,18,28,0.72)",
+                    borderpad=4,
+                )
+                fig.update_layout(
+                    title=None, height=330, showlegend=False,
+                    margin=dict(l=12, r=14, t=42, b=18),
+                    xaxis_title=None, yaxis_title=None, hovermode="x unified",
+                )
+                y_range = _dynamic_price_range(close_values, pad_fraction=0.06)
+                fig.update_yaxes(
+                    tickformat=",.0f", gridcolor=C["grid"], zeroline=False,
+                    range=y_range, autorange=False if y_range else True,
+                    rangemode="normal",
+                )
+                fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
+                render_chart(chart_layout(fig, 330, False), width="stretch", config={"displayModeBar": False})
 
-    _detail_is_open = bool(st.session_state.get("sv_searched_index_detail_open", False))
-    detail_cols = st.columns([1, 4], vertical_alignment="center")
-    with detail_cols[0]:
-        st.button(
-            "Detailed chart" if not _detail_is_open else "Hide detailed chart",
-            key=f"sv_searched_index_detailed_{_slug(index_name)}",
-            width="content",
-            type="secondary",
-            on_click=_open_searched_index_detailed_chart if not _detail_is_open else _close_searched_index_detailed_chart,
-            args=(index_name,) if not _detail_is_open else (),
-        )
-    if _detail_is_open:
-        render_searched_index_detailed_chart(index_name)
+    st.button(
+        "Detailed chart",
+        key=f"sv_searched_index_detailed_{_slug(index_name)}",
+        width="content",
+        type="secondary",
+        on_click=_open_searched_index_detailed_chart,
+        args=(index_name,),
+    )
+
 
 
 def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
@@ -4560,29 +4563,46 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
 
 
 def route_live_search_selection(item: dict[str, Any]) -> None:
-    item_type = str(item.get("type", ""))
+    item_type = str(item.get("type", "")).strip().lower()
+    raw_value = str(item.get("value") or item.get("symbol") or item.get("label") or "").strip()
+
+    # Resolve index names case-insensitively and accept the visible ETF-proxy label.
+    resolved_index = next((name for name in INDEXES if name.casefold() == raw_value.casefold()), None)
+    if resolved_index is None:
+        clean_label = re.sub(r"\s*\(ETF proxy\)\s*$", "", raw_value, flags=re.I).strip()
+        resolved_index = next(
+            (name for name in INDEXES if name.replace(" · ETF PROXY", "").casefold() == clean_label.casefold()),
+            None,
+        )
+    if resolved_index is None:
+        resolved = resolve_company_or_index(str(item.get("label") or "").strip())
+        if resolved and resolved[0] == "index":
+            resolved_index = resolved[1]
+
+    if item_type == "index" or resolved_index:
+        if resolved_index in INDEXES:
+            st.session_state["sv_dashboard_index_pick"] = [resolved_index]
+            st.session_state["sv_dashboard_index_search_name"] = resolved_index
+            st.session_state["sv_searched_index_detail_open"] = False
+            st.session_state["sv_page"] = "Market Dashboard"
+            st.session_state["sv_dashboard_view"] = "Overview"
+            st.session_state["sv_dashboard_index_search_request"] = resolved_index
+        return
+
     if item_type == "company":
         symbol = str(item.get("symbol") or item.get("value") or "").upper().strip()
         if symbol and symbol.endswith(".NS"):
             st.session_state.sv_global_symbol = symbol
             st.session_state.sv_global_exchange = "NSE"
-            # The Explore Stocks page is restricted to NSE listings.
             st.session_state["sv_explore_exchange"] = "NSE"
             st.session_state["sv_explore_last_symbol"] = symbol
             st.session_state.sv_page = "Explore Stocks"
-    elif item_type == "index":
-        index_name = str(item.get("value") or item.get("label") or "").strip()
-        if index_name in INDEXES:
-            st.session_state["sv_dashboard_index_pick"] = [index_name]
-            st.session_state["sv_dashboard_index_search_name"] = index_name
-            st.session_state["sv_searched_index_detail_open"] = False
-            st.session_state.sv_page = "Market Dashboard"
-            st.session_state.sv_dashboard_view = "Overview"
-    else:
-        query = str(item.get("value") or item.get("label") or "")
-        st.session_state["sv_news_search_query"] = query
-        st.session_state["news_query_input"] = query
-        st.session_state.sv_page = "News & Sentiment"
+        return
+
+    query = str(item.get("value") or item.get("label") or "")
+    st.session_state["sv_news_search_query"] = query
+    st.session_state["news_query_input"] = query
+    st.session_state.sv_page = "News & Sentiment"
 
 
 # Main-page product masthead. Keep it first in the page content, above ticker/search.
@@ -4613,6 +4633,9 @@ with control_cols[0]:
         event_query = str(live_search_event.get("query", "")).strip()
         if action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
             st.session_state["sv_live_search_query"] = event_query
+            # Start a fresh selection cycle, including when the same index is
+            # selected again later in the session.
+            st.session_state.pop("sv_live_search_processed", None)
             if event_query != st.session_state.get("sv_live_search_dismissed_query", ""):
                 st.session_state["sv_live_search_dismissed_query"] = ""
             st.rerun()
