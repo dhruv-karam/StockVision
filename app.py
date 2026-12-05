@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.8"
+APP_VERSION = "4.34.10"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1113,6 +1113,24 @@ div[class*='st-key-sv_watch_search_clear_container'] button {{background:transpa
 .sv-watch-search-empty {{padding:24px 14px;color:#9aa7b7;background:#141e2a;border-radius:12px;text-align:center;margin:12px 0;}}
 div[class*='st-key-sv_watch_search_openbar'] button {{min-height:48px!important;height:48px!important;border-radius:14px!important;text-align:left!important;justify-content:flex-start!important;background:#171f2b!important;border:1px solid #3a485a!important;color:#9eaabc!important;font-weight:550!important;padding-left:15px!important;}}
 .sv-watch-search-category-icon {{font-size:20px;color:#7f90a5;}}
+.sv-watch-picker-root {{min-height:65vh;display:flex;flex-direction:column;}}
+.sv-watch-picker-title {{font-size:1.3rem;font-weight:850;color:#159fe0;letter-spacing:-.02em;}}
+.sv-watch-picker-count {{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;background:rgba(48,190,151,.18);color:#50d2ad;font:700 .76rem 'DM Mono',monospace;white-space:nowrap;}}
+.sv-watch-picker-count.full {{background:rgba(222,77,91,.17);color:#ef7d88;}}
+.sv-watch-picker-name {{font-size:.94rem;font-weight:550;color:#e9eff6;line-height:1.3;}}
+div[class*="st-key-sv_watchlist_picker_row_"] {{padding:10px 0!important;border-bottom:1px solid rgba(140,158,180,.20)!important;}}
+div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] {{width:100%;}}
+div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] label {{width:100%;display:flex;align-items:center;justify-content:center;}}
+div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] label p {{display:none!important;}}
+div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] input {{width:21px!important;height:21px!important;}}
+div[class*="st-key-sv_watchlist_picker_close"] button {{border:0!important;background:transparent!important;color:#e7edf5!important;font-size:1.65rem!important;padding:0!important;min-height:38px!important;}}
+div[class*="st-key-sv_watchlist_picker_save"] {{position:sticky!important;bottom:0!important;z-index:90!important;padding:12px 0 5px!important;background:linear-gradient(180deg,rgba(14,18,26,0),#0e121a 22%)!important;}}
+div[class*="st-key-sv_watchlist_picker_save"] button {{width:100%!important;min-height:58px!important;border-radius:19px!important;font-size:1rem!important;font-weight:800!important;}}
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{max-height:calc(100dvh - 20px)!important;min-height:min(82vh,760px)!important;}}
+@media(max-width:680px) {{
+ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{position:fixed!important;left:0!important;right:0!important;top:0!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;height:calc(100dvh - 22px)!important;max-height:calc(100dvh - 22px)!important;min-height:calc(100dvh - 22px)!important;margin:0!important;border-radius:0!important;padding-bottom:env(safe-area-inset-bottom)!important;}}
+}}
+
 @media(max-width:680px) {{
  .sv-watch-search-row {{grid-template-columns:40px minmax(0,1fr) 40px;gap:9px;}}
  .sv-watch-search-name {{font-size:.9rem;}}\n div[class*='st-key-sv_watch_search_open_'] button {{font-size:.9rem!important;}}
@@ -1660,6 +1678,101 @@ def db_get_watchlist(watchlist_name: str = "Watchlist 1") -> pd.DataFrame:
             "ORDER BY i.sort_order, i.added_at DESC, i.symbol",
             con, params=(watchlist_name,),
         )
+
+
+
+
+def db_get_all_saved_watch_symbols() -> set[str]:
+    """Return symbols present in any saved watchlist."""
+    with db_connection() as con:
+        rows = con.execute(
+            "SELECT DISTINCT UPPER(symbol) AS symbol FROM saved_watchlist_items"
+        ).fetchall()
+    return {str(row["symbol"]) for row in rows}
+
+
+
+def db_set_symbol_watchlists(symbol: str, label: str, selected_names: list[str]) -> None:
+    """Set all saved-list memberships for one instrument atomically."""
+    clean_symbol = str(symbol or "").strip().upper()
+    clean_label = str(label or clean_symbol).strip()
+    if not clean_symbol:
+        raise ValueError("The selected instrument has no valid symbol.")
+
+    selected = set(selected_names)
+    with db_connection() as con:
+        list_rows = con.execute(
+            "SELECT id, name FROM saved_watchlists ORDER BY sort_order, created_at, id"
+        ).fetchall()
+        id_by_name = {str(row["name"]): int(row["id"]) for row in list_rows}
+        if any(name not in id_by_name for name in selected):
+            raise ValueError("One or more selected watchlists no longer exist.")
+
+        # Validate all target capacities before changing any list.
+        for name in selected:
+            list_id = id_by_name[name]
+            exists = con.execute(
+                "SELECT 1 FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?",
+                (list_id, clean_symbol),
+            ).fetchone()
+            count = int(con.execute(
+                "SELECT COUNT(*) FROM saved_watchlist_items WHERE watchlist_id=?",
+                (list_id,),
+            ).fetchone()[0])
+            if exists is None and count >= 50:
+                raise ValueError(f"{name} is full (50/50). Remove a stock before adding this instrument.")
+
+        for name, list_id in id_by_name.items():
+            if name in selected:
+                next_order = int(con.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_watchlist_items WHERE watchlist_id=?",
+                    (list_id,),
+                ).fetchone()[0])
+                con.execute(
+                    "INSERT INTO saved_watchlist_items(watchlist_id,symbol,label,added_at,sort_order) "
+                    "VALUES(?,?,?,?,?) ON CONFLICT(watchlist_id,symbol) DO UPDATE SET label=excluded.label",
+                    (list_id, clean_symbol, clean_label, datetime.now(timezone.utc).isoformat(), next_order),
+                )
+            else:
+                con.execute(
+                    "DELETE FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?",
+                    (list_id, clean_symbol),
+                )
+
+        if selected:
+            con.execute(
+                "INSERT INTO watchlist(symbol,label,added_at) VALUES(?,?,?) "
+                "ON CONFLICT(symbol) DO UPDATE SET label=excluded.label",
+                (clean_symbol, clean_label, datetime.now(timezone.utc).isoformat()),
+            )
+        else:
+            con.execute("DELETE FROM watchlist WHERE symbol=?", (clean_symbol,))
+
+
+def _watchlist_picker_key(symbol: str, list_name: str) -> str:
+    raw = f"{str(symbol).upper()}::{list_name}".encode("utf-8")
+    return "sv_watchlist_picker_" + hashlib.md5(raw).hexdigest()[:14]
+
+
+def _open_watchlist_picker(symbol: str, label: str) -> None:
+    """Open the shared list chooser with currently-saved memberships checked."""
+    clean_symbol = str(symbol or "").strip().upper()
+    if not clean_symbol:
+        raise ValueError("The selected result has no valid symbol.")
+    names = db_get_watchlist_names()
+    existing = set()
+    for list_name in names:
+        rows = db_get_watchlist(list_name)
+        if not rows.empty and clean_symbol in set(rows["symbol"].astype(str).str.upper()):
+            existing.add(list_name)
+
+    st.session_state["sv_watchlist_picker_pending"] = {
+        "symbol": clean_symbol,
+        "label": str(label or clean_symbol),
+    }
+    for list_name in names:
+        st.session_state[_watchlist_picker_key(clean_symbol, list_name)] = list_name in existing
+
 
 
 def db_create_alert(
@@ -5449,26 +5562,8 @@ with control_cols[0]:
     search_query = st.session_state.get("sv_live_search_query", "")
     search_options = build_live_search_options(search_query)
 
-    # Add a bookmark control to global suggestions. The destination is the
-    # active watchlist when available, otherwise the first saved list.
-    global_watchlist_names = db_get_watchlist_names()
-    global_bookmark_list = (
-        st.session_state.get("sv_watchlist_selected_name")
-        or st.session_state.get("sv_selected_watchlist")
-        or (global_watchlist_names[0] if global_watchlist_names else "")
-    )
-    if global_bookmark_list not in global_watchlist_names and global_watchlist_names:
-        global_bookmark_list = global_watchlist_names[0]
-
-    global_saved_symbols = set()
-    if global_bookmark_list:
-        global_saved_rows = db_get_watchlist(global_bookmark_list)
-        if not global_saved_rows.empty:
-            global_saved_symbols = {
-                str(value).upper()
-                for value in global_saved_rows["symbol"].tolist()
-            }
-
+    # Show bookmarks as saved when the instrument exists in any watchlist.
+    global_saved_symbols = db_get_all_saved_watch_symbols()
     for option in search_options:
         option_symbol = str(option.get("symbol") or "").upper().strip()
         option_type = str(option.get("type") or "").lower()
@@ -5493,33 +5588,21 @@ with control_cols[0]:
             bookmark_symbol = str(item.get("symbol") or "").strip().upper()
             bookmark_type = str(item.get("type") or item.get("kind") or "").lower()
             event_id = str(live_search_event.get("event_id") or "")
-            bookmark_event_key = (event_id, bookmark_symbol, global_bookmark_list)
+            bookmark_event_key = (event_id, bookmark_symbol)
 
             if (
                 bookmark_symbol
                 and bookmark_type in {"company", "index"}
-                and global_bookmark_list
                 and st.session_state.get("sv_global_search_bookmark_processed") != bookmark_event_key
             ):
                 st.session_state["sv_global_search_bookmark_processed"] = bookmark_event_key
-                try:
-                    if bookmark_symbol in global_saved_symbols:
-                        db_remove_watch(bookmark_symbol, global_bookmark_list)
-                        st.toast(
-                            f"Removed {item.get('label') or bookmark_symbol} from {global_bookmark_list}."
-                        )
-                    else:
-                        bookmark_label = re.sub(
-                            r"\s+\(NSE\)$",
-                            "",
-                            str(item.get("label") or bookmark_symbol),
-                            flags=re.I,
-                        )
-                        db_add_watch(bookmark_symbol, bookmark_label, global_bookmark_list)
-                        st.toast(f"Added {bookmark_label} to {global_bookmark_list}.")
-                    st.rerun()
-                except ValueError as exc:
-                    st.error(str(exc))
+                bookmark_label = re.sub(
+                    r"\s+\(NSE\)$", "",
+                    str(item.get("label") or bookmark_symbol),
+                    flags=re.I,
+                )
+                _open_watchlist_picker(bookmark_symbol, bookmark_label)
+                st.rerun()
 
         elif action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
             st.session_state["sv_live_search_query"] = event_query
@@ -5574,6 +5657,74 @@ with control_cols[0]:
                         st.session_state["sv_live_search_query"] = event_query
                         st.rerun()
 
+
+
+@st.dialog(" ", width="small")
+def _render_watchlist_picker_dialog() -> None:
+    pending = st.session_state.get("sv_watchlist_picker_pending") or {}
+    symbol = str(pending.get("symbol") or "").strip().upper()
+    label = str(pending.get("label") or symbol)
+    names = db_get_watchlist_names()
+
+    with st.container(key="sv_watchlist_picker_root"):
+        close_col, title_col = st.columns([.5, 5], vertical_alignment="center")
+        with close_col:
+            if st.button("×", key="sv_watchlist_picker_close", help="Close"):
+                st.session_state.pop("sv_watchlist_picker_pending", None)
+                st.rerun()
+        with title_col:
+            st.markdown("<div class='sv-watch-picker-title'>Watchlists</div>", unsafe_allow_html=True)
+
+        st.caption(f"Choose where to save {html_escape(label)} · {symbol}")
+        for list_index, list_name in enumerate(names):
+            list_count = len(db_get_watchlist(list_name))
+            with st.container(key=f"sv_watchlist_picker_row_{list_index}"):
+                name_col, count_col, check_col = st.columns([4.2, .9, .55], vertical_alignment="center")
+                with name_col:
+                    st.markdown(
+                        f"<div class='sv-watch-picker-name'>{html_escape(list_name)}</div>",
+                        unsafe_allow_html=True,
+                    )
+                with count_col:
+                    count_class = "full" if list_count >= 50 else ""
+                    st.markdown(
+                        f"<span class='sv-watch-picker-count {count_class}'>{list_count}/50</span>",
+                        unsafe_allow_html=True,
+                    )
+                with check_col:
+                    st.checkbox(
+                        list_name,
+                        key=_watchlist_picker_key(symbol, list_name),
+                        label_visibility="collapsed",
+                    )
+
+        st.markdown("---")
+        with st.container(key="sv_watchlist_picker_save"):
+            save = st.button(
+                "Save watchlists",
+                key="sv_watchlist_picker_save_button",
+                type="primary",
+                width="stretch",
+                disabled=not bool(names),
+            )
+        if save:
+            selected_names = [
+                list_name for list_name in names
+                if st.session_state.get(_watchlist_picker_key(symbol, list_name), False)
+            ]
+            try:
+                db_set_symbol_watchlists(symbol, label, selected_names)
+                st.session_state.pop("sv_watchlist_picker_pending", None)
+                st.toast(
+                    f"Saved {label} to {len(selected_names)} watchlist{'s' if len(selected_names) != 1 else ''}."
+                )
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+
+if st.session_state.get("sv_watchlist_picker_pending"):
+    _render_watchlist_picker_dialog()
 
 
 # Main navigation is provided by the persistent bottom ribbon at the end of the page.
@@ -7714,11 +7865,7 @@ elif page == "Watchlist & Alerts":
             with search_col:
                 watch_search_query = st.session_state.get("sv_watch_live_search_query", "")
                 watch_search_options = build_live_search_options(watch_search_query)
-                saved_rows_for_search = db_get_watchlist(selected_name)
-                saved_symbols_for_search = {
-                    str(item.symbol).upper()
-                    for _, item in saved_rows_for_search.iterrows()
-                }
+                saved_symbols_for_search = db_get_all_saved_watch_symbols()
                 for option in watch_search_options:
                     option_symbol = str(option.get("symbol") or "").upper().strip()
                     option_type = str(option.get("type") or "").lower()
@@ -7748,28 +7895,20 @@ elif page == "Watchlist & Alerts":
                         bookmark_symbol = str(item.get("symbol") or "").strip().upper()
                         bookmark_type = str(item.get("type") or item.get("kind") or "").lower()
                         event_id = str(watch_search_event.get("event_id") or "")
-                        event_key = (event_id, bookmark_symbol, selected_name)
+                        event_key = (event_id, bookmark_symbol)
                         if (
                             bookmark_symbol
                             and bookmark_type in {"company", "index"}
                             and st.session_state.get("sv_watch_live_search_processed") != event_key
                         ):
                             st.session_state["sv_watch_live_search_processed"] = event_key
-                            try:
-                                if bookmark_symbol in saved_symbols_for_search:
-                                    db_remove_watch(bookmark_symbol, selected_name)
-                                    st.toast(f"Removed {item.get('label') or bookmark_symbol} from {selected_name}.")
-                                else:
-                                    clean_label = re.sub(
-                                        r"\s+\(NSE\)$", "",
-                                        str(item.get("label") or bookmark_symbol),
-                                        flags=re.I,
-                                    )
-                                    db_add_watch(bookmark_symbol, clean_label, selected_name)
-                                    st.toast(f"Added {clean_label} to {selected_name}.")
-                                st.rerun()
-                            except ValueError as exc:
-                                st.error(str(exc))
+                            clean_label = re.sub(
+                                r"\s+\(NSE\)$", "",
+                                str(item.get("label") or bookmark_symbol),
+                                flags=re.I,
+                            )
+                            _open_watchlist_picker(bookmark_symbol, clean_label)
+                            st.rerun()
 
                     elif search_action in {"select", "submit"}:
                         selected_item = watch_search_event.get("item")
