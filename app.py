@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
-from html import unescape as html_unescape
+from html import escape as html_escape, unescape as html_unescape
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.32.9"
+APP_VERSION = "4.33.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -880,6 +880,40 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-track {{height:5px;background:#4b515c;border-radius:8px;margin:9px 0 6px;position:relative;}}
 .sv-rec-track span {{display:none;}}
 .sv-rec-foot {{color:#91a0b4;font-size:10px;margin-top:5px;line-height:1.5;}}
+.sv-rec-return {{font-family:'DM Mono',monospace;font-size:clamp(1.75rem,3vw,2.35rem);font-weight:950;letter-spacing:-.055em;line-height:1;color:#fff;text-align:right;white-space:nowrap;}}
+.sv-rec-return-label {{font-size:.62rem;color:#aebdca;font-weight:850;letter-spacing:.11em;text-transform:uppercase;text-align:right;margin-bottom:6px;}}
+.sv-rec-meta {{font-size:.72rem;color:#b5c7d6;font-weight:650;margin-top:6px;}}
+.sv-trade-signal {{display:flex;justify-content:space-between;align-items:center;gap:15px;padding:13px 16px;border:1px solid var(--sv-border);border-left:4px solid var(--sv-trade-accent);border-radius:13px;background:linear-gradient(120deg,rgba(27,43,59,.98),rgba(17,26,38,.98));margin:4px 0 12px;}}
+.sv-trade-signal.buy {{background:linear-gradient(115deg,rgba(24,75,65,.62),rgba(17,26,38,.98));}}
+.sv-trade-signal.sell {{background:linear-gradient(115deg,rgba(83,39,51,.62),rgba(17,26,38,.98));}}
+.sv-trade-signal.wait {{background:linear-gradient(115deg,rgba(62,72,86,.46),rgba(17,26,38,.98));}}
+.sv-trade-eyebrow {{font-size:.62rem;letter-spacing:.12em;font-weight:850;color:#9eacbd;text-transform:uppercase;}}
+.sv-trade-action {{font-size:1.28rem;font-weight:950;letter-spacing:.02em;color:var(--sv-trade-accent);line-height:1.2;margin-top:3px;}}
+.sv-trade-reason {{font-size:.72rem;color:#c0cad6;margin-top:4px;}}
+.sv-trade-move {{font-family:'DM Mono',monospace;font-size:1.55rem;font-weight:900;color:var(--sv-trade-accent);white-space:nowrap;text-align:right;}}
+.sv-trade-grid {{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;margin:0 0 7px;}}
+.sv-trade-level {{background:linear-gradient(145deg,#1b2735,#131c28);border:1px solid #35465a;border-radius:11px;padding:12px 14px;min-height:76px;}}
+.sv-trade-level.entry {{border-top:3px solid #54b9ed;}}
+.sv-trade-level.target {{border-top:3px solid #35c69a;}}
+.sv-trade-level.stop {{border-top:3px solid #ef777d;}}
+.sv-trade-level-label {{font-size:.63rem;font-weight:850;letter-spacing:.10em;text-transform:uppercase;color:#9eafc2;}}
+.sv-trade-level-value {{font:850 1.12rem 'DM Mono',monospace;color:#f0f5fb;margin-top:7px;}}
+.sv-trade-note {{font-size:.68rem;color:#95a4b8;margin-top:6px;line-height:1.45;}}
+.sv-risk-metric-grid {{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:10px 0 17px;}}
+.sv-risk-metric-card {{position:relative;overflow:visible;min-height:112px;padding:14px 15px 13px;border-radius:13px;border:1px solid #344153;border-left:3px solid var(--sv-risk-accent);background:linear-gradient(140deg,rgba(35,49,66,.96),rgba(18,26,38,.98));box-shadow:0 7px 18px rgba(0,0,0,.16);}}
+.sv-risk-metric-card:has(.sv-risk-info-wrap[open]) {{z-index:30;}}
+.sv-risk-metric-card::after {{content:"";position:absolute;width:105px;height:105px;right:-40px;bottom:-54px;border-radius:50%;background:var(--sv-risk-glow);filter:blur(2px);pointer-events:none;}}
+.sv-risk-card-top {{display:flex;justify-content:space-between;align-items:center;gap:8px;position:relative;z-index:1;}}
+.sv-risk-card-label {{font-size:.63rem;color:#a8b6c7;font-weight:850;letter-spacing:.085em;text-transform:uppercase;line-height:1.35;}}
+.sv-risk-info-wrap {{position:relative;flex:0 0 18px;}}
+.sv-risk-info {{list-style:none;flex:0 0 18px;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid #62748a;background:rgba(110,135,164,.15);color:#d8e4f0;font:800 11px Arial,sans-serif;cursor:pointer;}}
+.sv-risk-info::-webkit-details-marker {{display:none;}}
+.sv-risk-tooltip {{font-size:.70rem;font-weight:550;line-height:1.45;color:#d6e0eb;background:#0d1723;border:1px solid #53647a;border-radius:9px;padding:9px 10px;margin-top:7px;max-width:100%;box-shadow:0 8px 22px rgba(0,0,0,.28);}}
+.sv-risk-info-wrap[open] {{flex-basis:18px;}}
+.sv-risk-info-wrap[open] .sv-risk-tooltip {{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:min(245px,68vw);}}
+.sv-risk-card-value {{position:relative;z-index:1;font:850 1.48rem 'DM Mono',monospace;letter-spacing:-.035em;color:var(--sv-risk-accent);margin-top:12px;line-height:1.1;font-variant-numeric:tabular-nums;}}
+.sv-risk-card-unit {{position:relative;z-index:1;font-size:.65rem;color:#8293a8;margin-top:6px;}}
+@media (max-width:560px) {{.sv-trade-signal {{align-items:flex-start;}}.sv-trade-move {{font-size:1.25rem;}}.sv-trade-grid {{grid-template-columns:repeat(2,minmax(0,1fr));}}.sv-risk-metric-grid {{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}}.sv-risk-metric-card {{padding:11px 12px;min-height:102px;}}.sv-risk-card-value {{font-size:1.22rem;}}}}
 .sv-range-label {{color:var(--sv-muted);font-size:10px;margin:4px 0 2px;}}
 .sv-range-track {{height:5px;background:#4b515c;border-radius:8px;margin:7px 0 14px;position:relative;width:100%;box-sizing:border-box;}}
 .sv-range-marker {{position:absolute;top:50%;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #ef777d;transform:translate(-50%,-80%);}}
@@ -3584,12 +3618,13 @@ def render_return_distribution(returns: pd.Series, key_prefix: str) -> None:
     volatility = float(np.std(values, ddof=1)) if values.size > 1 else 0.0
     best = float(np.max(values))
     worst = float(np.min(values))
-    stat_cols = st.columns(5)
-    stat_cols[0].metric("Mean daily return", f"{mean_value:+.2%}")
-    stat_cols[1].metric("Median daily return", f"{median_value:+.2%}")
-    stat_cols[2].metric("Daily volatility", f"{volatility:.2%}")
-    stat_cols[3].metric("Best day", f"{best:+.2%}")
-    stat_cols[4].metric("Worst day", f"{worst:+.2%}")
+    render_risk_stat_cards({
+        "Mean daily return": mean_value,
+        "Median daily return": median_value,
+        "Daily volatility": volatility,
+        "Best day": best,
+        "Worst day": worst,
+    })
     low, high = float(np.min(values)), float(np.max(values))
     if low == high:
         low, high = low - 0.005, high + 0.005
@@ -3841,6 +3876,78 @@ def compute_risk(frame: pd.DataFrame, benchmark: pd.DataFrame | None = None) -> 
     return stats
 
 
+RISK_METRIC_HELP = {
+    "Annualized return": "Estimated yearly compounded return from the selected period's daily price returns. Historical performance, not a forecast.",
+    "Annualized volatility": "Annualized standard deviation of daily returns using 252 trading sessions. Higher values mean larger price swings.",
+    "Maximum drawdown": "Largest peak-to-trough decline in the selected period. It shows the deepest historical loss from a prior high.",
+    "Sharpe ratio · 0% rf": "Annualized return per unit of total volatility, assuming a 0% risk-free rate. Higher values indicate better return relative to overall volatility.",
+    "Sortino ratio · 0% rf": "Annualized return relative to downside volatility, assuming a 0% risk-free rate. It focuses on downside variation rather than all volatility.",
+    "Historical VaR · 95%": "The 5th percentile of daily returns. About 5% of observations were worse than this threshold; it is not a maximum-loss limit.",
+    "Historical CVaR · 95%": "Average daily return among observations at or below the 95% VaR threshold. It estimates the average of the worst 5% of days.",
+    "Beta vs benchmark": "Measures sensitivity to the selected benchmark. Above 1 typically means larger moves than the benchmark; below 1 means smaller moves.",
+    "Correlation vs benchmark": "Measures how closely daily returns move with the selected benchmark. Values range from -1 (opposite) to +1 (together).",
+    "Mean daily return": "Average one-day return across the selected period. This is historical performance, not an expected future return.",
+    "Median daily return": "Middle one-day return in the sample: half of the observed sessions were higher and half were lower.",
+    "Daily volatility": "Standard deviation of daily returns. Higher values mean daily price moves varied more widely.",
+    "Best day": "Largest positive one-day return in the selected period.",
+    "Worst day": "Largest negative one-day return in the selected period.",
+}
+
+
+def _risk_metric_display(label: str, value: Any) -> tuple[str, str, str]:
+    """Format a risk metric and assign its semantic colour."""
+    number = safe_num(value)
+    if not np.isfinite(number):
+        return "—", "#a6b4c5", "No reliable data"
+    if "Sharpe ratio" in label or "Sortino ratio" in label:
+        return f"{number:+.2f}", "#48c99e" if number > 0 else "#ef858d", "Ratio"
+    if label in {"Mean daily return", "Median daily return"}:
+        return pct(number), "#48c99e" if number >= 0 else "#ef858d", "Daily return"
+    if label == "Daily volatility":
+        return pct(number), "#e9b963", "Daily dispersion"
+    if label == "Best day":
+        return pct(number), "#48c99e", "Best session"
+    if label == "Worst day":
+        return pct(number), "#ef858d", "Worst session"
+    if label == "Beta vs benchmark":
+        return f"{number:.2f}×", "#5bb9ed", "vs benchmark"
+    if label == "Correlation vs benchmark":
+        return f"{number:+.2f}", "#5bb9ed", "−1 to +1"
+    if label == "Maximum drawdown" or "VaR" in label or "CVaR" in label:
+        return pct(number), "#ef858d", "Historical downside"
+    if "Volatility" in label:
+        return pct(number), "#e9b963", "Annualized"
+    if "return" in label.lower():
+        return pct(number), "#48c99e" if number >= 0 else "#ef858d", "Annualized"
+    return pct(number), "#5bb9ed", "Historical metric"
+
+
+def render_risk_stat_cards(stats: dict[str, float]) -> None:
+    """Render colourful risk cards with small hoverable information icons."""
+    cards = []
+    for label, value in stats.items():
+        display, accent, unit = _risk_metric_display(label, value)
+        help_text = RISK_METRIC_HELP.get(
+            label, "Historical risk statistic calculated from the selected price series."
+        )
+        safe_label = html_escape(str(label), quote=True)
+        safe_help = html_escape(help_text, quote=True)
+        safe_display = html_escape(display, quote=True)
+        safe_unit = html_escape(unit, quote=True)
+        cards.append(
+            f"<article class='sv-risk-metric-card' style='--sv-risk-accent:{accent};--sv-risk-glow:{accent}25'>"
+            f"<div class='sv-risk-card-top'><div class='sv-risk-card-label'>{safe_label}</div>"
+            f"<details class='sv-risk-info-wrap'><summary class='sv-risk-info' title='Show metric definition' aria-label='Show definition for {safe_label}'>i</summary>"
+            f"<div class='sv-risk-tooltip'>{safe_help}</div></details></div>"
+            f"<div class='sv-risk-card-value'>{safe_display}</div>"
+            f"<div class='sv-risk-card-unit'>{safe_unit}</div></article>"
+        )
+    st.markdown(
+        "<div class='sv-risk-metric-grid'>" + "".join(cards) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def build_features(frame: pd.DataFrame) -> pd.DataFrame:
     """Compatibility delegate; ML feature engineering lives in ml_model.py."""
     return ml_model.build_features(frame)
@@ -3851,6 +3958,98 @@ def build_features(frame: pd.DataFrame) -> pd.DataFrame:
 def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, Any]:
     """Compatibility delegate to the separate ML module."""
     return ml_model.forecast_verdict(result, neutral_band)
+
+
+def render_intraday_forecast_panel(
+    frame: pd.DataFrame,
+    forecast_result: dict[str, Any] | None,
+    verdict: dict[str, Any] | None,
+) -> None:
+    """Render validated intraday action plus ATR-based 1R/2R reference levels."""
+    if frame is None or frame.empty or forecast_result is None or not verdict:
+        st.info("Intraday forecast unavailable: insufficient recent price history.")
+        return
+
+    zone = suggested_entry_range(frame)
+    entry = safe_num(zone.get("entry"))
+    spot = safe_num(zone.get("spot"))
+    estimate = safe_num(forecast_result.get("estimate"))
+    try:
+        atr = safe_num(add_indicators(frame).ATR.iloc[-1])
+    except Exception:
+        atr = np.nan
+
+    if not all(np.isfinite(value) and value > 0 for value in (entry, estimate, atr)):
+        st.info("Intraday forecast unavailable: entry, estimate or volatility data is missing.")
+        return
+
+    raw_tilt = str(verdict.get("raw_tilt", "NEUTRAL")).upper()
+    validated = bool(verdict.get("validation_passed", False))
+    projected_move = estimate / entry - 1.0
+    risk_distance = 1.5 * atr
+    minimum_move = max(0.0015 * entry, risk_distance)
+    direction = 1 if raw_tilt == "BULLISH" else -1 if raw_tilt == "BEARISH" else 0
+
+    action = "NOT RECOMMENDED"
+    reason = "Expected momentum is too small for the projected risk."
+    if not validated:
+        reason = "Forecast did not pass validation."
+    elif direction == 0:
+        reason = "No clear bullish or bearish direction."
+    elif direction * (estimate - entry) <= 0:
+        reason = "Projected price move conflicts with the model direction."
+    elif abs(estimate - entry) < minimum_move:
+        reason = "Expected move does not reach the first risk target."
+    else:
+        action = "BUY" if direction > 0 else "SELL"
+        reason = "Validated direction · projected move clears the first risk target."
+
+    if action == "BUY":
+        tone, accent, glyph = "buy", "#35c69a", "↗"
+    elif action == "SELL":
+        tone, accent, glyph = "sell", "#ef777d", "↘"
+    else:
+        tone, accent, glyph = "wait", "#a3afbf", "—"
+
+    st.markdown(
+        f"<div class='sv-trade-signal {tone}' style='--sv-trade-accent:{accent}'>"
+        f"<div><div class='sv-trade-eyebrow'>INTRADAY SIGNAL</div>"
+        f"<div class='sv-trade-action'>{glyph} {action}</div>"
+        f"<div class='sv-trade-reason'>{reason}</div></div>"
+        f"<div><div class='sv-trade-eyebrow' style='text-align:right'>MODEL ESTIMATED MOVE</div>"
+        f"<div class='sv-trade-move'>{projected_move:+.2%}</div></div></div>",
+        unsafe_allow_html=True,
+    )
+
+    levels = [
+        ("ENTRY", inr(entry), "entry"),
+        ("TARGET 1 · 1R", "—", "target"),
+        ("TARGET 2 · 2R", "—", "target"),
+        ("STOP-LOSS", "—", "stop"),
+    ]
+    if action in {"BUY", "SELL"}:
+        target1 = entry + direction * risk_distance
+        target2 = entry + direction * (2.0 * risk_distance)
+        stop = entry - direction * risk_distance
+        levels = [
+            ("ENTRY", inr(entry), "entry"),
+            ("TARGET 1 · 1R", inr(target1), "target"),
+            ("TARGET 2 · 2R", inr(target2), "target"),
+            ("STOP-LOSS", inr(stop), "stop"),
+        ]
+
+    cards = "".join(
+        f"<div class='sv-trade-level {kind}'>"
+        f"<div class='sv-trade-level-label'>{label}</div>"
+        f"<div class='sv-trade-level-value'>{value}</div></div>"
+        for label, value, kind in levels
+    )
+    st.markdown(f"<div class='sv-trade-grid'>{cards}</div>", unsafe_allow_html=True)
+    latest = f"Latest {inr(spot)} · ~1-hour horizon"
+    if action == "NOT RECOMMENDED":
+        st.caption(latest + " · Targets withheld until validation and momentum are sufficient.")
+    else:
+        st.caption(latest + f" · ATR-based levels; model estimate {inr(estimate)}.")
 
 
 
@@ -4370,15 +4569,19 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     bg, accent, glyph = palette[action]
 
     st.markdown(
-        f"<div style='background:{bg};border-radius:8px;padding:12px 14px;"
-        f"border-left:4px solid {accent};display:flex;align-items:center;gap:12px;min-height:62px'>"
-        f"<div style='width:34px;height:34px;border-radius:50%;background:#07131c;"
+        f"<div style='background:{bg};border-radius:11px;padding:14px 16px;"
+        f"border-left:4px solid {accent};display:flex;align-items:center;justify-content:space-between;"
+        f"gap:18px;min-height:88px;box-shadow:0 8px 22px rgba(0,0,0,.18)'>"
+        f"<div style='display:flex;align-items:center;gap:12px;min-width:0'>"
+        f"<div style='width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;"
         f"display:flex;align-items:center;justify-content:center;color:{accent};"
         f"font-size:22px;font-weight:800'>{glyph}</div>"
-        f"<div><div style='font-size:11px;color:#aeb9c8'>AI RESEARCH VIEW</div>"
-        f"<div style='font-size:23px;font-weight:800;color:{accent};line-height:1.2'>{action}</div>"
-        f"<div style='font-size:12px;color:{accent};font-weight:750;margin-top:4px'>"
-        f"{pct(rec['expected_return'], True)} · {timeframe_text}{target_date_text}</div></div></div>",
+        f"<div><div style='font-size:10px;color:#aeb9c8;font-weight:800;letter-spacing:.09em'>AI RESEARCH VIEW</div>"
+        f"<div style='font-size:25px;font-weight:900;color:{accent};line-height:1.12'>{action}</div>"
+        f"<div class='sv-rec-meta'>{timeframe_text}{target_date_text}</div></div></div>"
+        f"<div style='flex:0 0 auto;min-width:112px'>"
+        f"<div class='sv-rec-return-label'>Expected return</div>"
+        f"<div class='sv-rec-return'>{pct(rec['expected_return'], True)}</div></div></div>",
         unsafe_allow_html=True,
     )
 
@@ -4567,8 +4770,12 @@ def render_research_forecasting(symbol: str) -> None:
             view = verdicts.get(label)
             if result and view:
                 raw = view["raw_tilt"]
-                color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
-                verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "NOT VALIDATED"
+                if not view["validation_passed"] and raw != "NEUTRAL":
+                    verdict = "NOT VALIDATED"
+                    color = "#9AA6B5"
+                else:
+                    verdict = raw
+                    color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
                 st.markdown(
                     f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span>",
                     unsafe_allow_html=True,
@@ -4579,32 +4786,11 @@ def render_research_forecasting(symbol: str) -> None:
         st.markdown("---")
         st.markdown("### Intraday forecast")
         intraday_result = results.get("Intraday")
-        if intraday_result is not None:
-            intraday_zone = suggested_entry_range(intraday)
-            intraday_entry = safe_num(intraday_zone.get("entry"))
-            intraday_spot = safe_num(intraday_zone.get("spot"))
-            intraday_atr = safe_num(add_indicators(intraday).ATR.iloc[-1])
-            intraday_target = safe_num(intraday_result.get("estimate"))
-            intraday_direction = -1 if verdicts.get("Intraday", {}).get("raw_tilt") == "BEARISH" else 1
-            intraday_stop = max(.01, intraday_entry - intraday_direction * 1.5 * intraday_atr) if np.isfinite(intraday_entry) and np.isfinite(intraday_atr) else np.nan
-            if np.isfinite(intraday_entry) and np.isfinite(intraday_target):
-                a, b, c = st.columns(3, gap="medium")
-                for _col, _label, _value in [
-                    (a, "Entry", inr(intraday_entry)),
-                    (b, "Target", f"{inr(intraday_target)} · {pct(intraday_target / intraday_entry - 1)}"),
-                    (c, "Stop-loss", inr(intraday_stop)),
-                ]:
-                    with _col:
-                        st.markdown(
-                            f"<div class='sv-forecast-kpi'><div class='sv-forecast-kpi-label'>{_label}</div>"
-                            f"<div class='sv-forecast-kpi-value'>{_value}</div></div>",
-                            unsafe_allow_html=True,
-                        )
-                st.caption(f"Latest {inr(intraday_spot)} · ~1-hour horizon")
-            else:
-                st.info("Intraday forecast could not form a reliable entry/target pair from the available bars.")
-        else:
-            st.info("Intraday forecast unavailable: the provider did not return enough 5-minute observations for validation.")
+        render_intraday_forecast_panel(
+            intraday,
+            intraday_result,
+            verdicts.get("Intraday"),
+        )
 
         st.markdown("---")
         st.markdown("### Long-term projections")
@@ -4652,12 +4838,7 @@ def render_research_risk(symbol: str) -> None:
             empty_state("Not enough valid observations to calculate risk statistics.")
         else:
             section("Risk statistics", "Daily returns · annualized over 252 sessions.")
-            items = list(stats.items())
-            for start in range(0, len(items), 4):
-                cols = st.columns(4)
-                for col, (label, value) in zip(cols, items[start:start + 4]):
-                    with col:
-                        st.metric(label, pct(value))
+            render_risk_stat_cards(stats)
 
             returns = frame.Close.pct_change().dropna()
             wealth = (1 + returns).cumprod()
@@ -4668,11 +4849,23 @@ def render_research_risk(symbol: str) -> None:
                     y=drawdown.values,
                     name="Drawdown",
                     fill="tozeroy",
-                    line=dict(color=C["red"], width=1.7),
+                    fillcolor="rgba(239,119,125,.22)",
+                    line=dict(color="#ef777d", width=2.1),
+                    hovertemplate="%{x|%d %b %Y}<br>Drawdown: %{y:.2%}<extra></extra>",
                 )
             )
-            figure.update_layout(title="Historical drawdown profile", yaxis_tickformat=".0%")
-            render_chart(chart_layout(figure, 390), width="stretch")
+            figure.add_hline(y=0, line_width=1, line_color="#718197", opacity=.55)
+            figure.update_layout(
+                title=dict(text="Historical drawdown profile", font=dict(size=15, color="#e6edf6")),
+                yaxis_tickformat=".0%",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                margin=dict(l=18, r=16, t=48, b=28),
+                hovermode="x",
+            )
+            figure.update_xaxes(showgrid=False, zeroline=False, linecolor="#344153")
+            figure.update_yaxes(gridcolor="rgba(126,145,166,.17)", zeroline=False)
+            render_chart(chart_layout(figure, 410), width="stretch")
 
             render_return_distribution(returns, "Risk Analysis")
             st.caption("Historical risk only; VaR/CVaR are not maximum-loss limits.")
@@ -6482,8 +6675,12 @@ elif page == "AI Forecasting":
             view = verdicts.get(label)
             if result and view:
                 raw = view["raw_tilt"]
-                color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
-                verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "NOT VALIDATED"
+                if not view["validation_passed"] and raw != "NEUTRAL":
+                    verdict = "NOT VALIDATED"
+                    color = "#9AA6B5"
+                else:
+                    verdict = raw
+                    color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
                 st.markdown(
                     f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span>",
                     unsafe_allow_html=True,
@@ -6494,24 +6691,11 @@ elif page == "AI Forecasting":
         st.markdown("---")
         st.markdown("### Intraday forecast")
         intraday_result = results.get("Intraday")
-        if intraday_result is not None:
-            intraday_zone = suggested_entry_range(intraday)
-            intraday_entry = safe_num(intraday_zone.get("entry"))
-            intraday_spot = safe_num(intraday_zone.get("spot"))
-            intraday_atr = safe_num(add_indicators(intraday).ATR.iloc[-1])
-            intraday_target = safe_num(intraday_result.get("estimate"))
-            intraday_direction = -1 if verdicts.get("Intraday", {}).get("raw_tilt") == "BEARISH" else 1
-            intraday_stop = max(.01, intraday_entry - intraday_direction * 1.5 * intraday_atr) if np.isfinite(intraday_entry) and np.isfinite(intraday_atr) else np.nan
-            if np.isfinite(intraday_entry) and np.isfinite(intraday_target):
-                a, b, c = st.columns(3)
-                a.markdown(f"**AI entry price**\n\n{inr(intraday_entry)}")
-                b.markdown(f"**Target price**\n\n{inr(intraday_target)}\n\n{pct(intraday_target / intraday_entry - 1)}")
-                c.markdown(f"**Stop-loss**\n\n{inr(intraday_stop)}")
-                st.caption(f"Latest {inr(intraday_spot)} · ~1-hour horizon")
-            else:
-                st.info("Intraday forecast could not form a reliable entry/target pair from the available bars.")
-        else:
-            st.info("Intraday forecast unavailable: the provider did not return enough 5-minute observations for validation.")
+        render_intraday_forecast_panel(
+            intraday,
+            intraday_result,
+            verdicts.get("Intraday"),
+        )
 
         st.markdown("---")
         st.markdown("### Long-term projections")
@@ -6558,12 +6742,7 @@ elif page == "Risk Analysis":
             empty_state("Not enough valid observations to calculate risk statistics.")
         else:
             section("Risk statistics", "Daily returns · annualized over 252 sessions.")
-            items = list(stats.items())
-            for start in range(0, len(items), 4):
-                cols = st.columns(4)
-                for col, (label, value) in zip(cols, items[start:start + 4]):
-                    with col:
-                        st.metric(label, pct(value))
+            render_risk_stat_cards(stats)
 
             returns = frame.Close.pct_change().dropna()
             wealth = (1 + returns).cumprod()
@@ -6574,11 +6753,23 @@ elif page == "Risk Analysis":
                     y=drawdown.values,
                     name="Drawdown",
                     fill="tozeroy",
-                    line=dict(color=C["red"], width=1.7),
+                    fillcolor="rgba(239,119,125,.22)",
+                    line=dict(color="#ef777d", width=2.1),
+                    hovertemplate="%{x|%d %b %Y}<br>Drawdown: %{y:.2%}<extra></extra>",
                 )
             )
-            figure.update_layout(title="Historical drawdown profile", yaxis_tickformat=".0%")
-            render_chart(chart_layout(figure, 390), width="stretch")
+            figure.add_hline(y=0, line_width=1, line_color="#718197", opacity=.55)
+            figure.update_layout(
+                title=dict(text="Historical drawdown profile", font=dict(size=15, color="#e6edf6")),
+                yaxis_tickformat=".0%",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                margin=dict(l=18, r=16, t=48, b=28),
+                hovermode="x",
+            )
+            figure.update_xaxes(showgrid=False, zeroline=False, linecolor="#344153")
+            figure.update_yaxes(gridcolor="rgba(126,145,166,.17)", zeroline=False)
+            render_chart(chart_layout(figure, 410), width="stretch")
 
             render_return_distribution(returns, "Risk Analysis")
             st.caption("Historical risk only; VaR/CVaR are not maximum-loss limits.")
