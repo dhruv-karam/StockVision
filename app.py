@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.6"
+APP_VERSION = "4.31.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -4851,12 +4851,6 @@ elif page == "Explore Stocks":
                 if price_range:
                     price_fig.update_yaxes(range=price_range, autorange=False, rangemode="normal")
                 render_chart(chart_layout(price_fig, 310, False), width="stretch", config={"displayModeBar": False})
-                chart_actions = st.columns([1, 2.5])
-                chart_actions[0].button(
-                    "Detailed chart", key="sv_stock_detailed_chart", width="stretch",
-                    on_click=_set_stock_detail_tab, args=("Chart",),
-                )
-                chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
             # Intrinsic overall strip length; each period segment is sized by its label.
@@ -4873,7 +4867,7 @@ elif page == "Explore Stocks":
             if st.session_state.get(overview_period_key) == "Custom Range":
                 st.date_input("Custom chart range", value=custom_overview_dates, key=overview_custom_key)
 
-            with st.popover("Set alert", use_container_width=True):
+            with st.popover("Set alert", use_container_width=False):
                 with st.form("sv_stock_quick_alert_form"):
                     alert_measure = st.selectbox("Alert type", ["price", "rsi"], key="sv_stock_alert_measure")
                     alert_condition = st.selectbox("Condition", ["above", "below"], key="sv_stock_alert_condition")
