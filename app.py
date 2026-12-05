@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.10"
+APP_VERSION = "4.34.12"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1569,66 +1569,19 @@ def db_delete_watchlist(name: str) -> None:
 
 
 def render_watchlist_picker(symbol: str, label: str) -> None:
-    """Open a multi-watchlist picker and add the active stock to every selected list."""
-    names = db_get_watchlist_names()
-    if not names:
-        st.warning("Create a watchlist before adding this stock.")
+    """Compatibility entry point that opens the shared multi-watchlist picker."""
+    # If the shared picker was already opened earlier in this script run by a
+    # global-search bookmark, do not attempt to open a second dialog.
+    if st.session_state.get("sv_watchlist_picker_pending"):
+        st.session_state["sv_watchlist_picker_open"] = False
         return
 
-    def _picker_contents() -> None:
-        st.caption("Select watchlists · up to 50 stocks each.")
-        default_list = st.session_state.get("sv_selected_watchlist", names[0])
-        selected_lists: list[str] = []
-        with st.form("sv_stock_watchlist_picker_form"):
-            for list_name in names:
-                current = db_get_watchlist(list_name)
-                already_present = not current.empty and bool((current["symbol"] == symbol).any())
-                count = len(current)
-                full = count >= 50 and not already_present
-                checked = st.checkbox(
-                    f"{list_name}   ·   {count}/50",
-                    value=(list_name == default_list),
-                    disabled=full,
-                    key=f"sv_watchlist_picker_{_slug(list_name)}",
-                )
-                if checked:
-                    selected_lists.append(list_name)
-                if full:
-                    st.caption(f"{list_name} is full. Remove a stock before adding another.")
-            save_col, cancel_col = st.columns(2)
-            with save_col:
-                save_clicked = st.form_submit_button("Save watchlists", type="primary", width="stretch")
-            with cancel_col:
-                cancel_clicked = st.form_submit_button("Cancel", width="stretch")
-        if cancel_clicked:
-            st.session_state["sv_watchlist_picker_open"] = False
-            st.rerun()
-        if save_clicked:
-            if not selected_lists:
-                st.warning("Select at least one watchlist.")
-                return
-            added, errors = [], []
-            for list_name in selected_lists:
-                try:
-                    db_add_watch(symbol, label, list_name)
-                    added.append(list_name)
-                except ValueError as exc:
-                    errors.append(f"{list_name}: {exc}")
-            st.session_state["sv_watchlist_picker_open"] = False
-            if added:
-                st.toast(f"{label} saved to {len(added)} watchlist(s).")
-            for error in errors:
-                st.warning(error)
-            st.rerun()
+    # The stock-detail shortcut uses the same picker as both search bars.
+    _open_watchlist_picker(symbol, label)
 
-    if hasattr(st, "dialog"):
-        @st.dialog("Add to watchlists", width="small")
-        def _watchlist_dialog():
-            _picker_contents()
-        _watchlist_dialog()
-    else:
-        with st.expander("Add to watchlists", expanded=True):
-            _picker_contents()
+    # Prevent the shortcut from reopening it on subsequent full script reruns.
+    st.session_state["sv_watchlist_picker_open"] = False
+    _render_watchlist_picker_dialog()
 
 
 def db_add_watch(symbol: str, label: str = "", watchlist_name: str = "Watchlist 1") -> None:
@@ -5671,6 +5624,7 @@ def _render_watchlist_picker_dialog() -> None:
         with close_col:
             if st.button("×", key="sv_watchlist_picker_close", help="Close"):
                 st.session_state.pop("sv_watchlist_picker_pending", None)
+                st.session_state["sv_watchlist_picker_open"] = False
                 st.rerun()
         with title_col:
             st.markdown("<div class='sv-watch-picker-title'>Watchlists</div>", unsafe_allow_html=True)
@@ -5715,6 +5669,7 @@ def _render_watchlist_picker_dialog() -> None:
             try:
                 db_set_symbol_watchlists(symbol, label, selected_names)
                 st.session_state.pop("sv_watchlist_picker_pending", None)
+                st.session_state["sv_watchlist_picker_open"] = False
                 st.toast(
                     f"Saved {label} to {len(selected_names)} watchlist{'s' if len(selected_names) != 1 else ''}."
                 )
