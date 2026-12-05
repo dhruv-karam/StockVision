@@ -491,25 +491,57 @@ sv_content_fit_stock_tabs_component = components.declare_component(
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render compact tab buttons without requiring newer Streamlit APIs."""
+    """Render all tabs in one compact, content-width horizontal strip."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
 
     current = selected if selected in clean else clean[0]
+
+    # A keyed container lets CSS lay the Streamlit button elements out as a
+    # single intrinsic-width flex row. This avoids st.columns(), whose columns
+    # always occupy and distribute across the full available page width.
+    strip_key = "sv_tabstrip_" + re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
     st.markdown(
         f"""
         <style>
-        div[data-testid="stButton"] > button {{
-            width: fit-content !important;
+        .st-key-{strip_key} {{
+            width: max-content !important;
+            max-width: 100% !important;
+        }}
+        .st-key-{strip_key} [data-testid="stVerticalBlock"] {{
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            gap: 8px !important;
+            width: max-content !important;
+            max-width: 100% !important;
+            overflow-x: auto !important;
+        }}
+        .st-key-{strip_key} [data-testid="stElementContainer"] {{
+            flex: 0 0 auto !important;
+            width: auto !important;
+            min-width: 0 !important;
+            max-width: none !important;
+        }}
+        .st-key-{strip_key} [data-testid="stButton"] {{
+            width: auto !important;
+            min-width: 0 !important;
+            max-width: none !important;
+        }}
+        .st-key-{strip_key} [data-testid="stButton"] > button {{
+            display: inline-flex !important;
+            width: max-content !important;
             min-width: 0 !important;
             max-width: none !important;
             height: {int(tab_height)}px !important;
             min-height: {int(tab_height)}px !important;
-            padding: 0 16px !important;
+            padding: 0 14px !important;
             white-space: nowrap !important;
             flex: 0 0 auto !important;
-            border-radius: 0 !important;
+            border-radius: 8px !important;
             font-size: 12px !important;
             font-weight: 600 !important;
         }}
@@ -518,22 +550,14 @@ def _render_intrinsic_tabs(options, selected, key, tab_height=40):
         unsafe_allow_html=True,
     )
 
-    # Use st.columns only: avoids horizontal containers, which are unavailable
-    # or rejected by some deployed Streamlit versions.
-    weights = [max(1.0, float(len(label) + 2)) for label in clean]
-    contexts = st.columns(weights, gap="small")
-
-    for i, (option, context) in enumerate(zip(clean, contexts)):
-        with context:
-            kwargs = dict(
+    with st.container(key=strip_key):
+        for i, option in enumerate(clean):
+            clicked = st.button(
+                option,
                 key=f"{key}__{i}",
                 type="primary" if option == current else "secondary",
                 help=f"Select {option}",
             )
-            try:
-                clicked = st.button(option, width="content", **kwargs)
-            except TypeError:
-                clicked = st.button(option, **kwargs)
             if clicked and option != current:
                 st.session_state[key] = option
                 st.rerun()
