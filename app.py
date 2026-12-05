@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.4"
+APP_VERSION = "4.31.5"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2068,6 +2068,107 @@ def selected_period_return(frame: pd.DataFrame, period_label: str, previous_clos
     else:
         base = safe_num(frame["Close"].iloc[0])
     return float(last / base - 1) if np.isfinite(base) and base > 0 else np.nan
+
+
+def render_searched_index_overview_chart(index_name: str) -> None:
+    """Show the index selected from global search directly on Market Overview."""
+    index_name = str(index_name or "").strip()
+    ticker = INDEXES.get(index_name)
+    if not ticker:
+        st.warning("The selected index does not have a supported chart symbol.")
+        return
+
+    st.markdown("---")
+    section(
+        f"{index_name} · Index chart",
+        "Historical index levels from the selected benchmark. Use Detailed chart for the expanded index comparison view.",
+    )
+
+    period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"]
+    period_key = f"sv_search_index_chart_period_{_slug(index_name)}"
+    period = segmented_choice("Index chart period", period_options, "1Y", period_key)
+    period_map = {
+        "1D": ("1d", "5m"),
+        "1W": ("5d", "15m"),
+        "1M": ("1mo", "1d"),
+        "3M": ("3mo", "1d"),
+        "6M": ("6mo", "1d"),
+        "1Y": ("1y", "1d"),
+        "3Y": ("3y", "1wk"),
+        "5Y": ("5y", "1wk"),
+    }
+    history_range, interval = period_map.get(period, period_map["1Y"])
+    frame = get_history(ticker, history_range, interval)
+
+    if frame is None or frame.empty or "Close" not in frame:
+        st.info(f"Historical chart data is currently unavailable for {index_name}.")
+    else:
+        chart_frame = frame.copy()
+        close = pd.to_numeric(chart_frame["Close"], errors="coerce")
+        valid = close.notna() & np.isfinite(close.to_numpy(dtype=float)) & (close > 0)
+        chart_frame = chart_frame.loc[valid].copy()
+        close = close.loc[valid]
+        if chart_frame.empty:
+            st.info(f"No valid index observations were returned for {index_name}.")
+        else:
+            index_change = (
+                float(close.iloc[-1] / close.iloc[0] - 1.0)
+                if len(close) > 1 and float(close.iloc[0]) > 0 else np.nan
+            )
+            trend_colour = "#32B58D" if not np.isfinite(index_change) or index_change >= 0 else "#EF777D"
+            fill_colour = "rgba(50,181,141,0.15)" if trend_colour == "#32B58D" else "rgba(239,119,125,0.14)"
+            fig = go.Figure(go.Scatter(
+                x=chart_frame.index,
+                y=close.to_numpy(dtype=float),
+                mode="lines",
+                name=index_name,
+                line=dict(color=trend_colour, width=2.25),
+                fill="tozeroy",
+                fillcolor=fill_colour,
+                connectgaps=False,
+                hovertemplate="<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}<br>Index level: %{y:,.2f}<extra></extra>",
+            ))
+            fig.update_layout(
+                title=None,
+                height=330,
+                showlegend=False,
+                margin=dict(l=12, r=14, t=14, b=18),
+                xaxis_title=None,
+                yaxis_title="Index level",
+                hovermode="x unified",
+            )
+            fig.update_yaxes(
+                tickformat=",.0f",
+                gridcolor=C["grid"],
+                zeroline=False,
+                rangemode="normal",
+            )
+            fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
+            render_chart(chart_layout(fig, 330, False), width="stretch", config={"displayModeBar": False})
+
+            stat_cols = st.columns([1, 1, 2], vertical_alignment="center")
+            stat_cols[0].metric("Latest level", nfmt(float(close.iloc[-1])))
+            stat_cols[1].metric("Period change", pct(index_change))
+            stat_cols[2].caption(
+                f"Source: {DATA_SOURCE}. Latest observation: {pd.Timestamp(chart_frame.index[-1]).strftime('%d %b %Y')}."
+            )
+
+    detail_cols = st.columns([1, 4], vertical_alignment="center")
+    with detail_cols[0]:
+        if st.button(
+            "Detailed chart",
+            key=f"sv_searched_index_detailed_{_slug(index_name)}",
+            width="content",
+            type="secondary",
+        ):
+            st.session_state["sv_dashboard_index_pick"] = [index_name]
+            st.session_state["sv_dashboard_index_search_name"] = index_name
+            st.session_state["sv_index_compare_slot_1"] = index_name
+            st.session_state["sv_index_compare_slot_2"] = ""
+            st.session_state["sv_index_compare_slot_3"] = ""
+            st.session_state["sv_overview_selected_indices"] = [index_name]
+            st.session_state["sv_dashboard_view"] = "Index performance"
+            st.rerun()
 
 
 def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
@@ -4262,11 +4363,12 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
             st.session_state["sv_explore_last_symbol"] = symbol
             st.session_state.sv_page = "Explore Stocks"
     elif item_type == "index":
-        index_name = str(item.get("value") or item.get("label") or "")
-        st.session_state["sv_dashboard_index_pick"] = [index_name]
-        st.session_state["sv_dashboard_index_search_name"] = index_name
-        st.session_state.sv_page = "Market Dashboard"
-        st.session_state.sv_dashboard_view = "Index performance"
+        index_name = str(item.get("value") or item.get("label") or "").strip()
+        if index_name in INDEXES:
+            st.session_state["sv_dashboard_index_pick"] = [index_name]
+            st.session_state["sv_dashboard_index_search_name"] = index_name
+            st.session_state.sv_page = "Market Dashboard"
+            st.session_state.sv_dashboard_view = "Overview"
     else:
         query = str(item.get("value") or item.get("label") or "")
         st.session_state["sv_news_search_query"] = query
@@ -4434,6 +4536,10 @@ if page == "Market Dashboard":
                     )
             if _row_start + 4 < len(snapshot_display_items):
                 st.markdown("<div class='sv-benchmark-row-gap'></div>", unsafe_allow_html=True)
+
+        _searched_index_name = st.session_state.get("sv_dashboard_index_search_name")
+        if _searched_index_name:
+            render_searched_index_overview_chart(_searched_index_name)
 
         if st.session_state.get("sv_show_home_index_editor", False):
             with st.container(border=True):
