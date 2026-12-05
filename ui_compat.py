@@ -1,27 +1,51 @@
-"""Small compatibility helpers for Streamlit UI APIs."""
+"""Compatibility helpers for safe Streamlit UI rendering."""
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Callable
 
 
-def get_native_dataframe_api(streamlit_module: Any) -> Callable[..., Any]:
-    """Return Streamlit's unwrapped DataFrame renderer.
+_RECURSIVE_WRAPPER_NAMES = {"_dataframe_two_decimals", "sv_dataframe"}
 
-    Streamlit's public module-level command is an alias to ``_main.dataframe``.
-    Older app revisions monkey-patched ``st.dataframe`` globally; after a hot
-    reload, that stale alias can survive and recursively call itself. Accessing
-    the DeltaGenerator method directly bypasses that stale module attribute.
+
+def get_native_dataframe_api(
+    streamlit_module: Any,
+    delta_generator_type: type | None = None,
+) -> Callable[..., Any]:
+    """Return the class-level native DeltaGenerator.dataframe renderer.
+
+    Do not call ``st.dataframe`` or ``st._main.dataframe`` as attributes: older
+    app revisions wrapped those aliases globally, and a hot-reloaded Streamlit
+    worker can retain the wrapper even after app.py is updated. Binding the
+    unbound class method directly to the main DeltaGenerator bypasses the
+    module/instance aliases while preserving Streamlit's normal rendering path.
+
+    ``delta_generator_type`` is injectable so this helper can be tested without
+    importing Streamlit in a lightweight test environment.
     """
-    main_generator = getattr(streamlit_module, "_main", None)
-    native = getattr(main_generator, "dataframe", None) if main_generator is not None else None
-    if callable(native):
-        return native
+    if delta_generator_type is None:
+        try:
+            from streamlit.delta_generator import DeltaGenerator
+        except Exception as exc:  # pragma: no cover - exercised only without Streamlit
+            raise RuntimeError(
+                "Streamlit's DeltaGenerator class is unavailable. Install a supported "
+                "Streamlit version and restart the app process."
+            ) from exc
+        delta_generator_type = DeltaGenerator
 
-    # Compatibility fallback for Streamlit builds that do not expose _main.
-    candidate = getattr(streamlit_module, "dataframe", None)
-    if callable(candidate) and getattr(candidate, "__name__", "") != "_dataframe_two_decimals":
-        return candidate
-    raise RuntimeError(
-        "Unable to resolve Streamlit's native dataframe renderer. "
-        "Restart the Streamlit process and use a supported Streamlit version."
-    )
+    native_method = getattr(delta_generator_type, "dataframe", None)
+    if not callable(native_method):
+        raise RuntimeError("Streamlit DeltaGenerator.dataframe is unavailable.")
+    if getattr(native_method, "__name__", "") in _RECURSIVE_WRAPPER_NAMES:
+        raise RuntimeError(
+            "The DeltaGenerator dataframe method is itself wrapped recursively. "
+            "Restart the Streamlit process after replacing app.py and ui_compat.py."
+        )
+
+    main_generator = getattr(streamlit_module, "_main", None)
+    if main_generator is None:
+        raise RuntimeError("Streamlit main DeltaGenerator is unavailable.")
+
+    # Bind the original class method instead of the possibly monkey-patched
+    # st.dataframe module alias or _main.dataframe instance attribute.
+    return partial(native_method, main_generator)
