@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.1"
+APP_VERSION = "4.31.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -4976,17 +4976,27 @@ elif page == "Explore Stocks":
                     )
                     st.caption(f"Currently at: {_alert_current_text}")
 
-                    _alert_condition_options = ["Moves above", "Moves below", "Hits"]
+                    # "Hits" is only offered for price alerts; quantity alerts
+                    # are limited to directional thresholds as requested.
+                    _alert_condition_options = (
+                        ["Moves above", "Moves below"]
+                        if _alert_type == "quantity"
+                        else ["Moves above", "Moves below", "Hits"]
+                    )
+                    _alert_condition_key = f"sv_alert_condition_{alert_scope_key}_{_alert_type}"
+                    if st.session_state.get(_alert_condition_key) not in _alert_condition_options:
+                        st.session_state[_alert_condition_key] = "Moves above"
+
                     if callable(_alert_segmented):
                         _alert_condition_label = _alert_segmented(
                             "Condition", _alert_condition_options, default="Moves above",
-                            key=f"sv_alert_condition_{alert_scope_key}_{_alert_type}",
+                            key=_alert_condition_key,
                             label_visibility="collapsed", width="stretch",
                         )
                     else:
                         _alert_condition_label = st.radio(
                             "Condition", _alert_condition_options, horizontal=True,
-                            key=f"sv_alert_condition_{alert_scope_key}_{_alert_type}",
+                            key=_alert_condition_key,
                             label_visibility="collapsed",
                         )
                     _alert_operator = {
