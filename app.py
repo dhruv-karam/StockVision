@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.3"
+APP_VERSION = "4.29.4"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -329,10 +329,10 @@ _INDEX_QUOTE_SELECT_DIR.mkdir(parents=True, exist_ok=True)
 sv_index_quote_select_component = components.declare_component("stockvision_index_quote_select", path=str(_INDEX_QUOTE_SELECT_DIR))
 
 
-# Company detail navigation is a dedicated HTML component rather than the
-# native segmented_control. This avoids Streamlit's content-sized flex layout
-# and guarantees identical physical dimensions for every tab.
-_FIXED_STOCK_TABS_HTML = r"""<!doctype html>
+# Company detail and chart-period navigation share a dedicated HTML component.
+# The overall strip always fills its parent width; each segment receives width
+# proportional to its label length, with a minimum width for its text and padding.
+_CONTENT_FIT_STOCK_TABS_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -342,16 +342,18 @@ _FIXED_STOCK_TABS_HTML = r"""<!doctype html>
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: transparent; color: #e9eff7; }
 .viewport { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 1px 1px 4px; scrollbar-width: thin; scrollbar-color: #435064 transparent; }
-.tabs { display: flex; flex-flow: row nowrap; align-items: stretch; width: max-content; min-width: max-content; gap: 0; }
+/* The strip has a fixed overall length (100% of its parent). Segment widths are
+   assigned in proportion to measured label width by the script below. */
+.tabs { display: flex; flex-flow: row nowrap; align-items: stretch; width: 100%; min-width: 100%; max-width: 100%; gap: 0; }
 .tab {
   appearance: none; -webkit-appearance: none; box-sizing: border-box;
-  display: flex; flex: 0 0 128px; width: 128px; min-width: 128px; max-width: 128px;
+  display: flex; flex: 1 0 0px; width: auto; min-width: max-content; max-width: none;
   height: 40px; min-height: 40px; max-height: 40px;
-  align-items: center; justify-content: center; margin: 0; padding: 0 6px;
+  align-items: center; justify-content: center; margin: 0; padding: 0 16px;
   border: 1px solid #39404b; border-right-width: 0; border-radius: 0;
   background: #111820; color: #e9eff7; font: 600 12px Manrope, Arial, sans-serif;
   line-height: 1; letter-spacing: 0; text-align: center; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  overflow: visible; text-overflow: clip; cursor: pointer;
 }
 .tab:first-child { border-radius: 8px 0 0 8px; }
 .tab:last-child { border-right-width: 1px; border-radius: 0 8px 8px 0; }
@@ -374,9 +376,17 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
   const viewport = document.getElementById('viewport');
   let options = [];
   let selected = '';
-  let tabWidth = 128;
   let tabHeight = 40;
   let frameHeight = 51;
+  const measureCanvas = document.createElement('canvas');
+  const measureContext = measureCanvas.getContext('2d');
+
+  function labelWidth(value) {
+    // Match the visible button font. Add horizontal padding and a small safety
+    // margin so no label is clipped at browser zoom levels.
+    measureContext.font = '600 12px Manrope, Arial, sans-serif';
+    return Math.ceil(measureContext.measureText(String(value)).width + 36);
+  }
 
   function sendValue(value) {
     window.parent.postMessage({
@@ -411,10 +421,15 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
       button.textContent = value;
       button.setAttribute('aria-pressed', value === selected ? 'true' : 'false');
       button.tabIndex = 0;
-      button.style.flex = `0 0 ${tabWidth}px`;
-      button.style.width = `${tabWidth}px`;
-      button.style.minWidth = `${tabWidth}px`;
-      button.style.maxWidth = `${tabWidth}px`;
+      const preferredWidth = labelWidth(value);
+      // Keep the complete tab strip exactly the width of its parent while
+      // allocating each segment proportionally to its own text length.
+      // If labels cannot fit on a narrow screen, their natural widths remain
+      // intact and the outer viewport scrolls horizontally.
+      button.style.flex = `${preferredWidth} 0 0px`;
+      button.style.width = 'auto';
+      button.style.minWidth = `${preferredWidth}px`;
+      button.style.maxWidth = 'none';
       button.style.height = `${tabHeight}px`;
       button.style.minHeight = `${tabHeight}px`;
       button.style.maxHeight = `${tabHeight}px`;
@@ -439,14 +454,12 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
     const args = data.args || {};
     const nextOptions = Array.isArray(args.options) ? args.options.map(String) : [];
     const nextSelected = String(args.selected || '');
-    const nextWidth = Number.isFinite(Number(args.tab_width)) && Number(args.tab_width) > 0 ? Number(args.tab_width) : 128;
     const nextHeight = Number.isFinite(Number(args.tab_height)) && Number(args.tab_height) > 0 ? Number(args.tab_height) : 40;
     const nextFrameHeight = Number.isFinite(Number(args.frame_height)) && Number(args.frame_height) > 0 ? Number(args.frame_height) : 51;
     const optionsChanged = JSON.stringify(nextOptions) !== JSON.stringify(options);
     const selectionChanged = nextSelected !== selected;
-    const dimensionsChanged = nextWidth !== tabWidth || nextHeight !== tabHeight || nextFrameHeight !== frameHeight;
+    const dimensionsChanged = nextHeight !== tabHeight || nextFrameHeight !== frameHeight;
     options = nextOptions;
-    tabWidth = nextWidth;
     tabHeight = nextHeight;
     frameHeight = nextFrameHeight;
     if (options.length) selected = options.includes(nextSelected) ? nextSelected : options[0];
@@ -464,16 +477,16 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
 </script>
 </body>
 </html>"""
-_FIXED_STOCK_TABS_DIR = Path(
+_CONTENT_FIT_STOCK_TABS_DIR = Path(
     os.getenv(
-        "STOCKVISION_FIXED_TABS_COMPONENT_DIR",
-        str(Path(__import__("tempfile").gettempdir()) / "stockvision_fixed_stock_tabs_component"),
+        "STOCKVISION_CONTENT_FIT_TABS_COMPONENT_DIR",
+        str(Path(__import__("tempfile").gettempdir()) / "stockvision_content_fit_tabs_component"),
     )
 )
-_FIXED_STOCK_TABS_DIR.mkdir(parents=True, exist_ok=True)
-(_FIXED_STOCK_TABS_DIR / "index.html").write_text(_FIXED_STOCK_TABS_HTML, encoding="utf-8")
-sv_fixed_stock_tabs_component = components.declare_component(
-    "stockvision_fixed_stock_tabs", path=str(_FIXED_STOCK_TABS_DIR)
+_CONTENT_FIT_STOCK_TABS_DIR.mkdir(parents=True, exist_ok=True)
+(_CONTENT_FIT_STOCK_TABS_DIR / "index.html").write_text(_CONTENT_FIT_STOCK_TABS_HTML, encoding="utf-8")
+sv_content_fit_stock_tabs_component = components.declare_component(
+    "stockvision_content_fit_stock_tabs", path=str(_CONTENT_FIT_STOCK_TABS_DIR)
 )
 
 DEFAULT_UNIVERSE = [
@@ -4667,15 +4680,14 @@ elif page == "Explore Stocks":
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
             st.session_state.sv_stock_detail_tab = "Overview"
-        # Dedicated component: exact 128 × 40 px tabs, independent of label length.
-        # On narrow screens the row scrolls horizontally; tabs never shrink.
+        # The overall navigation strip fills its parent; each tab width follows its label.
         current_detail_tab = st.session_state.get("sv_stock_detail_tab", "Overview")
-        selected_detail_tab = sv_fixed_stock_tabs_component(
+        selected_detail_tab = sv_content_fit_stock_tabs_component(
             options=stock_sections,
             selected=current_detail_tab,
             default=current_detail_tab,
             key="sv_stock_detail_tabs_fixed",
-            tab_width=128, tab_height=40, frame_height=51,
+            tab_height=40, frame_height=51,
         )
         if selected_detail_tab in stock_sections:
             st.session_state["sv_stock_detail_tab"] = selected_detail_tab
@@ -4742,15 +4754,14 @@ elif page == "Explore Stocks":
                 chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
-            # Fixed 148 x 32 px segments. The labels never determine width;
-            # narrow viewports scroll horizontally instead of compressing tabs.
+            # Fixed overall strip length; each period segment is sized by its label.
             overview_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
-            selected_overview_period = sv_fixed_stock_tabs_component(
+            selected_overview_period = sv_content_fit_stock_tabs_component(
                 options=overview_period_options,
                 selected=st.session_state.get(overview_period_key, chart_period),
                 default=st.session_state.get(overview_period_key, chart_period),
                 key="sv_stock_overview_period_fixed",
-                tab_width=148, tab_height=32, frame_height=43,
+                tab_height=32, frame_height=43,
             )
             if selected_overview_period in overview_period_options and selected_overview_period != st.session_state.get(overview_period_key, chart_period):
                 st.session_state[overview_period_key] = selected_overview_period
@@ -4947,15 +4958,14 @@ elif page == "Explore Stocks":
                 st.caption(f"Latest close: {inr(float(detailed_frame.Close.iloc[-1]))} · Period return: {pct(selected_period_return(detailed_frame, detailed_period))} · Observations: {len(detailed_frame):,}")
             else:
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
-            # Fixed 148 x 32 px period segments; same dimensions for every label.
-            # On narrow screens the strip scrolls horizontally without shrinking.
+            # Fixed overall strip length; each period segment is sized by its label.
             detailed_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
-            selected_detailed_period = sv_fixed_stock_tabs_component(
+            selected_detailed_period = sv_content_fit_stock_tabs_component(
                 options=detailed_period_options,
                 selected=st.session_state.get(chart_period_key, detailed_period),
                 default=st.session_state.get(chart_period_key, detailed_period),
                 key=f"{chart_period_key}_fixed",
-                tab_width=148, tab_height=32, frame_height=43,
+                tab_height=32, frame_height=43,
             )
             if selected_detailed_period in detailed_period_options and selected_detailed_period != st.session_state.get(chart_period_key, detailed_period):
                 st.session_state[chart_period_key] = selected_detailed_period
