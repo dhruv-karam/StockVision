@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.32.4"
+APP_VERSION = "4.32.5"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -4806,11 +4806,6 @@ if page == "Market Dashboard":
         "Overview", "sv_dashboard_view",
     )
 
-    # A searched index takes priority in the first viewport, above the pinned cards.
-    _searched_index_name = st.session_state.get("sv_dashboard_index_search_name")
-    if dashboard_view == "Overview" and _searched_index_name:
-        render_searched_index_overview_chart(_searched_index_name)
-
     snapshot_names = get_dashboard_index_preferences()
     if dashboard_view == "Overview":
         st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
@@ -4902,6 +4897,13 @@ if page == "Market Dashboard":
                             st.warning(_pin_message)
                 if _at_pin_limit:
                     st.caption("All eight homepage slots are in use. Remove an index above before adding another.")
+
+        # Show the searched index chart after the benchmark cards and index editor,
+        # so the pinned index snapshot consistently appears first on the Overview page.
+        _searched_index_name = st.session_state.get("sv_dashboard_index_search_name")
+        if _searched_index_name:
+            render_searched_index_overview_chart(_searched_index_name)
+
     elif dashboard_view == "Index performance":
         render_market_performance_comparison()
         with st.expander("Browse indices and manage dashboard pins", expanded=False):
