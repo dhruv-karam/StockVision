@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.33.1"
+APP_VERSION = "4.33.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -903,14 +903,13 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-metric-card {{position:relative;overflow:visible;min-height:112px;padding:14px 15px 13px;border-radius:13px;border:1px solid #344153;border-left:3px solid var(--sv-risk-accent);background:linear-gradient(140deg,rgba(35,49,66,.96),rgba(18,26,38,.98));box-shadow:0 7px 18px rgba(0,0,0,.16);}}
 .sv-risk-metric-card:has(.sv-risk-info-wrap[open]) {{z-index:30;}}
 .sv-risk-metric-card::after {{content:"";position:absolute;width:105px;height:105px;right:-40px;bottom:-54px;border-radius:50%;background:var(--sv-risk-glow);filter:blur(2px);pointer-events:none;}}
-.sv-risk-card-top {{display:flex;justify-content:space-between;align-items:center;gap:8px;position:relative;z-index:1;}}
+.sv-risk-card-top {{display:grid;grid-template-columns:minmax(0,1fr) 18px;align-items:start;gap:8px;position:relative;z-index:1;}}
 .sv-risk-card-label {{font-size:.63rem;color:#a8b6c7;font-weight:850;letter-spacing:.085em;text-transform:uppercase;line-height:1.35;}}
-.sv-risk-info-wrap {{position:relative;flex:0 0 18px;}}
-.sv-risk-info {{list-style:none;flex:0 0 18px;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid #62748a;background:rgba(110,135,164,.15);color:#d8e4f0;font:800 11px Arial,sans-serif;cursor:pointer;}}
+.sv-risk-info-wrap {{display:contents;}}
+.sv-risk-info {{grid-column:2;grid-row:1;justify-self:end;list-style:none;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid #62748a;background:rgba(110,135,164,.15);color:#d8e4f0;font:800 11px Arial,sans-serif;cursor:pointer;}}
 .sv-risk-info::-webkit-details-marker {{display:none;}}
-.sv-risk-tooltip {{box-sizing:border-box;font-size:.70rem;font-weight:550;line-height:1.45;color:#d6e0eb;background:#0d1723;border:1px solid #53647a;border-radius:9px;padding:9px 10px;margin-top:7px;width:260px;max-width:260px;white-space:normal;overflow-wrap:break-word;word-break:normal;box-shadow:0 8px 22px rgba(0,0,0,.28);}}
-.sv-risk-info-wrap[open] {{flex-basis:18px;}}
-.sv-risk-info-wrap[open] .sv-risk-tooltip {{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:min(260px,calc(100vw - 32px));min-width:min(220px,calc(100vw - 32px));max-width:min(260px,calc(100vw - 32px));}}
+.sv-risk-tooltip {{grid-column:1/-1;grid-row:2;position:static;box-sizing:border-box;font-size:.70rem;font-weight:550;line-height:1.45;color:#d6e0eb;background:#0d1723;border:1px solid #53647a;border-radius:9px;padding:9px 10px;margin:0;width:100%;min-width:0;max-width:none;white-space:normal;overflow-wrap:break-word;word-break:normal;box-shadow:0 5px 14px rgba(0,0,0,.20);}}
+.sv-risk-info-wrap[open] .sv-risk-tooltip {{display:block;}}
 .sv-risk-card-value {{position:relative;z-index:1;font:850 1.48rem 'DM Mono',monospace;letter-spacing:-.035em;color:var(--sv-risk-accent);margin-top:12px;line-height:1.1;font-variant-numeric:tabular-nums;}}
 .sv-risk-card-unit {{position:relative;z-index:1;font-size:.65rem;color:#8293a8;margin-top:6px;}}
 @media (max-width:560px) {{.sv-trade-signal {{align-items:flex-start;}}.sv-trade-move {{font-size:1.25rem;}}.sv-trade-grid {{grid-template-columns:repeat(2,minmax(0,1fr));}}.sv-risk-metric-grid {{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}}.sv-risk-metric-card {{padding:11px 12px;min-height:102px;}}.sv-risk-card-value {{font-size:1.22rem;}}}}
