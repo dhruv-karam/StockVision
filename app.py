@@ -2373,7 +2373,7 @@ def render_searched_index_overview_chart(index_name: str) -> None:
                     target.scrollIntoView({{behavior: "smooth", block: "start"}});
                     window.parent.setTimeout(() => window.parent.scrollBy({{top: 110, behavior: "smooth"}}), 180);
                 }} else {{
-                    window.parent.scrollTo({{top: 250, behavior: "smooth"}});
+                    window.parent.scrollTo({{top: 500, behavior: "smooth"}});
                 }}
             }})();
             </script>
