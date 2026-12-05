@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.2"
+APP_VERSION = "4.31.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -794,12 +794,32 @@ p,label {{ color:var(--sv-text); }}
 [data-testid="stMetricLabel"] p {{ color:var(--sv-muted)!important; font-size:.68rem!important; font-weight:800!important; letter-spacing:.08em; text-transform:uppercase; }}
 [data-testid="stMetricValue"] {{ font-family:'DM Mono',monospace; font-size:1.45rem!important; font-weight:500; letter-spacing:-.035em; }}
 [data-testid="stMetricDelta"] {{ font-family:'DM Mono',monospace; font-size:.76rem!important; }}
-.sv-benchmark-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:15px 17px;min-height:106px;box-sizing:border-box;}}
-.sv-benchmark-label {{color:var(--sv-muted);font-size:.66rem;font-weight:850;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
-.sv-benchmark-value {{font-family:'DM Mono',monospace;font-size:1.43rem;font-weight:750;letter-spacing:-.035em;line-height:1.25;margin-top:8px;}}
+.sv-benchmark-card {{
+ display:flex;flex-direction:column;align-items:flex-start;box-sizing:border-box;
+ width:100%;height:118px;min-height:118px;max-height:118px;
+ background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:13px;
+ padding:15px 17px;overflow:hidden;
+}}
+.sv-benchmark-label {{
+ color:var(--sv-muted);font-size:.66rem;font-weight:850;letter-spacing:.09em;
+ text-transform:uppercase;line-height:1.25;min-height:14px;max-width:100%;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}}
+.sv-benchmark-value {{
+ display:block;width:100%;box-sizing:border-box;
+ font-family:'DM Mono',monospace;font-size:clamp(1.12rem,1.65vw,1.43rem);
+ font-weight:750;letter-spacing:-.035em;line-height:1.2;margin-top:9px;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+ font-variant-numeric:tabular-nums;
+}}
 .sv-benchmark-value.positive {{color:#32B58D}} .sv-benchmark-value.negative {{color:#EF777D}} .sv-benchmark-value.neutral {{color:var(--sv-muted)}}
-.sv-benchmark-delta {{display:inline-flex;align-items:center;gap:4px;border-radius:20px;padding:2px 7px;margin-top:7px;font:600 .68rem 'DM Mono',monospace;}}
+.sv-benchmark-delta {{
+ display:inline-flex;align-items:center;gap:4px;max-width:100%;box-sizing:border-box;
+ border-radius:20px;padding:3px 8px;margin-top:auto;font:600 .68rem 'DM Mono',monospace;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25;
+}}
 .sv-benchmark-delta.positive {{color:#7BE0BB;background:rgba(50,181,141,.13)}} .sv-benchmark-delta.negative {{color:#F28B98;background:rgba(239,119,125,.13)}} .sv-benchmark-delta.neutral {{color:var(--sv-muted);background:var(--sv-surface2)}}
+.sv-benchmark-row-gap {{height:12px;width:100%;}}
 .sv-compare-heading {{font-size:.68rem;color:var(--sv-muted);font-weight:850;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px}}
 .sv-compare-card {{min-height:100%;background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:10px 12px}}
 .sv-compare-card [data-testid="stSelectbox"] {{margin:0}}
@@ -823,7 +843,7 @@ div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="tag"] button:hover {{
 div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="select"] input {{min-width:90px!important;}}
 
 div[class*="st-key-sv_home_edit_indices_tile"] button {{
- width:100%!important;min-height:106px!important;height:106px!important;box-sizing:border-box!important;
+ width:100%!important;min-height:118px!important;height:118px!important;box-sizing:border-box!important;
  display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;
  white-space:pre-line!important;background:var(--sv-surface)!important;color:var(--sv-text)!important;
  border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:14px 12px!important;
@@ -4375,7 +4395,7 @@ if page == "Market Dashboard":
         # The edit tile is appended after every pinned card, never inserted into the grid.
         snapshot_display_items = list(snapshot_names) + ["__SV_EDIT_HOMEPAGE_INDICES__"]
         for _row_start in range(0, len(snapshot_display_items), 4):
-            _snapshot_columns = st.columns(4)
+            _snapshot_columns = st.columns(4, gap="medium")
             for _offset, _index_name in enumerate(snapshot_display_items[_row_start:_row_start + 4]):
                 with _snapshot_columns[_offset]:
                     if _index_name == "__SV_EDIT_HOMEPAGE_INDICES__":
@@ -4411,6 +4431,8 @@ if page == "Market Dashboard":
                         f"</div>",
                         unsafe_allow_html=True,
                     )
+            if _row_start + 4 < len(snapshot_display_items):
+                st.markdown("<div class='sv-benchmark-row-gap'></div>", unsafe_allow_html=True)
 
         if st.session_state.get("sv_show_home_index_editor", False):
             with st.container(border=True):
