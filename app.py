@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.14"
+APP_VERSION = "4.34.15"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1161,8 +1161,8 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 .sv-watch-list-name {{font-size:1.05rem;font-weight:650;color:var(--sv-text);}}
 .sv-watch-list-namebar button {{height:40px!important;min-height:40px!important;width:42px!important;min-width:42px!important;border-radius:11px!important;}}
 .sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
-div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_edit_remove_"] button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
-div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_edit_remove_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button,div[class*="st-key-sv_watch_edit_remove_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover,div[class*="st-key-sv_watch_edit_remove_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
 div[class*="st-key-sv_watch_manager_delete_"],div[class*="st-key-sv_watch_edit_remove_"] {{padding-top:1px!important;}}
 .sv-watch-delete-column button:hover {{background:#ff6974!important;color:#210d12!important;}}
 .sv-watch-sort-note {{font-size:.69rem;color:#8391a4;margin:4px 0 11px;}}
@@ -7596,17 +7596,26 @@ elif page == "Watchlist & Alerts":
                     db_reorder_watchlists(reordered_names)
                     names = list(reordered_names)
             else:
-                st.info("Drag-to-reorder is ready once the sortable component is installed. Add `streamlit-sortables==0.3.1` to your app requirements.")
-                for list_name in names:
-                    st.markdown(
-                        f"<div class='sv-watch-manager-row'><span style='color:#8190a3;font-size:22px'>⠿</span>"
-                        f"<span class='sv-watch-manager-name'>{html_escape(list_name)}</span></div>",
-                        unsafe_allow_html=True,
-                    )
-                delete_list = st.selectbox("Select a watchlist to delete", names, key="sv_watch_manage_delete_select")
-                if st.button("Delete selected watchlist", key="sv_watch_manage_delete_fallback", type="secondary"):
-                    st.session_state["sv_watch_delete_confirm"] = delete_list
-                    st.rerun()
+                st.info("Drag-to-reorder is available after installing `streamlit-sortables==0.3.1`.")
+                for list_index, list_name in enumerate(names):
+                    name_col, delete_col = st.columns([5.8, .62], vertical_alignment="center")
+                    with name_col:
+                        st.markdown(
+                            f"<div class='sv-watch-manager-row'>"
+                            f"<span style='color:#8190a3;font-size:21px;margin-right:10px'>⠿</span>"
+                            f"<span class='sv-watch-manager-name'>{html_escape(list_name)}</span>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                    with delete_col:
+                        with st.container(key=f"sv_watch_manager_delete_fallback_{list_index}"):
+                            if st.button(
+                                "×",
+                                key=f"sv_watch_manager_delete_fallback_button_{list_index}",
+                                help=f"Delete {list_name}",
+                            ):
+                                st.session_state["sv_watch_delete_confirm"] = list_name
+                                st.rerun()
 
             pending_delete = st.session_state.get("sv_watch_delete_confirm")
             if pending_delete:
