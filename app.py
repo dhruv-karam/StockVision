@@ -2371,9 +2371,9 @@ def render_searched_index_overview_chart(index_name: str) -> None:
                 const target = window.parent.document.getElementById("{_index_anchor_id}");
                 if (target) {{
                     target.scrollIntoView({{behavior: "smooth", block: "start"}});
-                    window.parent.setTimeout(() => window.parent.scrollBy({{top: 300, behavior: "smooth"}}), 500);
+                    window.parent.setTimeout(() => window.parent.scrollBy({{top: 1000, behavior: "smooth"}}), 250);
                 }} else {{
-                    window.parent.scrollTo({{top: 500, behavior: "smooth"}});
+                    window.parent.scrollTo({{top: 1000, behavior: "smooth"}});
                 }}
             }})();
             </script>
