@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.0"
+APP_VERSION = "4.29.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -689,14 +689,28 @@ div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem; border-radius:10p
 div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:#079fe3 !important; border-color:#079fe3 !important; color:#ffffff !important; box-shadow:0 3px 12px rgba(7,159,227,.22); }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:#111a26 !important; border-color:#26384c !important; color:#aebdce !important; }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"]:hover {{ background:#17283a !important; border-color:#078dca !important; color:#e7f5ff !important; }}
-/* Company workspace tabs use fixed-size segments; narrow screens scroll instead of resizing. */
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] {{
- width:max-content!important;max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
+/* Company workspace: every tab is exactly 132 × 40 px. The strip scrolls
+   horizontally on narrow screens instead of compressing tabs to fit. */
+div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] {{
+ display:flex!important;align-items:stretch!important;justify-content:flex-start!important;
+ width:max-content!important;min-width:max-content!important;max-width:100%!important;
+ overflow-x:auto!important;overflow-y:hidden!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
 }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] button {{
- flex:0 0 132px!important;width:132px!important;min-width:132px!important;max-width:132px!important;height:40px!important;min-height:40px!important;padding:7px 10px!important;white-space:nowrap!important;
+div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] > div {{
+ display:flex!important;align-items:stretch!important;flex-wrap:nowrap!important;
+ width:max-content!important;min-width:max-content!important;gap:0!important;
 }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
+div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] button,
+div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] [role="radio"],
+div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] label {{
+ box-sizing:border-box!important;display:flex!important;align-items:center!important;justify-content:center!important;
+ flex:0 0 132px!important;flex-shrink:0!important;
+ width:132px!important;min-width:132px!important;max-width:132px!important;
+ height:40px!important;min-height:40px!important;max-height:40px!important;
+ padding:7px 10px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;
+}}
+div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
+div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
  background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
 }}
 /* Fixed-size stock-chart range buttons. */
@@ -4512,7 +4526,9 @@ elif page == "Explore Stocks":
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
             st.session_state.sv_stock_detail_tab = "Overview"
-        detail_tab = segmented_choice("Company workspace", stock_sections, "Overview", "sv_stock_detail_tab")
+        # A dedicated wrapper gives the fixed-size CSS a stable scope.
+        with st.container(key="sv_stock_detail_tabs_fixed"):
+            detail_tab = segmented_choice("Company workspace", stock_sections, "Overview", "sv_stock_detail_tab")
         st.markdown("<div style='height:3px;border-bottom:1px solid #2c394b;margin:-5px 0 12px'></div>", unsafe_allow_html=True)
 
         if detail_tab == "Overview":
