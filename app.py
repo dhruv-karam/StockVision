@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.32.8"
+APP_VERSION = "4.32.9"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -1176,7 +1176,7 @@ def render_watchlist_picker(symbol: str, label: str) -> None:
         return
 
     def _picker_contents() -> None:
-        st.caption("Choose one or more watchlists. Each list can contain up to 50 stocks.")
+        st.caption("Select watchlists · up to 50 stocks each.")
         default_list = st.session_state.get("sv_selected_watchlist", names[0])
         selected_lists: list[str] = []
         with st.form("sv_stock_watchlist_picker_form"):
@@ -2463,7 +2463,7 @@ def render_searched_index_overview_chart(index_name: str) -> None:
         return
 
     st.markdown("---")
-    section(f"{index_name} · Index chart", "Historical index levels from the selected benchmark.")
+    section(f"{index_name} · Index chart")
     chart_placeholder = st.empty()
     controls_placeholder = st.empty()
     period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
@@ -3152,11 +3152,7 @@ def render_forecast_news_intelligence(symbol: str, news_summary: dict[str, Any] 
     metric_cols[0].metric("Headlines · last 7 days", f"{summary.get('count', 0):,}")
     metric_cols[1].metric("7-day sentiment", str(summary.get("label", "Neutral")))
     metric_cols[2].metric("Sentiment score", f"{summary.get('score', 0.0):+.2f}")
-    st.caption(
-        "News sentiment is derived from timestamped headlines and available RSS summaries. "
-        "It is not converted into a guaranteed price adjustment. The ML model uses news only "
-        "after a point-in-time archive is large enough and news features improve matched holdout tests."
-    )
+    st.caption("Only timestamped news available at forecast time is eligible for model input.")
     recent = summary.get("articles", [])
     if recent:
         with st.expander("Recent timestamped headlines", expanded=False):
@@ -3205,8 +3201,7 @@ def short_count(value: Any) -> str:
 def page_header(kicker: str, title: str, subtitle: str) -> None:
     st.markdown(
         f"<div class='sv-eyebrow'>{kicker}</div>"
-        f"<div class='sv-page-title'>{title}</div>"
-        f"<div class='sv-subtitle'>{subtitle}</div>",
+        f"<div class='sv-page-title'>{title}</div>",
         unsafe_allow_html=True,
     )
 
@@ -4336,9 +4331,11 @@ def apply_forecast_to_recommendation(
     return recommendation
 
 def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation", symbol: str = "") -> dict[str, Any]:
-    """Compact two-column recommendation layout matching the supplied reference."""
+    """Render a concise research recommendation with the essential price levels."""
     rec = recommendation_for_stock(frame)
-    timeline = estimate_target_timeline_months(frame, rec, symbol) if rec.get("action") != "UNAVAILABLE" else {"months": None, "target_date": None, "status": "No validated 3–12 month timeframe available"}
+    timeline = estimate_target_timeline_months(frame, rec, symbol) if rec.get("action") != "UNAVAILABLE" else {
+        "months": None, "target_date": None, "status": "No validated timeframe available"
+    }
     rec = apply_forecast_to_recommendation(rec, timeline)
     rec["target_timeframe_months"] = timeline.get("months")
     rec["target_timeframe_date"] = timeline.get("target_date")
@@ -4346,12 +4343,22 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     timeframe_months = timeline.get("months")
     timeframe_text = (
         f"{timeframe_months} month{'s' if timeframe_months != 1 else ''}"
-        if timeframe_months else "No validated timeframe available"
+        if timeframe_months else "Timeframe unavailable"
     )
-    st.markdown(f"<div style='color:#39a9e8;font-weight:700;margin:5px 0 10px'>{title}</div>", unsafe_allow_html=True)
+    target_date = timeline.get("target_date")
+    target_date_text = (
+        f" · Target {target_date.strftime('%d %b %Y')}"
+        if target_date is not None and hasattr(target_date, "strftime") else ""
+    )
+
+    st.markdown(
+        f"<div style='color:#39a9e8;font-weight:700;margin:5px 0 10px'>{title}</div>",
+        unsafe_allow_html=True,
+    )
     if rec.get("action") == "UNAVAILABLE":
-        st.info(rec["reason"])
+        st.info(rec.get("reason") or "A reliable research view is unavailable for this stock.")
         return rec
+
     action = rec["action"]
     palette = {
         "BUY": ("#102c3c", "#36b9ed", "↗"),
@@ -4361,35 +4368,36 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
         "SELL": ("#401f29", "#ef777d", "↘"),
     }
     bg, accent, glyph = palette[action]
-    left, right = st.columns([1.08, 1.0], gap="large")
-    with left:
-        st.markdown(
-            f"<div style='background:{bg};border-radius:8px;padding:12px 14px;border-left:4px solid {accent};display:flex;align-items:center;gap:12px;min-height:62px'>"
-            f"<div style='width:34px;height:34px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:{accent};font-size:22px;font-weight:800'>{glyph}</div>"
-            f"<div><div style='font-size:11px;color:#aeb9c8'>AI RESEARCH VIEW</div><div style='font-size:23px;font-weight:800;color:{accent};line-height:1.2'>{action}</div>"
-            f"<div style='font-size:11px;color:#d5dce6'>{rec['reason']}</div>"
-            f"<div style='font-size:12px;color:{accent};font-weight:750;margin-top:4px'>Potential returns {pct(rec['expected_return'],True)} · "
-            f"{timeframe_text}</div>"
-            f"{f'<div style="font-size:10px;color:#aeb9c8;margin-top:3px">Estimated target date: {timeline.get("target_date").strftime("%d %b %Y")}</div>' if timeline.get('target_date') else ''}"
-            f"{f'<div style="font-size:9px;color:#91a0b4;margin-top:2px">{timeline.get('status','')}</div>' if timeline.get('status') else ''}</div></div>",
-            unsafe_allow_html=True,
-        )
-        a, b = st.columns(2)
-        a.markdown(f"<div class='sv-rec-label'>Recommended price</div><div class='sv-rec-value'>{inr(rec['entry'])}</div>", unsafe_allow_html=True)
-        b.markdown(f"<div class='sv-rec-label' style='text-align:right'>Target price</div><div class='sv-rec-value' style='text-align:right'>{inr(rec['target'])}</div>", unsafe_allow_html=True)
-        st.markdown(
-            f"<div class='sv-rec-track'></div>"
-            f"<div class='sv-rec-foot'>Ideal entry range {inr(rec['entry_low'])} – {inr(rec['entry_high'])} · Stop / exit level {inr(rec['stop'])}</div>",
-            unsafe_allow_html=True,
-        )
-    with right:
-        a, b = st.columns(2)
-        a.markdown(f"<div class='sv-rec-label'>Potential profit per share</div><div class='sv-rec-value'>{inr(rec['potential_profit_per_share'])}</div>", unsafe_allow_html=True)
-        b.markdown(f"<div class='sv-rec-label' style='text-align:right'>Potential returns</div><div class='sv-rec-value' style='text-align:right;color:{accent}'>{pct(rec['expected_return'],True)}</div>", unsafe_allow_html=True)
-        a, b = st.columns(2)
-        a.markdown(f"<div class='sv-rec-label'>Call date</div><div class='sv-rec-small'>{rec['call_date']}</div>", unsafe_allow_html=True)
-        b.markdown(f"<div class='sv-rec-label' style='text-align:right'>Call status</div><div class='sv-rec-small' style='text-align:right;color:{accent}'>Research view</div>", unsafe_allow_html=True)
-        st.markdown(f"<div class='sv-rec-foot' style='margin-top:16px'>Latest available price: {inr(rec['spot'])} · Status is not yet tracked against historical targets.</div>", unsafe_allow_html=True)
+
+    st.markdown(
+        f"<div style='background:{bg};border-radius:8px;padding:12px 14px;"
+        f"border-left:4px solid {accent};display:flex;align-items:center;gap:12px;min-height:62px'>"
+        f"<div style='width:34px;height:34px;border-radius:50%;background:#07131c;"
+        f"display:flex;align-items:center;justify-content:center;color:{accent};"
+        f"font-size:22px;font-weight:800'>{glyph}</div>"
+        f"<div><div style='font-size:11px;color:#aeb9c8'>AI RESEARCH VIEW</div>"
+        f"<div style='font-size:23px;font-weight:800;color:{accent};line-height:1.2'>{action}</div>"
+        f"<div style='font-size:12px;color:{accent};font-weight:750;margin-top:4px'>"
+        f"{pct(rec['expected_return'], True)} · {timeframe_text}{target_date_text}</div></div></div>",
+        unsafe_allow_html=True,
+    )
+
+    a, b = st.columns(2)
+    a.markdown(
+        f"<div class='sv-rec-label'>Recommended price</div>"
+        f"<div class='sv-rec-value'>{inr(rec['entry'])}</div>",
+        unsafe_allow_html=True,
+    )
+    b.markdown(
+        f"<div class='sv-rec-label' style='text-align:right'>Target price</div>"
+        f"<div class='sv-rec-value' style='text-align:right'>{inr(rec['target'])}</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<div class='sv-rec-foot'>Entry range {inr(rec['entry_low'])}–{inr(rec['entry_high'])}"
+        f" · Stop {inr(rec['stop'])} · Latest {inr(rec['spot'])}</div>",
+        unsafe_allow_html=True,
+    )
     st.markdown("<hr style='margin:9px 0;border-color:#2c394b'>", unsafe_allow_html=True)
     return rec
 
@@ -4485,11 +4493,6 @@ def render_research_forecasting(symbol: str) -> None:
     entry_zone = suggested_entry_range(daily) if daily is not None else {"spot": np.nan, "entry": np.nan, "low": np.nan, "high": np.nan}
     entry_price = safe_num(entry_zone.get("entry"))
     spot = safe_num(entry_zone.get("spot"))
-    if np.isfinite(entry_price):
-        st.caption(f"AI-estimated entry: {inr(entry_price)} · Ideal entry range: {inr(entry_zone['low'])}–{inr(entry_zone['high'])} · Latest daily close: {inr(spot)}")
-    else:
-        st.caption("Entry level will be estimated automatically when sufficient price history is available.")
-    st.caption("The application selects the strongest candidate using chronological holdout tests. No manual estimator or entry price is required.")
 
     horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
     news_features = None
@@ -4566,7 +4569,10 @@ def render_research_forecasting(symbol: str) -> None:
                 raw = view["raw_tilt"]
                 color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
                 verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "NOT VALIDATED"
-                st.markdown(f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span> &nbsp; <span style='color:#91a0b4;font-size:11px'>{view['validation_note']}</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span>",
+                    unsafe_allow_html=True,
+                )
             else:
                 st.markdown(f"**{label.upper()}:** Unavailable — insufficient provider history")
 
@@ -4583,18 +4589,18 @@ def render_research_forecasting(symbol: str) -> None:
             intraday_stop = max(.01, intraday_entry - intraday_direction * 1.5 * intraday_atr) if np.isfinite(intraday_entry) and np.isfinite(intraday_atr) else np.nan
             if np.isfinite(intraday_entry) and np.isfinite(intraday_target):
                 a, b, c = st.columns(3, gap="medium")
-                for _col, _label, _value, _note in [
-                    (a, "AI entry price", inr(intraday_entry), "Model-estimated entry"),
-                    (b, "Target price", inr(intraday_target), pct(intraday_target / intraday_entry - 1)),
-                    (c, "Stop-loss", inr(intraday_stop), "Risk reference level"),
+                for _col, _label, _value in [
+                    (a, "Entry", inr(intraday_entry)),
+                    (b, "Target", f"{inr(intraday_target)} · {pct(intraday_target / intraday_entry - 1)}"),
+                    (c, "Stop-loss", inr(intraday_stop)),
                 ]:
                     with _col:
                         st.markdown(
                             f"<div class='sv-forecast-kpi'><div class='sv-forecast-kpi-label'>{_label}</div>"
-                            f"<div class='sv-forecast-kpi-value'>{_value}</div><div class='sv-forecast-kpi-note'>{_note}</div></div>",
+                            f"<div class='sv-forecast-kpi-value'>{_value}</div></div>",
                             unsafe_allow_html=True,
                         )
-                st.caption(f"Latest intraday price: {inr(intraday_spot)} · Estimated horizon: approximately one trading hour. {verdicts.get('Intraday', {}).get('validation_note', '')}")
+                st.caption(f"Latest {inr(intraday_spot)} · ~1-hour horizon")
             else:
                 st.info("Intraday forecast could not form a reliable entry/target pair from the available bars.")
         else:
@@ -4603,10 +4609,10 @@ def render_research_forecasting(symbol: str) -> None:
         st.markdown("---")
         st.markdown("### Long-term projections")
         history5 = get_history(symbol, "5y")
-        scenarios, notes = estimate_long_term_scenarios(info, spot, history5)
+        scenarios, _ = estimate_long_term_scenarios(info, spot, history5)
         render_fixed_long_term_scenario_cards(scenarios, spot, years=(3, 5))
         with st.expander("How these scenarios were estimated"):
-            st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
+            st.write("Based on available earnings, revenue, historical-return and quality/risk data. Illustrative scenarios, not analyst targets.")
         with st.expander("Forecast validation details"):
             all_items = [("Intraday", intraday_result)] if intraday_result is not None else []
             all_items += [(label, results[label]) for label in horizons if results.get(label)]
@@ -4617,13 +4623,13 @@ def render_research_forecasting(symbol: str) -> None:
                 cols[1].metric("Baseline MAE", pct(result["baseline_mae"], False))
                 cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
                 cols[3].metric("Holdout observations", f"{result['test_count']:,}")
-                st.caption(result.get("news_model_status", "Price/technical-only forecast."))
+                st.caption("News inputs included" if result.get("news_used") else "News inputs not included")
         if saved.get("warnings"):
             with st.expander("Forecast data availability"):
                 for warning_text in saved["warnings"]:
                     st.write("• " + warning_text)
     elif saved and saved.get("key") != forecast_key:
-        st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
+        st.info("Stock changed. Run forecast to refresh.")
 
 # =============================================================================
 # 8. RISK ANALYSIS
@@ -4645,7 +4651,7 @@ def render_research_risk(symbol: str) -> None:
         if not stats:
             empty_state("Not enough valid observations to calculate risk statistics.")
         else:
-            section("Risk statistics", "Based on daily close-to-close returns; annualization assumes 252 trading sessions.")
+            section("Risk statistics", "Daily returns · annualized over 252 sessions.")
             items = list(stats.items())
             for start in range(0, len(items), 4):
                 cols = st.columns(4)
@@ -4669,7 +4675,7 @@ def render_research_risk(symbol: str) -> None:
             render_chart(chart_layout(figure, 390), width="stretch")
 
             render_return_distribution(returns, "Risk Analysis")
-            st.caption("Historical risk is backward-looking. VaR/CVaR are sample statistics, not a maximum-loss guarantee.")
+            st.caption("Historical risk only; VaR/CVaR are not maximum-loss limits.")
     else:
         st.info("Risk analysis is unavailable because sufficient price history was not returned.")
 
@@ -4963,7 +4969,7 @@ if page == "Market Dashboard":
     snapshot_names = get_dashboard_index_preferences()
     if dashboard_view == "Overview":
         st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
-        section("Benchmark snapshot", "Your pinned indices, in pin order. Unavailable quotes are shown as missing rather than omitted.")
+        section("Benchmark snapshot", "Pinned indices · unavailable quotes remain visible.")
         # The edit tile is appended after every pinned card, never inserted into the grid.
         snapshot_display_items = list(snapshot_names) + ["__SV_EDIT_HOMEPAGE_INDICES__"]
         for _row_start in range(0, len(snapshot_display_items), 4):
@@ -5011,7 +5017,7 @@ if page == "Market Dashboard":
                 _editor_head, _editor_close = st.columns([8, 1], vertical_alignment="center")
                 with _editor_head:
                     st.markdown("### Edit homepage indices")
-                    st.caption("Pin up to eight indices and drag rows to change their order. The homepage and top ribbon follow this order.")
+                    st.caption("Pin up to 8 indices and drag to reorder.")
                 with _editor_close:
                     if st.button("Close", key="sv_home_index_editor_close", width="stretch"):
                         st.session_state.sv_show_home_index_editor = False
@@ -5050,7 +5056,7 @@ if page == "Market Dashboard":
                         else:
                             st.warning(_pin_message)
                 if _at_pin_limit:
-                    st.caption("All eight homepage slots are in use. Remove an index above before adding another.")
+                    st.caption("All 8 slots are full. Remove an index to add another.")
 
         # Show the searched index chart after the benchmark cards and index editor,
         # so the pinned index snapshot consistently appears first on the Overview page.
@@ -5412,13 +5418,13 @@ if page == "Market Dashboard":
                 ))
                 fig.update_layout(height=650, margin=dict(l=8,r=8,t=12,b=8), paper_bgcolor=C["surface"], plot_bgcolor=C["surface"], autosize=True)
                 render_chart(fig, width="stretch", config={"displayModeBar": False})
-                st.caption("Tile area uses provider-reported market capitalization when available. Missing market caps use equal fallback weights; missing quotes are grey/neutral and remain in the universe.")
+                st.caption("Tile area reflects market cap; missing caps use equal weights. Missing quotes appear neutral.")
             if st.checkbox("Show constituent list", value=False, key="sv_heatmap_show_constituents"):
                 sv_dataframe(heat_df[["Company", "Ticker", "Sector", "Price", "Return %", "Quote available", "Return available"]], width="stretch", hide_index=True,
                              column_config={"Price": st.column_config.NumberColumn(format="₹%.2f"), "Return %": st.column_config.NumberColumn(format="%.2f%%")})
         elif source_mode == "Selected index" and not heat_symbols:
             st.info("This index does not currently have a complete constituent list available for a heatmap. It has been excluded from the supported-index selector.")
-        st.caption("Index heatmaps show the complete constituent universe returned by the current index-membership feed. No fixed sample list is substituted. The NIFTY 500 view requires 500 constituents; otherwise it is withheld.")
+        st.caption("Heatmaps use the full membership feed. NIFTY 500 is shown only when all 500 constituents are returned.")
 
 # =============================================================================
 # 2. EXPLORE STOCKS
@@ -6400,24 +6406,19 @@ elif page == "Company Comparison":
             if comparison_range:
                 fig.update_yaxes(range=comparison_range,autorange=False,rangemode="normal")
             render_chart(chart_layout(fig,480),width="stretch")
-        st.caption("Missing provider values are shown as —. The AI view is a rule-based technical research signal, not a recommendation tailored to your holdings. Peer ratios may not be directly comparable across sectors.")
+        st.caption("Missing values appear as —. Signals are general research indicators; peer ratios may vary by sector.")
 
 # =============================================================================
 # 6. AI FORECASTING
 # =============================================================================
 elif page == "AI Forecasting":
-    page_header("QUANT RESEARCH / MACHINE LEARNING", "AI forecasting", "Price, technical and timestamped news signals for 1/3/6-month forecasts, with 3/5-year heuristic scenarios.")
+    page_header("QUANT RESEARCH", "AI forecasting", "")
     symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
     daily = fetch_or_warn(symbol, "10y") if symbol else None
     intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
     entry_zone = suggested_entry_range(daily) if daily is not None else {"spot": np.nan, "entry": np.nan, "low": np.nan, "high": np.nan}
     entry_price = safe_num(entry_zone.get("entry"))
     spot = safe_num(entry_zone.get("spot"))
-    if np.isfinite(entry_price):
-        st.caption(f"AI-estimated entry: {inr(entry_price)} · Ideal entry range: {inr(entry_zone['low'])}–{inr(entry_zone['high'])} · Latest daily close: {inr(spot)}")
-    else:
-        st.caption("Entry level will be estimated automatically when sufficient price history is available.")
-    st.caption("The application selects the strongest candidate using chronological holdout tests. No manual estimator or entry price is required.")
 
     horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
     latest_forecast_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
@@ -6474,14 +6475,6 @@ elif page == "AI Forecasting":
         }
         st.markdown("---")
         render_forecast_news_intelligence(symbol, saved.get("news_summary"))
-        news_results = [results.get(label) for label in ["1 Month", "3 Months", "6 Months"] if results.get(label)]
-        news_used_labels = [label for label in ["1 Month", "3 Months", "6 Months"] if results.get(label, {}).get("news_used")]
-        if news_used_labels:
-            st.success("Timestamped news features are active in: " + ", ".join(news_used_labels) + ".")
-        elif news_results:
-            st.info(news_results[0].get("news_model_status", "News is being collected; forecasts currently use price and technical features only."))
-        if saved.get("news_refresh_note"):
-            st.caption(saved["news_refresh_note"])
         st.markdown("---")
         st.markdown("### Overall forecast verdict")
         for label in ["Intraday", "1 Month", "3 Months", "6 Months"]:
@@ -6491,7 +6484,10 @@ elif page == "AI Forecasting":
                 raw = view["raw_tilt"]
                 color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
                 verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "NOT VALIDATED"
-                st.markdown(f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span> &nbsp; <span style='color:#91a0b4;font-size:11px'>{view['validation_note']}</span>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span>",
+                    unsafe_allow_html=True,
+                )
             else:
                 st.markdown(f"**{label.upper()}:** Unavailable — insufficient provider history")
 
@@ -6511,7 +6507,7 @@ elif page == "AI Forecasting":
                 a.markdown(f"**AI entry price**\n\n{inr(intraday_entry)}")
                 b.markdown(f"**Target price**\n\n{inr(intraday_target)}\n\n{pct(intraday_target / intraday_entry - 1)}")
                 c.markdown(f"**Stop-loss**\n\n{inr(intraday_stop)}")
-                st.caption(f"Latest intraday price: {inr(intraday_spot)} · Estimated horizon: approximately one trading hour. {verdicts.get('Intraday', {}).get('validation_note', '')}")
+                st.caption(f"Latest {inr(intraday_spot)} · ~1-hour horizon")
             else:
                 st.info("Intraday forecast could not form a reliable entry/target pair from the available bars.")
         else:
@@ -6520,10 +6516,10 @@ elif page == "AI Forecasting":
         st.markdown("---")
         st.markdown("### Long-term projections")
         history5 = get_history(symbol, "5y")
-        scenarios, notes = estimate_long_term_scenarios(info, spot, history5)
+        scenarios, _ = estimate_long_term_scenarios(info, spot, history5)
         render_fixed_long_term_scenario_cards(scenarios, spot, years=(3, 5))
         with st.expander("How these scenarios were estimated"):
-            st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
+            st.write("Based on available earnings, revenue, historical-return and quality/risk data. Illustrative scenarios, not analyst targets.")
         with st.expander("Forecast validation details"):
             all_items = [("Intraday", intraday_result)] if intraday_result is not None else []
             all_items += [(label, results[label]) for label in horizons]
@@ -6534,12 +6530,9 @@ elif page == "AI Forecasting":
                 cols[1].metric("Baseline MAE", pct(result["baseline_mae"], False))
                 cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
                 cols[3].metric("Holdout observations", f"{result['test_count']:,}")
-                st.caption(
-                    ("News features were included in this model. " if result.get("news_used") else "News features were not included in this model. ")
-                    + result.get("news_model_status", "Price/technical-only fallback.")
-                )
+                st.caption("News inputs included" if result.get("news_used") else "News inputs not included")
     elif saved and saved.get("key") != forecast_key:
-        st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
+        st.info("Stock changed. Run forecast to refresh.")
 
 # =============================================================================
 # 8. VALUATION CENTRE
@@ -6564,7 +6557,7 @@ elif page == "Risk Analysis":
         if not stats:
             empty_state("Not enough valid observations to calculate risk statistics.")
         else:
-            section("Risk statistics", "Based on daily close-to-close returns; annualization assumes 252 trading sessions.")
+            section("Risk statistics", "Daily returns · annualized over 252 sessions.")
             items = list(stats.items())
             for start in range(0, len(items), 4):
                 cols = st.columns(4)
@@ -6588,7 +6581,7 @@ elif page == "Risk Analysis":
             render_chart(chart_layout(figure, 390), width="stretch")
 
             render_return_distribution(returns, "Risk Analysis")
-            st.caption("Historical risk is backward-looking. VaR/CVaR are sample statistics, not a maximum-loss guarantee.")
+            st.caption("Historical risk only; VaR/CVaR are not maximum-loss limits.")
 
 
 # =============================================================================
@@ -6714,7 +6707,7 @@ elif page == "AI Stock Scanner":
             export_csv(result, "stockvision_scanner_results.csv")
         else:
             st.info("No symbols matched the selected rules, or provider data was unavailable.")
-    st.caption("The scanner covers only the entered sample universe; it is not a complete NSE search and does not issue investment recommendations.")
+    st.caption("Scans the entered universe only; not a complete NSE search or investment recommendation.")
 
 
 # =============================================================================
@@ -6906,7 +6899,7 @@ elif page == "Watchlist & Alerts":
                     st.markdown("<div style='border-bottom:1px solid #2c394b;margin:2px 0'></div>", unsafe_allow_html=True)
 
     with alert_tab:
-        section("Create a threshold alert", "Alerts are evaluated when you open or refresh this page.")
+        section("Create a threshold alert", "Checked when this page refreshes.")
         with st.form("sv_create_alert_form"):
             col_a, col_b, col_c = st.columns(3)
             alert_symbol = col_a.text_input("Ticker", "TCS")
@@ -7064,7 +7057,7 @@ elif page == "Settings":
         help="Changes display units for large financial values across the app. Calculations remain unchanged.",
         on_change=lambda: save_display_unit(st.session_state.get("sv_display_unit", "Cr")),
     )
-    st.caption("The selected unit is saved and applied throughout the application.")
+    st.caption("Applied throughout the app.")
     st.markdown("---")
     st.markdown("### Market data providers")
     st.write(
