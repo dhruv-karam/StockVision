@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.1"
+APP_VERSION = "4.34.4"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1023,6 +1023,33 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-watch-quote-change {{font:600 .78rem 'DM Mono',monospace;text-align:right;margin-top:7px;white-space:nowrap;}}
 .sv-watch-chip-note {{font-size:.67rem;color:var(--sv-muted);margin:1px 0 8px;}}
 .sv-watch-manager-title {{font-size:1.3rem;font-weight:850;letter-spacing:-.035em;margin:8px 0 4px;color:var(--sv-text);}}
+.sv-watch-search-title {{font-size:1.22rem;font-weight:820;letter-spacing:-.025em;color:#eef4fb;margin:4px 0 14px;}}
+.sv-watch-search-subtitle {{font-size:.69rem;color:#8795a8;margin:-8px 0 11px;}}
+.sv-watch-search-row {{display:grid;grid-template-columns:42px minmax(0,1fr) 42px;gap:10px;align-items:center;min-height:76px;padding:10px 2px;border-bottom:1px solid rgba(140,158,180,.18);}}
+.sv-watch-search-kind {{width:39px;height:39px;border-radius:50%;background:#1a2735;display:flex;align-items:center;justify-content:center;color:#91a6bb;font-size:19px;}}
+.sv-watch-search-name {{font-size:.91rem;font-weight:650;color:#edf3fa;line-height:1.35;}}
+div[class*="st-key-sv_watch_search_open_"] button {{width:100%!important;min-height:32px!important;height:auto!important;padding:0!important;justify-content:flex-start!important;text-align:left!important;background:transparent!important;border:0!important;box-shadow:none!important;color:#edf3fa!important;font-size:.91rem!important;font-weight:650!important;white-space:normal!important;line-height:1.35!important;}}
+div[class*="st-key-sv_watch_search_open_"] button:hover {{color:#22b3ef!important;background:transparent!important;}}
+
+.sv-watch-search-meta {{font-size:.73rem;color:#8491a4;margin-top:5px;letter-spacing:.015em;}}
+div[class*="st-key-sv_watch_search_bookmark_"] button {{position:relative!important;height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;padding:0!important;background:transparent!important;border:0!important;color:transparent!important;font-size:0!important;box-shadow:none!important;}}
+div[class*="st-key-sv_watch_search_bookmark_"] button::before {{content:"";position:absolute;left:13px;top:9px;width:15px;height:20px;background:#8d9bad;clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%);}}
+div[class*="st-key-sv_watch_search_bookmark_"] button::after {{content:"";position:absolute;left:15px;top:11px;width:11px;height:15px;background:#111923;clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%);}}
+div[class*="st-key-sv_watch_search_bookmark_saved_"] button::before {{background:#16a8ed;}}
+div[class*="st-key-sv_watch_search_bookmark_saved_"] button::after {{display:none;}}
+div[class*="st-key-sv_watch_search_bookmark_"] button:hover::before {{background:#35baf3;}}
+div[class*='st-key-sv_watch_search_back_container'] button {{height:44px!important;min-height:44px!important;width:44px!important;min-width:44px!important;padding:0!important;background:transparent!important;border:0!important;color:#149fe2!important;font-size:27px!important;}}
+div[class*='st-key-sv_watch_search_input'] input {{min-height:52px!important;border-radius:13px!important;background:#222a33!important;border:1px solid #455366!important;font-size:1rem!important;padding-left:14px!important;}}
+.sv-watch-search-section {{font-size:1rem;font-weight:780;color:#e8eef6;margin:17px 0 5px;}}
+div[class*='st-key-sv_watch_search_clear_container'] button {{background:transparent!important;border:0!important;color:#16a8ed!important;box-shadow:none!important;min-height:36px!important;padding:0 3px!important;}}
+.sv-watch-search-empty {{padding:24px 14px;color:#9aa7b7;background:#141e2a;border-radius:12px;text-align:center;margin:12px 0;}}
+div[class*='st-key-sv_watch_search_openbar'] button {{min-height:48px!important;height:48px!important;border-radius:14px!important;text-align:left!important;justify-content:flex-start!important;background:#171f2b!important;border:1px solid #3a485a!important;color:#9eaabc!important;font-weight:550!important;padding-left:15px!important;}}
+.sv-watch-search-category-icon {{font-size:20px;color:#7f90a5;}}
+@media(max-width:680px) {{
+ .sv-watch-search-row {{grid-template-columns:40px minmax(0,1fr) 40px;gap:9px;}}
+ .sv-watch-search-name {{font-size:.9rem;}}\n div[class*='st-key-sv_watch_search_open_'] button {{font-size:.9rem!important;}}
+ .sv-watch-search-input input {{min-height:54px!important;}}
+}}
 .sv-watch-manager-row {{display:flex;align-items:center;gap:10px;padding:11px 8px;border-bottom:1px solid rgba(140,158,180,.18);}}
 .sv-watch-manager-name {{font-size:.9rem;font-weight:700;color:var(--sv-text);min-width:0;overflow-wrap:anywhere;}}
 .sv-watch-manager-sub {{font-size:.68rem;color:var(--sv-muted);margin-top:3px;}}
@@ -1079,11 +1106,18 @@ div[class*="st-key-sv_watch_edit_save"] button {{width:100%!important;min-height
 div[class*="st-key-sv_watch_manage_new_form"] {{border-top:1px solid rgba(140,158,180,.20)!important;padding-top:12px!important;margin-top:12px!important;}}
  div[data-testid="stDialog"] [role="dialog"] {{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;margin:0!important;border-radius:22px 22px 0 0!important;max-height:82vh!important;overflow-y:auto!important;}}
 }}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div {{display:flex!important;flex-wrap:nowrap!important;gap:7px!important;overflow-x:auto!important;max-width:100%!important;padding:2px 0 8px!important;scrollbar-width:thin!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{flex:0 0 auto!important;border:1px solid #344457!important;border-radius:22px!important;background:#151f2c!important;padding:8px 15px!important;min-height:38px!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked) {{background:#123a4a!important;border-color:#159fe0!important;color:#65c8f5!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label p {{font-size:.78rem!important;font-weight:750!important;white-space:nowrap!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div {{display:flex!important;flex-wrap:nowrap!important;gap:22px!important;overflow-x:auto!important;max-width:100%!important;padding:2px 1px 0!important;border-bottom:1px solid rgba(136,153,174,.24)!important;scrollbar-width:none!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div::-webkit-scrollbar {{display:none!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{position:relative!important;flex:0 0 auto!important;border:0!important;border-radius:0!important;background:transparent!important;padding:9px 3px 12px!important;min-height:42px!important;color:#9aa8ba!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked) {{background:transparent!important;color:#25b5f2!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked)::after {{content:"";position:absolute;left:0;right:0;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:#159fe0!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label p {{font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
 div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label > div:first-child {{display:none!important;}}
+div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] > div {{display:flex!important;flex-wrap:nowrap!important;gap:8px!important;overflow-x:auto!important;padding:2px 0 9px!important;scrollbar-width:none!important;}}
+div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label {{flex:0 0 auto!important;border:1px solid #3a485a!important;border-radius:22px!important;background:#151e2b!important;padding:7px 16px!important;min-height:38px!important;color:#dbe4ef!important;}}
+div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label:has(input:checked) {{background:#079de0!important;border-color:#079de0!important;color:#fff!important;}}
+div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label p {{font-size:.78rem!important;font-weight:750!important;white-space:nowrap!important;}}
+div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label > div:first-child {{display:none!important;}}
 div[class*="st-key-sv_watch_add_query"] input {{min-height:2.9rem!important;border-radius:14px!important;background:#141c28!important;border-color:#3a485a!important;}}
 div[class*="st-key-sv_watchlist_filters"] button,div[class*="st-key-sv_watchlist_edit_toggle"] button {{min-height:2.9rem!important;min-width:2.9rem!important;border-radius:13px!important;}}
 div[data-testid="stDialog"] [role="dialog"] {{border:1px solid #34465b!important;border-radius:20px!important;background:#111923!important;}}
@@ -3560,6 +3594,60 @@ def resolve_company_or_index(query: str) -> tuple[str, str] | None:
         "nifty india defence": ("index", "NIFTY INDIA DEFENCE · ETF PROXY"),
     }
     return aliases.get(cleaned)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def find_yahoo_instrument_results(query: str) -> list[dict[str, str]]:
+    """Search Yahoo's instrument catalogue across equities, ETFs, futures, options and commodities."""
+    clean_query = str(query or "").strip()
+    if len(clean_query) < 1:
+        return []
+    matches: list[dict[str, str]] = []
+    seen: set[str] = set()
+    try:
+        search_class = getattr(yf, "Search", None)
+        if search_class is None:
+            return []
+        response = search_class(clean_query, max_results=35)
+        quotes = getattr(response, "quotes", []) or []
+        commodity_terms = (
+            "GOLD", "SILVER", "CRUDE", "OIL", "NATURAL GAS",
+            "COPPER", "PLATINUM", "PALLADIUM", "ALUMINIUM", "ZINC",
+        )
+        for quote in quotes:
+            symbol = str(quote.get("symbol") or "").strip().upper()
+            if not symbol or symbol in seen:
+                continue
+            quote_type = str(quote.get("quoteType") or "").strip().upper()
+            name = str(quote.get("shortname") or quote.get("longname") or symbol).strip()
+            exchange_raw = str(quote.get("exchangeDisp") or quote.get("exchDisp") or quote.get("exchange") or "").strip()
+            haystack = f"{name} {symbol}".upper()
+            is_commodity = (
+                quote_type in {"COMMODITY"}
+                or (quote_type in {"FUTURE", "FUTURES"} and any(term in haystack for term in commodity_terms))
+            )
+            if is_commodity:
+                category = "Commodities"
+            elif quote_type in {"FUTURE", "FUTURES", "OPTION", "OPTIONS", "WARRANT"}:
+                category = "F&O"
+            elif quote_type in {"EQUITY", "ETF", "ETFS"}:
+                category = "Stocks"
+            elif quote_type in {"INDEX", "MUTUALFUND"}:
+                category = "All"
+            else:
+                continue
+            seen.add(symbol)
+            exchange = "MCX" if "MCX" in exchange_raw.upper() else exchange_raw or "Yahoo Finance"
+            matches.append({
+                "name": name,
+                "symbol": symbol,
+                "category": category,
+                "exchange": exchange,
+                "quote_type": quote_type or category,
+            })
+    except Exception:
+        return []
+    return matches[:35]
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -7174,6 +7262,108 @@ elif page == "Watchlist & Alerts":
             st.session_state.sv_primary_tab = "Stocks"
             st.rerun()
 
+        def _watch_search_prefill(query: str) -> None:
+            st.session_state["sv_watch_search_query"] = query
+            st.session_state["sv_watch_search_categories"] = "All"
+            st.session_state["sv_watch_search_screen"] = True
+
+        def _watch_record_recent(result: dict[str, str]) -> None:
+            history = st.session_state.get("sv_watch_recent_searches", [])
+            item = {
+                "name": str(result.get("name") or result.get("symbol") or ""),
+                "symbol": str(result.get("symbol") or ""),
+                "exchange": str(result.get("exchange") or "Market"),
+                "category": str(result.get("category") or "Stocks"),
+            }
+            history = [entry for entry in history if entry.get("symbol") != item["symbol"]]
+            history.insert(0, item)
+            st.session_state["sv_watch_recent_searches"] = history[:8]
+
+        def _watch_search_results(query: str) -> list[dict[str, str]]:
+            q = str(query or "").strip().lower()
+            if not q:
+                return []
+            rows: list[dict[str, str]] = []
+            seen: set[str] = set()
+
+            # Local NSE directory matches appear immediately and need no provider round-trip.
+            for company_name, company_symbol in COMPANY_DIRECTORY.items():
+                symbol = str(company_symbol).upper()
+                if q not in str(company_name).lower() and q not in symbol.lower():
+                    continue
+                if symbol in seen:
+                    continue
+                seen.add(symbol)
+                rows.append({
+                    "name": str(company_name),
+                    "symbol": symbol,
+                    "category": "Stocks",
+                    "exchange": "NSE",
+                    "kind": "Stocks",
+                })
+
+            # Current index catalogue results are included in All search.
+            for group_name, group_items in INDEX_CATALOG.items():
+                for index_name, index_symbol in group_items.items():
+                    if q not in str(index_name).lower() and q not in str(index_symbol).lower():
+                        continue
+                    symbol = str(index_symbol or index_name).upper()
+                    key = symbol or str(index_name)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    rows.append({
+                        "name": str(index_name).replace(" · ETF PROXY", " (ETF proxy)"),
+                        "symbol": symbol,
+                        "category": "All",
+                        "exchange": "INDEX",
+                        "kind": str(group_name),
+                    })
+
+            # Provider-backed result types cover stocks, ETFs, derivatives and commodities.
+            for result in find_yahoo_instrument_results(query):
+                symbol = str(result.get("symbol") or "").upper()
+                if not symbol or symbol in seen:
+                    continue
+                seen.add(symbol)
+                rows.append({
+                    "name": str(result.get("name") or symbol),
+                    "symbol": symbol,
+                    "category": str(result.get("category") or "All"),
+                    "exchange": str(result.get("exchange") or "Market"),
+                    "kind": str(result.get("quote_type") or result.get("category") or "Instrument"),
+                })
+
+            # Saved contracts are searchable even when the market search provider
+            # does not return a legacy MCX symbol.
+            for list_name in db_get_watchlist_names():
+                saved = db_get_watchlist(list_name)
+                if saved.empty:
+                    continue
+                for _, saved_row in saved.iterrows():
+                    symbol = str(saved_row["symbol"]).upper()
+                    label = str(saved_row["label"] or symbol)
+                    if q not in label.lower() and q not in symbol.lower():
+                        continue
+                    if symbol in seen:
+                        continue
+                    seen.add(symbol)
+                    is_commodity = any(term in f"{label} {symbol}".upper() for term in (
+                        "GOLD", "SILVER", "CRUDE", "NATURAL GAS", "COPPER", "ZINC", "ALUMINIUM"
+                    ))
+                    is_derivative = is_commodity or "FUT" in f"{label} {symbol}".upper() or " CE" in f" {label} " or " PE" in f" {label} "
+                    category = "Commodities" if is_commodity else "F&O" if is_derivative else "Stocks"
+                    rows.append({
+                        "name": label,
+                        "symbol": symbol,
+                        "category": category,
+                        "exchange": "MCX" if is_commodity else ("BSE" if symbol.endswith(".BO") else "NSE"),
+                        "kind": category,
+                    })
+
+            rows.sort(key=lambda item: (item["category"] != "Stocks", item["name"].lower()))
+            return rows[:40]
+
         def _watch_contract_parts(label: str, symbol: str) -> tuple[str, list[str]]:
             """Split a derivative label into a clean name plus FUT/expiry badges."""
             source = f"{label} {symbol}".upper()
@@ -7465,8 +7655,145 @@ elif page == "Watchlist & Alerts":
                 st.session_state["sv_watch_rename_active"] = False
                 st.toast("Watchlist saved.")
                 st.rerun()
+        elif st.session_state.get("sv_watch_search_screen", False):
+            back_col, search_title_col = st.columns([.58, 5], vertical_alignment="center")
+            with back_col:
+                with st.container(key="sv_watch_search_back_container"):
+                    if st.button("‹", key="sv_watch_search_back", help="Back to watchlist"):
+                        st.session_state["sv_watch_search_screen"] = False
+                        st.rerun()
+            with search_title_col:
+                st.markdown("<div class='sv-watch-search-title'>Search stocks, ETFs & more</div>", unsafe_allow_html=True)
+
+            with st.container(key="sv_watch_search_input"):
+                search_query = st.text_input(
+                    "Search stocks, ETFs, futures and commodities",
+                    placeholder="⌕  Search stocks, ETFs...",
+                    key="sv_watch_search_query",
+                    label_visibility="collapsed",
+                )
+
+            category = st.radio(
+                "Search category",
+                ["All", "Stocks", "F&O", "Commodities"],
+                horizontal=True,
+                key="sv_watch_search_categories",
+                label_visibility="collapsed",
+            )
+
+            saved_symbols = set(db_get_watchlist(selected_name)["symbol"].astype(str).str.upper().tolist())
+            query_text = search_query.strip()
+
+            def _render_search_result(result: dict[str, str], row_index: int, row_group: str) -> None:
+                symbol = str(result.get("symbol") or "")
+                name = str(result.get("name") or symbol)
+                exchange = str(result.get("exchange") or "Market")
+                instrument_type = str(result.get("category") or "Stocks")
+                is_saved = symbol.upper() in saved_symbols
+                icon = "◷" if row_group == "recent" else "↗"
+                left_col, detail_col, bookmark_col = st.columns([.55, 5, .62], vertical_alignment="center", gap="small")
+                with left_col:
+                    st.markdown(
+                        f"<div class='sv-watch-search-kind'>{icon}</div>",
+                        unsafe_allow_html=True,
+                    )
+                with detail_col:
+                    if st.button(
+                        name,
+                        key=f"sv_watch_search_open_{row_group}_{row_index}_{_slug(symbol)}",
+                        type="secondary",
+                        help="Open instrument research",
+                    ):
+                        _watch_record_recent(result)
+                        _watch_open_stock(symbol)
+                    st.markdown(
+                        f"<div class='sv-watch-search-meta'>{html_escape(exchange)} · {html_escape(symbol)}</div>",
+                        unsafe_allow_html=True,
+                    )
+                with bookmark_col:
+                    bookmark_state = "saved" if is_saved else "unsaved"
+                    with st.container(key=f"sv_watch_search_bookmark_{bookmark_state}_{row_group}_{row_index}"):
+                        bookmark_label = " "
+                        if st.button(
+                            bookmark_label,
+                            key=f"sv_watch_search_bookmark_{row_group}_{row_index}_{_slug(symbol)}",
+                            type="primary" if is_saved else "secondary",
+                            help=f"Remove from {selected_name}" if is_saved else f"Add to {selected_name}",
+                        ):
+                            try:
+                                if is_saved:
+                                    db_remove_watch(symbol, selected_name)
+                                    saved_symbols.discard(symbol.upper())
+                                    st.toast("Removed from watchlist.")
+                                else:
+                                    db_add_watch(symbol, name, selected_name)
+                                    saved_symbols.add(symbol.upper())
+                                    st.toast(f"Added to {selected_name}.")
+                                st.rerun()
+                            except ValueError as exc:
+                                st.error(str(exc))
+
+            if query_text:
+                with st.spinner("Searching instruments..."):
+                    all_results = _watch_search_results(query_text)
+                filtered_results = [
+                    result for result in all_results
+                    if category == "All" or result["category"] == category
+                ]
+                st.markdown(
+                    f"<div class='sv-watchlist-meta'>{len(filtered_results)} results · saving to {html_escape(_watchlist_label(selected_name))}</div>",
+                    unsafe_allow_html=True,
+                )
+                if not filtered_results:
+                    st.markdown(
+                        "<div class='sv-watch-search-empty'>No matching instruments. Try another name or symbol.</div>",
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    for result_index, result in enumerate(filtered_results):
+                        _render_search_result(result, result_index, "results")
+            else:
+                recent_results = st.session_state.get("sv_watch_recent_searches", [])
+                if category != "All":
+                    recent_results = [
+                        entry for entry in recent_results
+                        if entry.get("category") == category
+                    ]
+                heading_col, clear_col = st.columns([4, 1], vertical_alignment="center")
+                with heading_col:
+                    st.markdown("<div class='sv-watch-search-section'>Recently viewed</div>", unsafe_allow_html=True)
+                with clear_col:
+                    with st.container(key="sv_watch_search_clear_container"):
+                        if st.button("Clear all", key="sv_watch_recent_clear"):
+                            st.session_state["sv_watch_recent_searches"] = []
+                            st.rerun()
+                if recent_results:
+                    for recent_index, recent in enumerate(recent_results[:6]):
+                        _render_search_result(recent, recent_index, "recent")
+                else:
+                    st.markdown("<div class='sv-watchlist-meta'>Your recent instruments will appear here.</div>", unsafe_allow_html=True)
+
+                st.markdown("<div class='sv-watch-search-section'>Trending searches</div>", unsafe_allow_html=True)
+                st.markdown("<div class='sv-watch-search-subtitle'>Popular market shortcuts</div>", unsafe_allow_html=True)
+                trending_queries = [
+                    "NIFTY 50", "BANK NIFTY", "RELIANCE", "GOLD", "SILVER", "GOLDBEES",
+                ]
+                trending_rows = [trending_queries[i:i + 2] for i in range(0, len(trending_queries), 2)]
+                for trending_index, trending_pair in enumerate(trending_rows):
+                    trend_cols = st.columns(len(trending_pair), gap="small")
+                    for trend_col, trend_query in zip(trend_cols, trending_pair):
+                        with trend_col:
+                            if st.button(
+                                trend_query,
+                                key=f"sv_watch_trending_{trending_index}_{_slug(trend_query)}",
+                                on_click=_watch_search_prefill,
+                                args=(trend_query,),
+                                width="stretch",
+                            ):
+                                pass
+
         else:
-            # Main watchlist: horizontal tabs, search/filter/edit tools and quote rows.
+            # Main watchlist: reference-style tabs, standard search entry and bookmark search results.
             selected_col, manage_col = st.columns([6, .72], gap="small", vertical_alignment="center")
             with selected_col:
                 with st.container(key="sv_watchlist_tabs"):
@@ -7494,12 +7821,17 @@ elif page == "Watchlist & Alerts":
 
             search_col, filter_col, edit_col = st.columns([7, .85, .85], gap="small", vertical_alignment="center")
             with search_col:
-                add_query = st.text_input(
-                    "Search & add",
-                    placeholder="⌕  Search & add",
-                    key="sv_watch_add_query",
-                    label_visibility="collapsed",
-                )
+                with st.container(key="sv_watch_search_openbar"):
+                    open_search = st.button(
+                        "⌕  Search stocks, ETFs...",
+                        key="sv_watch_search_open",
+                        help="Search and add stocks, F&O and commodities",
+                        width="stretch",
+                    )
+                if open_search:
+                    st.session_state["sv_watch_search_screen"] = True
+                    st.session_state["sv_watch_search_query"] = ""
+                    st.rerun()
             with filter_col:
                 open_filter = st.button(
                     "☷",
@@ -7575,28 +7907,6 @@ elif page == "Watchlist & Alerts":
                         st.rerun()
                 _watchlist_filters_dialog()
 
-            if add_query.strip():
-                candidates = build_live_search_options(add_query)
-                companies = [option for option in candidates if option.get("type") == "company"][:8]
-                if companies:
-                    choice_labels = [f"{option['label']} · {option['subtitle']}" for option in companies]
-                    chosen_label = st.selectbox("Matches", choice_labels, key="sv_watch_add_match")
-                    chosen = companies[choice_labels.index(chosen_label)]
-                    if st.button(f"＋ Add to {selected_name}", key="sv_watch_add_selected", type="primary"):
-                        try:
-                            db_add_watch(normalize_symbol(chosen["symbol"]), chosen["label"], selected_name)
-                            st.toast(f"{chosen['label']} added.")
-                            st.rerun()
-                        except ValueError as exc:
-                            st.error(str(exc))
-                elif st.button("Add ticker", key="sv_watch_add_ticker"):
-                    try:
-                        symbol = normalize_symbol(add_query)
-                        db_add_watch(symbol, symbol.replace(".NS", "").replace(".BO", ""), selected_name)
-                        st.toast("Stock added.")
-                        st.rerun()
-                    except ValueError as exc:
-                        st.error(str(exc))
 
             # Quotes retain the actual saved order unless the user selects a sort.
             watch = db_get_watchlist(selected_name)
