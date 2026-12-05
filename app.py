@@ -39,13 +39,13 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 # =============================================================================
 
 st.set_page_config(
-    page_title="STOCKVISION AI | Equity Intelligence",
+    page_title="STOCKVISION | Equity Intelligence",
     page_icon="◈",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.6"
+APP_VERSION = "4.32.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -491,70 +491,83 @@ sv_content_fit_stock_tabs_component = components.declare_component(
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render compact, text-width buttons in a single horizontal tab strip."""
+    """Render compact, content-width segmented tabs with a legacy fallback."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
 
     current = selected if selected in clean else clean[0]
-    strip_key = "sv_tabstrip_" + re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
+    strip_key = "sv_intrinsic_segment_" + re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
 
+    # Use the native segmented control so adjacent options form one grouped
+    # selector, like the Chart type and Allocation Analysis controls.
     st.markdown(
         f"""
         <style>
-        /* Streamlit may put the key class on the vertical block itself,
-           rather than on a parent. Target both DOM arrangements. */
-        .st-key-{strip_key},
-        .st-key-{strip_key} [data-testid="stVerticalBlock"] {{
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            align-items: center !important;
-            justify-content: flex-start !important;
-            gap: 8px !important;
+        .st-key-{strip_key} {{
+            width: max-content !important;
+            max-width: 100% !important;
+        }}
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] {{
+            display: inline-flex !important;
             width: max-content !important;
             max-width: 100% !important;
             overflow-x: auto !important;
+            flex-wrap: nowrap !important;
+            scrollbar-width: thin !important;
         }}
-
-        /* Each Streamlit element wrapper should take only its own content width. */
-        .st-key-{strip_key} [data-testid="stElementContainer"] {{
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] > div {{
             display: flex !important;
             flex: 0 0 auto !important;
+            flex-wrap: nowrap !important;
+            width: max-content !important;
+            min-width: 0 !important;
+        }}
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] button,
+        .st-key-{strip_key} [data-testid="stSegmentedControl"] [role="radio"] {{
+            box-sizing: border-box !important;
+            display: inline-flex !important;
             align-items: center !important;
-            width: max-content !important;
-            min-width: 0 !important;
-            max-width: none !important;
-            margin: 0 !important;
-        }}
-
-        .st-key-{strip_key} [data-testid="stButton"] {{
-            display: inline-flex !important;
+            justify-content: center !important;
             flex: 0 0 auto !important;
-            width: max-content !important;
-            min-width: 0 !important;
-            max-width: none !important;
-        }}
-
-        .st-key-{strip_key} [data-testid="stButton"] > button {{
-            display: inline-flex !important;
-            flex: 0 0 auto !important;
-            width: max-content !important;
+            width: auto !important;
             min-width: 0 !important;
             max-width: none !important;
             height: {int(tab_height)}px !important;
             min-height: {int(tab_height)}px !important;
             padding: 0 14px !important;
             white-space: nowrap !important;
-            border-radius: 8px !important;
-            font-size: 12px !important;
-            font-weight: 600 !important;
         }}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
+    segmented = getattr(st, "segmented_control", None)
+    if callable(segmented):
+        # IMPORTANT: Keep the widget's key separate from the app's canonical
+        # selection key. Callers legitimately write st.session_state[key]
+        # after this helper returns; Streamlit forbids writing to a widget's
+        # own key after that widget has been instantiated in the current run.
+        widget_key = f"{key}__segmented_widget"
+        if widget_key not in st.session_state:
+            st.session_state[widget_key] = current
+
+        with st.container(key=strip_key):
+            try:
+                value = segmented(
+                    " ", options=clean, default=current, key=widget_key,
+                    label_visibility="collapsed", width="content",
+                )
+            except TypeError:
+                # Older Streamlit releases may not accept the width argument.
+                value = segmented(
+                    " ", options=clean, default=current, key=widget_key,
+                    label_visibility="collapsed",
+                )
+        return value if value in clean else current
+
+    # Older Streamlit fallback: same compact inline group, no stretched columns.
     with st.container(key=strip_key):
         for i, option in enumerate(clean):
             clicked = st.button(
@@ -781,12 +794,32 @@ p,label {{ color:var(--sv-text); }}
 [data-testid="stMetricLabel"] p {{ color:var(--sv-muted)!important; font-size:.68rem!important; font-weight:800!important; letter-spacing:.08em; text-transform:uppercase; }}
 [data-testid="stMetricValue"] {{ font-family:'DM Mono',monospace; font-size:1.45rem!important; font-weight:500; letter-spacing:-.035em; }}
 [data-testid="stMetricDelta"] {{ font-family:'DM Mono',monospace; font-size:.76rem!important; }}
-.sv-benchmark-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:15px 17px;min-height:106px;box-sizing:border-box;}}
-.sv-benchmark-label {{color:var(--sv-muted);font-size:.66rem;font-weight:850;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}}
-.sv-benchmark-value {{font-family:'DM Mono',monospace;font-size:1.43rem;font-weight:750;letter-spacing:-.035em;line-height:1.25;margin-top:8px;}}
+.sv-benchmark-card {{
+ display:flex;flex-direction:column;align-items:flex-start;box-sizing:border-box;
+ width:100%;height:118px;min-height:118px;max-height:118px;
+ background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:13px;
+ padding:15px 17px;overflow:hidden;
+}}
+.sv-benchmark-label {{
+ color:var(--sv-muted);font-size:.66rem;font-weight:850;letter-spacing:.09em;
+ text-transform:uppercase;line-height:1.25;min-height:14px;max-width:100%;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}}
+.sv-benchmark-value {{
+ display:block;width:100%;box-sizing:border-box;
+ font-family:'DM Mono',monospace;font-size:clamp(1.12rem,1.65vw,1.43rem);
+ font-weight:750;letter-spacing:-.035em;line-height:1.2;margin-top:9px;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+ font-variant-numeric:tabular-nums;
+}}
 .sv-benchmark-value.positive {{color:#32B58D}} .sv-benchmark-value.negative {{color:#EF777D}} .sv-benchmark-value.neutral {{color:var(--sv-muted)}}
-.sv-benchmark-delta {{display:inline-flex;align-items:center;gap:4px;border-radius:20px;padding:2px 7px;margin-top:7px;font:600 .68rem 'DM Mono',monospace;}}
+.sv-benchmark-delta {{
+ display:inline-flex;align-items:center;gap:4px;max-width:100%;box-sizing:border-box;
+ border-radius:20px;padding:3px 8px;margin-top:auto;font:600 .68rem 'DM Mono',monospace;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25;
+}}
 .sv-benchmark-delta.positive {{color:#7BE0BB;background:rgba(50,181,141,.13)}} .sv-benchmark-delta.negative {{color:#F28B98;background:rgba(239,119,125,.13)}} .sv-benchmark-delta.neutral {{color:var(--sv-muted);background:var(--sv-surface2)}}
+.sv-benchmark-row-gap {{height:12px;width:100%;}}
 .sv-compare-heading {{font-size:.68rem;color:var(--sv-muted);font-weight:850;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px}}
 .sv-compare-card {{min-height:100%;background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:10px 12px}}
 .sv-compare-card [data-testid="stSelectbox"] {{margin:0}}
@@ -810,7 +843,7 @@ div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="tag"] button:hover {{
 div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="select"] input {{min-width:90px!important;}}
 
 div[class*="st-key-sv_home_edit_indices_tile"] button {{
- width:100%!important;min-height:106px!important;height:106px!important;box-sizing:border-box!important;
+ width:100%!important;min-height:118px!important;height:118px!important;box-sizing:border-box!important;
  display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;
  white-space:pre-line!important;background:var(--sv-surface)!important;color:var(--sv-text)!important;
  border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:14px 12px!important;
@@ -907,7 +940,7 @@ div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"] bu
 div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:36px!important;}}
 div[class*="st-key-sv_tech_ma_type_"] [data-testid="stSegmentedControl"] button {{flex:0 0 132px!important;width:132px!important;min-width:132px!important;max-width:132px!important;height:38px!important;}}
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button,
-div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:38px!important;}}
+div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 auto!important;width:auto!important;min-width:0!important;max-width:none!important;height:38px!important;}}
 
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
@@ -948,10 +981,10 @@ div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl
 div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
  background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
 }}
-/* Fixed-size stock-chart range buttons. */
+/* Content-width stock-chart range options. */
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button,
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button {{
- flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:38px!important;min-height:38px!important;white-space:nowrap!important;
+ flex:0 0 auto!important;width:auto!important;min-width:0!important;max-width:none!important;height:38px!important;min-height:38px!important;padding-left:14px!important;padding-right:14px!important;white-space:nowrap!important;
 }}
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
@@ -1028,7 +1061,8 @@ def db_init() -> None:
                 operator TEXT NOT NULL,
                 threshold REAL NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS research_notes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1078,6 +1112,11 @@ def db_init() -> None:
                 ON forecast_news_polls(symbol, polled_at);
             """
         )
+        # Migrate existing alert tables without disturbing saved alerts.
+        alert_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(alerts)").fetchall()}
+        if "note" not in alert_columns:
+            con.execute("ALTER TABLE alerts ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+
         # Ensure a default list exists and migrate legacy single-list entries once.
         con.execute(
             "INSERT OR IGNORE INTO saved_watchlists(name, created_at) VALUES(?, ?)",
@@ -1236,11 +1275,14 @@ def db_get_watchlist(watchlist_name: str = "Watchlist 1") -> pd.DataFrame:
         )
 
 
-def db_create_alert(symbol: str, alert_type: str, operator: str, threshold: float) -> None:
+def db_create_alert(
+    symbol: str, alert_type: str, operator: str, threshold: float, note: str = ""
+) -> None:
+    clean_note = str(note or "").strip()[:42]
     with db_connection() as con:
         con.execute(
-            "INSERT INTO alerts(symbol,alert_type,operator,threshold,created_at) VALUES(?,?,?,?,?)",
-            (symbol, alert_type, operator, float(threshold), datetime.now(timezone.utc).isoformat()),
+            "INSERT INTO alerts(symbol,alert_type,operator,threshold,created_at,note) VALUES(?,?,?,?,?,?)",
+            (symbol, alert_type, operator, float(threshold), datetime.now(timezone.utc).isoformat(), clean_note),
         )
 
 
@@ -2026,6 +2068,315 @@ def selected_period_return(frame: pd.DataFrame, period_label: str, previous_clos
     else:
         base = safe_num(frame["Close"].iloc[0])
     return float(last / base - 1) if np.isfinite(base) and base > 0 else np.nan
+
+
+def _open_searched_index_detailed_chart(index_name: str) -> None:
+    """Callback: expand the detailed index chart inline without changing dashboard view."""
+    index_name = str(index_name or "").strip()
+    if index_name not in INDEXES:
+        return
+    st.session_state["sv_dashboard_index_search_name"] = index_name
+    st.session_state["sv_searched_index_detail_open"] = True
+
+
+def _close_searched_index_detailed_chart() -> None:
+    """Callback: collapse the detailed index chart and remain on Market Overview."""
+    st.session_state["sv_searched_index_detail_open"] = False
+
+
+def render_searched_index_detailed_chart(index_name: str) -> None:
+    """Render the selected index in the same clean area-chart style as Stock Overview."""
+    index_name = str(index_name or "").strip()
+    ticker = INDEXES.get(index_name)
+    if not ticker:
+        st.warning("The selected index does not have a supported chart symbol.")
+        return
+
+    st.markdown("---")
+    st.markdown(f"### {index_name} · Detailed chart")
+
+    # Keep Set alert above the chart, without taking visual space from the chart.
+    _alert_spacer, toolbar_alert = st.columns([5.4, 1.0], vertical_alignment="center")
+    with toolbar_alert:
+        with st.popover("Set alert", use_container_width=False, icon=":material/notifications_active:"):
+            _alert_latest, _alert_change, _alert_percent = get_index_quote_summary(ticker)
+            _alert_default = (
+                float(_alert_latest)
+                if _alert_latest is not None and np.isfinite(_alert_latest) and _alert_latest > 0
+                else 100.0
+            )
+            st.markdown(f"**{index_name}**")
+            st.caption(
+                f"Latest index level: {nfmt(_alert_latest)}"
+                if _alert_latest is not None and np.isfinite(_alert_latest)
+                else "Latest index level is currently unavailable."
+            )
+            with st.form(f"sv_searched_index_alert_form_{_slug(index_name)}"):
+                _alert_operator_label = st.selectbox(
+                    "Notify me when", ["Moves above", "Moves below", "Hits"],
+                    key=f"sv_searched_index_alert_condition_{_slug(index_name)}",
+                )
+                _alert_threshold = st.number_input(
+                    "Index level", min_value=0.01, value=_alert_default,
+                    step=0.05, format="%.2f",
+                    key=f"sv_searched_index_alert_threshold_{_slug(index_name)}",
+                )
+                _alert_note = st.text_input(
+                    "Add a note (optional)", max_chars=42,
+                    key=f"sv_searched_index_alert_note_{_slug(index_name)}",
+                )
+                _alert_submitted = st.form_submit_button(
+                    "Create alert", type="primary", use_container_width=True,
+                )
+            if _alert_submitted:
+                _alert_operator = {
+                    "Moves above": "above",
+                    "Moves below": "below",
+                    "Hits": "hits",
+                }[_alert_operator_label]
+                db_create_alert(
+                    ticker, "price", _alert_operator, float(_alert_threshold),
+                    note=_alert_note,
+                )
+                st.success(f"Price alert saved for {index_name}.")
+                st.caption("The alert is evaluated when index market data is refreshed in Watchlist & Alerts.")
+
+    # Placeholders are created in chart-then-controls order so the period
+    # selector and Custom Range picker appear directly below the chart.
+    chart_placeholder = st.empty()
+    controls_placeholder = st.empty()
+
+    period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
+    period_key = f"sv_search_index_detail_period_{_slug(index_name)}"
+    custom_dates_key = f"sv_search_index_detail_custom_dates_{_slug(index_name)}"
+    default_custom_end = datetime.now().date()
+    default_custom_start = default_custom_end - timedelta(days=365)
+    st.session_state.setdefault(custom_dates_key, (default_custom_start, default_custom_end))
+
+    with controls_placeholder.container():
+        period = segmented_choice("Detailed chart period", period_options, "6M", period_key)
+        selected_custom_dates = st.session_state.get(custom_dates_key, (default_custom_start, default_custom_end))
+        if period == "Custom Range":
+            selected_custom_dates = st.date_input(
+                "Custom date range",
+                value=selected_custom_dates,
+                key=custom_dates_key,
+            )
+
+    period_map = {
+        "1D": ("1d", "5m"), "1W": ("5d", "15m"),
+        "1M": ("1mo", "1d"), "3M": ("3mo", "1d"),
+        "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
+        "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
+    }
+    if period == "Custom Range":
+        history_range, interval = "max", "1d"
+    else:
+        history_range, interval = period_map.get(period, period_map["6M"])
+    frame = get_history(ticker, history_range, interval)
+
+    if frame is None or frame.empty or "Close" not in frame:
+        with chart_placeholder.container():
+            st.info(f"Historical index data is currently unavailable for {index_name}.")
+    else:
+        chart_frame = frame.copy()
+        close = pd.to_numeric(chart_frame["Close"], errors="coerce")
+        valid = close.notna() & np.isfinite(close.to_numpy(dtype=float)) & (close > 0)
+        chart_frame = chart_frame.loc[valid].copy()
+        close = close.loc[valid]
+
+        _custom_range_error = False
+        if period == "Custom Range":
+            if isinstance(selected_custom_dates, (tuple, list)) and len(selected_custom_dates) == 2:
+                _custom_start, _custom_end = selected_custom_dates
+                if _custom_start and _custom_end and _custom_start <= _custom_end:
+                    _chart_index = pd.DatetimeIndex(pd.to_datetime(chart_frame.index, errors="coerce"))
+                    if _chart_index.tz is not None:
+                        _chart_index = _chart_index.tz_localize(None)
+                    chart_frame.index = _chart_index
+                    chart_frame = chart_frame.loc[
+                        ~chart_frame.index.isna()
+                        & (chart_frame.index.date >= _custom_start)
+                        & (chart_frame.index.date <= _custom_end)
+                    ]
+                    close = pd.to_numeric(chart_frame["Close"], errors="coerce")
+                else:
+                    _custom_range_error = True
+            else:
+                _custom_range_error = True
+
+        with chart_placeholder.container():
+            if _custom_range_error:
+                st.warning("Choose a valid start and end date for the custom chart range.")
+            elif chart_frame.empty:
+                st.info(f"No index observations were found for {index_name} in the selected range.")
+            else:
+                close_values = close.to_numpy(dtype=float)
+                _period_return = (
+                    float(close_values[-1] / close_values[0] - 1.0)
+                    if len(close_values) > 1 and close_values[0] > 0 else np.nan
+                )
+                _trend_up = not np.isfinite(_period_return) or _period_return >= 0
+                _line_colour = "#21bd82" if _trend_up else "#ef626d"
+                _fill_colour = "rgba(33,189,130,0.18)" if _trend_up else "rgba(239,98,109,0.16)"
+
+                # Compact latest-period readout, matching the regular stock overview.
+                _return_cols = st.columns([3.0, 1.0], vertical_alignment="center")
+                with _return_cols[1]:
+                    st.markdown(
+                        f"<div style='text-align:right;font-size:10px;color:{C['muted']};font-weight:800'>{period} RETURN</div>"
+                        f"<div style='text-align:right;color:{_line_colour};font-weight:800'>{pct(_period_return)}</div>",
+                        unsafe_allow_html=True,
+                    )
+
+                fig = go.Figure(go.Scatter(
+                    x=chart_frame.index,
+                    y=close_values,
+                    mode="lines",
+                    name=index_name,
+                    line=dict(color=_line_colour, width=2.1),
+                    fill="tozeroy",
+                    fillcolor=_fill_colour,
+                    connectgaps=False,
+                    hovertemplate=(
+                        "<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}"
+                        "<br>Index level: %{y:,.2f}<extra></extra>"
+                    ),
+                ))
+                fig.update_layout(
+                    title=None,
+                    height=330,
+                    showlegend=False,
+                    hovermode="x unified",
+                    margin=dict(l=10, r=10, t=12, b=16),
+                    xaxis_title=None,
+                    yaxis_title=None,
+                    xaxis_rangeslider_visible=False,
+                )
+                _index_y_range = _dynamic_price_range(close_values, pad_fraction=0.06)
+                fig.update_yaxes(
+                    tickformat=",.0f",
+                    gridcolor=C["grid"],
+                    zeroline=False,
+                    range=_index_y_range,
+                    autorange=False if _index_y_range else True,
+                    rangemode="normal",
+                )
+                fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
+                render_chart(chart_layout(fig, 330, False), width="stretch", config={"displayModeBar": False})
+
+    st.button(
+        "← Back to overview chart",
+        key=f"sv_searched_index_detail_close_{_slug(index_name)}",
+        on_click=_close_searched_index_detailed_chart,
+        width="content",
+        type="secondary",
+    )
+
+
+
+def render_searched_index_overview_chart(index_name: str) -> None:
+    """Show the index selected from global search directly on Market Overview."""
+    index_name = str(index_name or "").strip()
+    ticker = INDEXES.get(index_name)
+    if not ticker:
+        st.warning("The selected index does not have a supported chart symbol.")
+        return
+
+    st.markdown("---")
+    section(
+        f"{index_name} · Index chart",
+        "Historical index levels from the selected benchmark. Use Detailed chart for the expanded index comparison view.",
+    )
+
+    period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"]
+    period_key = f"sv_search_index_chart_period_{_slug(index_name)}"
+    period = segmented_choice("Index chart period", period_options, "1Y", period_key)
+    period_map = {
+        "1D": ("1d", "5m"),
+        "1W": ("5d", "15m"),
+        "1M": ("1mo", "1d"),
+        "3M": ("3mo", "1d"),
+        "6M": ("6mo", "1d"),
+        "1Y": ("1y", "1d"),
+        "3Y": ("3y", "1wk"),
+        "5Y": ("5y", "1wk"),
+    }
+    history_range, interval = period_map.get(period, period_map["1Y"])
+    frame = get_history(ticker, history_range, interval)
+
+    if frame is None or frame.empty or "Close" not in frame:
+        st.info(f"Historical chart data is currently unavailable for {index_name}.")
+    else:
+        chart_frame = frame.copy()
+        close = pd.to_numeric(chart_frame["Close"], errors="coerce")
+        valid = close.notna() & np.isfinite(close.to_numpy(dtype=float)) & (close > 0)
+        chart_frame = chart_frame.loc[valid].copy()
+        close = close.loc[valid]
+        if chart_frame.empty:
+            st.info(f"No valid index observations were returned for {index_name}.")
+        else:
+            index_change = (
+                float(close.iloc[-1] / close.iloc[0] - 1.0)
+                if len(close) > 1 and float(close.iloc[0]) > 0 else np.nan
+            )
+            trend_colour = "#32B58D" if not np.isfinite(index_change) or index_change >= 0 else "#EF777D"
+            fill_colour = "rgba(50,181,141,0.15)" if trend_colour == "#32B58D" else "rgba(239,119,125,0.14)"
+            fig = go.Figure(go.Scatter(
+                x=chart_frame.index,
+                y=close.to_numpy(dtype=float),
+                mode="lines",
+                name=index_name,
+                line=dict(color=trend_colour, width=2.25),
+                fill="tozeroy",
+                fillcolor=fill_colour,
+                connectgaps=False,
+                hovertemplate="<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}<br>Index level: %{y:,.2f}<extra></extra>",
+            ))
+            fig.update_layout(
+                title=None,
+                height=330,
+                showlegend=False,
+                margin=dict(l=12, r=14, t=14, b=18),
+                xaxis_title=None,
+                yaxis_title="Index level",
+                hovermode="x unified",
+            )
+            # Explicitly bound the Y-axis to this selection's observed range.
+            # Without this, Plotly's "tozeroy" area fill can pull the lower axis
+            # down to zero and make a 60k-80k index series look almost flat.
+            index_y_range = _dynamic_price_range(close.to_numpy(dtype=float), pad_fraction=0.06)
+            fig.update_yaxes(
+                tickformat=",.0f",
+                gridcolor=C["grid"],
+                zeroline=False,
+                range=index_y_range,
+                autorange=False if index_y_range else True,
+                rangemode="normal",
+            )
+            fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
+            render_chart(chart_layout(fig, 330, False), width="stretch", config={"displayModeBar": False})
+
+            stat_cols = st.columns([1, 1, 2], vertical_alignment="center")
+            stat_cols[0].metric("Latest level", nfmt(float(close.iloc[-1])))
+            stat_cols[1].metric("Period change", pct(index_change))
+            stat_cols[2].caption(
+                f"Source: {DATA_SOURCE}. Latest observation: {pd.Timestamp(chart_frame.index[-1]).strftime('%d %b %Y')}."
+            )
+
+    _detail_is_open = bool(st.session_state.get("sv_searched_index_detail_open", False))
+    detail_cols = st.columns([1, 4], vertical_alignment="center")
+    with detail_cols[0]:
+        st.button(
+            "Detailed chart" if not _detail_is_open else "Hide detailed chart",
+            key=f"sv_searched_index_detailed_{_slug(index_name)}",
+            width="content",
+            type="secondary",
+            on_click=_open_searched_index_detailed_chart if not _detail_is_open else _close_searched_index_detailed_chart,
+            args=(index_name,) if not _detail_is_open else (),
+        )
+    if _detail_is_open:
+        render_searched_index_detailed_chart(index_name)
 
 
 def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
@@ -3270,15 +3621,37 @@ def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, A
 
 
 
-def evaluate_alert(alert: pd.Series, price: float, rsi_value: float | None) -> bool:
+def evaluate_alert(
+    alert: pd.Series,
+    price: float,
+    rsi_value: float | None,
+    quantity: float | None = None,
+    previous_price: float | None = None,
+    previous_quantity: float | None = None,
+) -> bool:
+    """Evaluate price, traded-quantity or legacy RSI alerts against latest data."""
     if not bool(alert.get("active", 1)):
         return False
     alert_type = str(alert.get("alert_type", "price")).lower()
     operator = str(alert.get("operator", "above")).lower()
     threshold = float(alert.get("threshold", np.nan))
-    value = price if alert_type == "price" else rsi_value
+
+    if alert_type == "price":
+        value, previous = price, previous_price
+        tolerance = max(abs(threshold) * 1e-6, 0.005)
+    elif alert_type == "quantity":
+        value, previous = quantity, previous_quantity
+        tolerance = 0.5
+    else:  # Preserve previously created RSI alerts.
+        value, previous = rsi_value, None
+        tolerance = 0.01
+
     if value is None or not np.isfinite(value) or not np.isfinite(threshold):
         return False
+    if operator == "hits":
+        if previous is not None and np.isfinite(previous):
+            return min(float(previous), float(value)) - tolerance <= threshold <= max(float(previous), float(value)) + tolerance
+        return abs(float(value) - threshold) <= tolerance
     return value >= threshold if operator == "above" else value <= threshold
 
 
@@ -4198,17 +4571,27 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
             st.session_state["sv_explore_last_symbol"] = symbol
             st.session_state.sv_page = "Explore Stocks"
     elif item_type == "index":
-        index_name = str(item.get("value") or item.get("label") or "")
-        st.session_state["sv_dashboard_index_pick"] = [index_name]
-        st.session_state["sv_dashboard_index_search_name"] = index_name
-        st.session_state.sv_page = "Market Dashboard"
-        st.session_state.sv_dashboard_view = "Index performance"
+        index_name = str(item.get("value") or item.get("label") or "").strip()
+        if index_name in INDEXES:
+            st.session_state["sv_dashboard_index_pick"] = [index_name]
+            st.session_state["sv_dashboard_index_search_name"] = index_name
+            st.session_state["sv_searched_index_detail_open"] = False
+            st.session_state.sv_page = "Market Dashboard"
+            st.session_state.sv_dashboard_view = "Overview"
     else:
         query = str(item.get("value") or item.get("label") or "")
         st.session_state["sv_news_search_query"] = query
         st.session_state["news_query_input"] = query
         st.session_state.sv_page = "News & Sentiment"
 
+
+# Main-page product masthead. Keep it first in the page content, above ticker/search.
+st.markdown(
+    "<div style='display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
+    "<div><div class='sv-brand'>STOCK<span>VISION</span></div>"
+    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div></div>",
+    unsafe_allow_html=True,
+)
 
 # The ticker is fixed at the top of the viewport and remains visible across every page.
 render_market_index_ticker_ribbon()
@@ -4280,13 +4663,6 @@ with control_cols[0]:
 
 
 
-# Main-page product masthead.
-st.markdown(
-    "<div style='display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;margin-bottom:12px'>"
-    "<div><div class='sv-brand'>STOCK<span>VISION</span> AI</div>"
-    f"<div class='sv-tagline'>{APP_TAGLINE}</div></div></div>",
-    unsafe_allow_html=True,
-)
 # Main navigation is provided by the persistent bottom ribbon at the end of the page.
 
 # The secondary Workspace selector has been removed from the visible UI.
@@ -4331,7 +4707,7 @@ if page == "Market Dashboard":
         # The edit tile is appended after every pinned card, never inserted into the grid.
         snapshot_display_items = list(snapshot_names) + ["__SV_EDIT_HOMEPAGE_INDICES__"]
         for _row_start in range(0, len(snapshot_display_items), 4):
-            _snapshot_columns = st.columns(4)
+            _snapshot_columns = st.columns(4, gap="medium")
             for _offset, _index_name in enumerate(snapshot_display_items[_row_start:_row_start + 4]):
                 with _snapshot_columns[_offset]:
                     if _index_name == "__SV_EDIT_HOMEPAGE_INDICES__":
@@ -4367,6 +4743,12 @@ if page == "Market Dashboard":
                         f"</div>",
                         unsafe_allow_html=True,
                     )
+            if _row_start + 4 < len(snapshot_display_items):
+                st.markdown("<div class='sv-benchmark-row-gap'></div>", unsafe_allow_html=True)
+
+        _searched_index_name = st.session_state.get("sv_dashboard_index_search_name")
+        if _searched_index_name:
+            render_searched_index_overview_chart(_searched_index_name)
 
         if st.session_state.get("sv_show_home_index_editor", False):
             with st.container(border=True):
@@ -4838,12 +5220,6 @@ elif page == "Explore Stocks":
                 if price_range:
                     price_fig.update_yaxes(range=price_range, autorange=False, rangemode="normal")
                 render_chart(chart_layout(price_fig, 310, False), width="stretch", config={"displayModeBar": False})
-                chart_actions = st.columns([1, 2.5])
-                chart_actions[0].button(
-                    "Detailed chart", key="sv_stock_detailed_chart", width="stretch",
-                    on_click=_set_stock_detail_tab, args=("Chart",),
-                )
-                chart_actions[1].caption("Historical prices from Yahoo Finance · may be delayed")
             else:
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
             # Intrinsic overall strip length; each period segment is sized by its label.
@@ -4860,17 +5236,147 @@ elif page == "Explore Stocks":
             if st.session_state.get(overview_period_key) == "Custom Range":
                 st.date_input("Custom chart range", value=custom_overview_dates, key=overview_custom_key)
 
-            with st.popover("Set alert", use_container_width=True):
-                with st.form("sv_stock_quick_alert_form"):
-                    alert_measure = st.selectbox("Alert type", ["price", "rsi"], key="sv_stock_alert_measure")
-                    alert_condition = st.selectbox("Condition", ["above", "below"], key="sv_stock_alert_condition")
-                    alert_value = st.number_input("Threshold", min_value=0.01, value=float(header_price) if np.isfinite(header_price) and header_price > 0 else 100.0, key="sv_stock_alert_value")
-                    if st.form_submit_button("Save alert", type="primary"):
-                        db_create_alert(exchange_symbol, alert_measure, alert_condition, float(alert_value))
-                        st.success("Alert saved to Watchlist.")
-
             latest_daily = get_history(exchange_symbol, "1d", "5m")
             one_year = get_history(exchange_symbol, "1y", "1d")
+            current_traded_quantity = (
+                float(latest_daily.Volume.sum())
+                if not latest_daily.empty and "Volume" in latest_daily.columns
+                else safe_num(info.get("regularMarketVolume"))
+            )
+            with st.popover("Set alert", use_container_width=False):
+                alert_scope_key = _slug(exchange_symbol)
+                alert_panel_key = f"sv_quick_alert_panel_{alert_scope_key}"
+                st.markdown(
+                    f"""
+                    <style>
+                    .st-key-{alert_panel_key} {{ width:390px!important;max-width:min(90vw,390px)!important; }}
+                    .st-key-{alert_panel_key} .sv-alert-title {{
+                        font-size:18px;font-weight:750;color:#eef3f8;padding:2px 0 13px;
+                        border-bottom:1px solid #35404c;margin-bottom:12px;
+                    }}
+                    .st-key-{alert_panel_key} .sv-alert-symbol {{
+                        background:#111820;border:1px solid #46515e;border-radius:9px;
+                        padding:9px 12px;margin:0 0 16px;line-height:1.5;
+                    }}
+                    .st-key-{alert_panel_key} .sv-alert-section {{
+                        font-size:13px;font-weight:700;color:#e4eaf0;margin:12px 0 8px;
+                    }}
+                    .st-key-{alert_panel_key} [data-testid="stSelectbox"],
+                    .st-key-{alert_panel_key} [data-testid="stNumberInput"],
+                    .st-key-{alert_panel_key} [data-testid="stTextInput"] {{ margin-bottom:4px; }}
+                    .st-key-{alert_panel_key} [data-testid="stButton"]>button {{
+                        min-height:42px;border-radius:9px;font-weight:700;
+                    }}
+                    .st-key-{alert_panel_key} [data-testid="stSegmentedControl"] {{
+                        width:100%!important;max-width:100%!important;
+                    }}
+                    </style>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                with st.container(key=alert_panel_key):
+                    st.markdown("<div class='sv-alert-title'>Create new alert</div>", unsafe_allow_html=True)
+                    _alert_symbol_short = exchange_symbol.replace(".NS", "").replace(".BO", "")
+                    _alert_exchange = "NSE" if exchange_symbol.endswith(".NS") else "BSE" if exchange_symbol.endswith(".BO") else "EQ"
+                    _alert_change_color = "#31c48d" if np.isfinite(header_change) and header_change >= 0 else "#f06b78"
+                    st.markdown(
+                        f"<div class='sv-alert-symbol'><b>{company_name}</b> <span style='color:#94a3b3;font-size:11px'>{_alert_symbol_short} · {_alert_exchange} · EQ</span><br>"
+                        f"<span style='color:#bdc7d2;font-size:12px'>{inr(header_price)}</span> "
+                        f"<span style='color:{_alert_change_color};font-size:12px;font-weight:700'>{pct(header_change)}</span></div>",
+                        unsafe_allow_html=True,
+                    )
+
+                    st.markdown("<div class='sv-alert-section'>Based on</div>", unsafe_allow_html=True)
+                    _alert_segmented = getattr(st, "segmented_control", None)
+                    if callable(_alert_segmented):
+                        _alert_basis = _alert_segmented(
+                            "Based on", ["Price", "Quantity"], default="Price",
+                            key=f"sv_alert_basis_{alert_scope_key}",
+                            label_visibility="collapsed", width="stretch",
+                        )
+                    else:
+                        _alert_basis = st.radio(
+                            "Based on", ["Price", "Quantity"], horizontal=True,
+                            key=f"sv_alert_basis_{alert_scope_key}", label_visibility="collapsed",
+                        )
+                    _alert_type = "price" if _alert_basis == "Price" else "quantity"
+                    _alert_current = header_price if _alert_type == "price" else current_traded_quantity
+                    _alert_current_text = inr(_alert_current) if _alert_type == "price" else (
+                        f"{int(_alert_current):,}" if _alert_current is not None and np.isfinite(_alert_current) else "Not available"
+                    )
+
+                    st.markdown("<div class='sv-alert-section'>Notify me when</div>", unsafe_allow_html=True)
+                    _alert_notify_label = "Last traded price" if _alert_type == "price" else "Traded quantity"
+                    st.selectbox(
+                        "Notify me when", [_alert_notify_label],
+                        key=f"sv_alert_notify_{alert_scope_key}_{_alert_type}",
+                        label_visibility="collapsed",
+                    )
+                    st.caption(f"Currently at: {_alert_current_text}")
+
+                    # "Hits" is only offered for price alerts; quantity alerts
+                    # are limited to directional thresholds as requested.
+                    _alert_condition_options = (
+                        ["Moves above", "Moves below"]
+                        if _alert_type == "quantity"
+                        else ["Moves above", "Moves below", "Hits"]
+                    )
+                    _alert_condition_key = f"sv_alert_condition_{alert_scope_key}_{_alert_type}"
+                    if st.session_state.get(_alert_condition_key) not in _alert_condition_options:
+                        st.session_state[_alert_condition_key] = "Moves above"
+
+                    if callable(_alert_segmented):
+                        _alert_condition_label = _alert_segmented(
+                            "Condition", _alert_condition_options, default="Moves above",
+                            key=_alert_condition_key,
+                            label_visibility="collapsed", width="stretch",
+                        )
+                    else:
+                        _alert_condition_label = st.radio(
+                            "Condition", _alert_condition_options, horizontal=True,
+                            key=_alert_condition_key,
+                            label_visibility="collapsed",
+                        )
+                    _alert_operator = {
+                        "Moves above": "above", "Moves below": "below", "Hits": "hits"
+                    }[_alert_condition_label]
+
+                    st.markdown("<div class='sv-alert-section'>Value</div>", unsafe_allow_html=True)
+                    _alert_threshold_default = (
+                        float(header_price) if _alert_type == "price" and np.isfinite(header_price) and header_price > 0
+                        else float(current_traded_quantity) if _alert_type == "quantity" and current_traded_quantity is not None and np.isfinite(current_traded_quantity) and current_traded_quantity > 0
+                        else 100.0 if _alert_type == "price" else 1.0
+                    )
+                    _alert_threshold = st.number_input(
+                        "Value",
+                        min_value=0.01 if _alert_type == "price" else 1.0,
+                        value=_alert_threshold_default,
+                        step=0.05 if _alert_type == "price" else 1.0,
+                        format="%.2f" if _alert_type == "price" else "%.0f",
+                        key=f"sv_alert_threshold_{alert_scope_key}_{_alert_type}",
+                        label_visibility="collapsed",
+                    )
+                    st.caption(
+                        f"{abs((_alert_threshold / header_price - 1) * 100):.2f}% from LTP"
+                        if _alert_type == "price" and np.isfinite(header_price) and header_price > 0
+                        else "Quantity threshold is based on reported traded volume."
+                    )
+                    _alert_note = st.text_input(
+                        "Add a note", placeholder="Add a note (optional)", max_chars=42,
+                        key=f"sv_alert_note_{alert_scope_key}", label_visibility="collapsed",
+                    )
+                    st.caption("Alerts are checked when market data is refreshed.")
+                    if st.button("Create alert", key=f"sv_create_quick_alert_{alert_scope_key}", type="primary", width="stretch"):
+                        if _alert_type == "quantity" and (_alert_current is None or not np.isfinite(_alert_current)):
+                            st.error("Traded quantity is not currently available for this symbol.")
+                        else:
+                            db_create_alert(
+                                exchange_symbol, _alert_type, _alert_operator,
+                                float(_alert_threshold), note=_alert_note,
+                            )
+                            st.success("Alert created and saved to Watchlist.")
+
+
             day_frame = latest_daily if not latest_daily.empty else price_frame.tail(1)
             today_high = float(day_frame.High.max()) if not day_frame.empty else np.nan
             today_low = float(day_frame.Low.min()) if not day_frame.empty else np.nan
@@ -5890,7 +6396,7 @@ elif page == "Watchlist & Alerts":
     page_header(
         "PERSONAL WORKSPACE / SAVED RESEARCH",
         "Watchlist & alerts",
-        "Manage tracked equities, price/RSI thresholds and saved research notes.",
+        "Manage tracked equities, price/quantity/RSI alerts and saved research notes.",
     )
     watch_tab, alert_tab, notes_tab = st.tabs(["Watchlist", "Alerts", "Research notes"])
 
@@ -6076,8 +6582,8 @@ elif page == "Watchlist & Alerts":
         with st.form("sv_create_alert_form"):
             col_a, col_b, col_c = st.columns(3)
             alert_symbol = col_a.text_input("Ticker", "TCS")
-            alert_type = col_b.selectbox("Measure", ["price", "rsi"])
-            operator = col_c.selectbox("Condition", ["above", "below"])
+            alert_type = col_b.selectbox("Measure", ["price", "quantity", "rsi"])
+            operator = col_c.selectbox("Condition", ["above", "below", "hits"])
             threshold = st.number_input("Threshold", value=1000.0)
             submitted = st.form_submit_button("Save alert", type="primary")
         if submitted:
@@ -6096,18 +6602,31 @@ elif page == "Watchlist & Alerts":
                 symbol = str(alert.symbol)
                 history = get_history(symbol, "3mo")
                 price = float(history.Close.iloc[-1]) if not history.empty else np.nan
+                previous_price = float(history.Close.iloc[-2]) if len(history) > 1 else None
+                quantity = float(history.Volume.iloc[-1]) if not history.empty and "Volume" in history.columns and pd.notna(history.Volume.iloc[-1]) else None
+                previous_quantity = float(history.Volume.iloc[-2]) if len(history) > 1 and "Volume" in history.columns and pd.notna(history.Volume.iloc[-2]) else None
                 rsi = None
                 if not history.empty and len(history) >= 20:
                     latest = add_indicators(history).iloc[-1]
                     rsi = float(latest.RSI) if pd.notna(latest.RSI) else None
                 is_active = bool(alert.active)
-                triggered = evaluate_alert(alert, price, rsi)
+                triggered = evaluate_alert(
+                    alert, price, rsi, quantity=quantity,
+                    previous_price=previous_price, previous_quantity=previous_quantity,
+                )
                 alert_status = "INACTIVE" if not is_active else "TRIGGERED" if triggered else "NOT TRIGGERED"
                 with st.container(border=True):
                     col_one, col_two, col_three = st.columns([3, 2, 1])
                     with col_one:
-                        st.markdown(f"**{symbol}** · {alert.alert_type.upper()} {alert.operator} {nfmt(alert.threshold)}")
-                        st.caption(f"Current close: {inr(price)} · Created {str(alert.created_at)[:10]}")
+                        _alert_type_text = str(alert.alert_type).upper()
+                        _alert_current_text = inr(price) if str(alert.alert_type).lower() == "price" else (
+                            f"{quantity:,.0f}" if quantity is not None and np.isfinite(quantity) else "Not available"
+                        )
+                        _alert_note_text = str(alert.get("note", "") or "").strip()
+                        st.markdown(f"**{symbol}** · {_alert_type_text} {str(alert.operator).upper()} {nfmt(alert.threshold)}")
+                        if _alert_note_text:
+                            st.caption(_alert_note_text)
+                        st.caption(f"Current: {_alert_current_text} · Created {str(alert.created_at)[:10]}")
                     with col_two:
                         st.markdown(f"<span class='sv-pill'>{alert_status}</span>", unsafe_allow_html=True)
                         st.caption("Threshold checks run when this page is opened or refreshed." if is_active else "Disabled — threshold is not being evaluated.")
