@@ -545,16 +545,24 @@ def _render_intrinsic_tabs(options, selected, key, tab_height=40):
 
     segmented = getattr(st, "segmented_control", None)
     if callable(segmented):
+        # IMPORTANT: Keep the widget's key separate from the app's canonical
+        # selection key. Callers legitimately write st.session_state[key]
+        # after this helper returns; Streamlit forbids writing to a widget's
+        # own key after that widget has been instantiated in the current run.
+        widget_key = f"{key}__segmented_widget"
+        if widget_key not in st.session_state:
+            st.session_state[widget_key] = current
+
         with st.container(key=strip_key):
             try:
                 value = segmented(
-                    " ", options=clean, default=current, key=key,
+                    " ", options=clean, default=current, key=widget_key,
                     label_visibility="collapsed", width="content",
                 )
             except TypeError:
                 # Older Streamlit releases may not accept the width argument.
                 value = segmented(
-                    " ", options=clean, default=current, key=key,
+                    " ", options=clean, default=current, key=widget_key,
                     label_visibility="collapsed",
                 )
         return value if value in clean else current
