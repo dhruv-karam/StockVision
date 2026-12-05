@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.23"
+APP_VERSION = "4.34.24"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1430,6 +1430,17 @@ div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"
 .sv-panel {{ background:var(--sv-surface); border:1px solid var(--sv-border); border-radius:12px; padding:16px 18px; }}
 .sv-panel-title {{ color:var(--sv-text); font-size:.94rem; font-weight:800; }}
 .sv-panel-note {{ color:var(--sv-muted); font-size:.7rem; margin-top:3px; }}
+.sv-etf-holdings-title {{color:var(--sv-text);font-size:1rem;font-weight:800;letter-spacing:-.015em;margin:7px 0 28px;}}
+.sv-etf-holdings-head {{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,22%);gap:12px;align-items:center;padding:0 2px 13px;color:#eef3f8;font-size:.83rem;font-weight:750;}}
+.sv-etf-holdings-head span:last-child {{text-align:right;}}
+.sv-etf-holdings-row {{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,22%);gap:12px;align-items:center;min-height:61px;padding:12px 2px;border-bottom:1px solid rgba(132,148,168,.20);}}
+.sv-etf-holding-name {{min-width:0;color:#dce3ec;font-size:.9rem;font-weight:520;line-height:1.35;overflow-wrap:anywhere;}}
+.sv-etf-holding-weight {{color:#edf2f8;font-size:.9rem;font-weight:600;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}}
+@media(max-width:560px) {{
+ .sv-etf-holdings-title {{margin-bottom:25px;}}
+ .sv-etf-holdings-head,.sv-etf-holdings-row {{grid-template-columns:minmax(0,1fr) minmax(78px,25%);gap:8px;}}
+ .sv-etf-holding-name,.sv-etf-holding-weight {{font-size:.84rem;}}
+}}
 .sv-kpi-label {{ color:var(--sv-muted); font-size:.65rem; font-weight:850; letter-spacing:.1em; text-transform:uppercase; }}
 .sv-kpi-value {{ color:var(--sv-text); font-family:'DM Mono',monospace; font-size:1.45rem; font-weight:600; margin-top:9px; }}
 .sv-kpi-note {{ color:var(--sv-muted); font-size:.68rem; margin-top:5px; }}
@@ -3353,6 +3364,70 @@ def get_company_info(symbol: str) -> dict[str, Any]:
             if result.get(key) in (None, "", 0):
                 result[key] = value
     return result
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_etf_constituents(symbol: str) -> pd.DataFrame:
+    """Return provider-reported ETF holdings and portfolio weights."""
+    columns = ["Holdings", "% Holdings"]
+    try:
+        ticker = yf.Ticker(str(symbol).strip())
+        funds_data = getattr(ticker, "funds_data", None)
+        raw_holdings = getattr(funds_data, "top_holdings", None) if funds_data is not None else None
+        if callable(raw_holdings):
+            raw_holdings = raw_holdings()
+        if not isinstance(raw_holdings, pd.DataFrame) or raw_holdings.empty:
+            return pd.DataFrame(columns=columns)
+
+        frame = raw_holdings.copy()
+        if isinstance(frame.index, pd.MultiIndex):
+            frame.index = frame.index.get_level_values(-1)
+        frame = frame.reset_index()
+
+        normalized = {re.sub(r"[^a-z0-9]", "", str(col).lower()): col for col in frame.columns}
+        name_col = next(
+            (normalized[key] for key in (
+                "name", "holdingname", "securityname", "longname",
+                "holding", "description", "assetname", "symbol", "index",
+            ) if key in normalized),
+            None,
+        )
+        weight_col = next(
+            (normalized[key] for key in (
+                "holdingpercent", "holdingpercentage", "portfolioPercent".lower(),
+                "weight", "percent", "percentage", "allocation", "portfolioWeight".lower(),
+            ) if key in normalized),
+            None,
+        )
+        if name_col is None:
+            # Some provider versions keep the security name in the original index.
+            index_name = str(raw_holdings.index.name or "").strip()
+            if index_name and index_name in frame.columns:
+                name_col = index_name
+        if name_col is None or weight_col is None:
+            return pd.DataFrame(columns=columns)
+
+        result_rows = []
+        for _, row in frame.iterrows():
+            name = str(row.get(name_col, "") or "").strip()
+            raw_weight = safe_num(row.get(weight_col))
+            if not name or name.lower() in {"nan", "none"} or not np.isfinite(raw_weight):
+                continue
+            # Yahoo fund holdings weights are normally fractions; tolerate
+            # providers that already supply percentage points.
+            weight_pct = raw_weight * 100.0 if abs(raw_weight) <= 1.0 else raw_weight
+            result_rows.append({
+                "Holdings": name,
+                "% Holdings": weight_pct,
+            })
+
+        if not result_rows:
+            return pd.DataFrame(columns=columns)
+        result = pd.DataFrame(result_rows, columns=columns)
+        result = result.drop_duplicates(subset=["Holdings"], keep="first")
+        return result.sort_values("% Holdings", ascending=False, kind="stable").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame(columns=columns)
 
 
 def partner_financial_statement(symbol: str, statement: str, frequency: str, reporting_basis: str = "standalone") -> pd.DataFrame:
@@ -6413,7 +6488,20 @@ elif page == "Explore Stocks":
         def _set_stock_detail_tab(tab_name: str) -> None:
             st.session_state["sv_stock_detail_tab"] = tab_name
 
-        stock_sections = ["Overview", "Chart", "Research", "Technicals", "Financials", "Shareholding", "News", "Events"]
+        instrument_quote_type = str(
+            info.get("quoteType") or info.get("instrumentType") or ""
+        ).strip().upper()
+        instrument_category = str(info.get("category") or "").strip().upper()
+        is_etf = (
+            instrument_quote_type in {"ETF", "EXCHANGE_TRADED_FUND"}
+            or bool(info.get("isETF"))
+            or instrument_category in {"ETF", "EXCHANGE TRADED FUND"}
+        )
+        stock_sections = (
+            ["Overview", "Chart", "Technicals", "Constituents", "News"]
+            if is_etf
+            else ["Overview", "Chart", "Research", "Technicals", "Financials", "Shareholding", "News", "Events"]
+        )
         if st.session_state.get("sv_stock_detail_tab") not in stock_sections:
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
@@ -6836,6 +6924,43 @@ elif page == "Explore Stocks":
                     key=custom_dates_key,
                 )
 
+        elif detail_tab == "Constituents" and is_etf:
+            st.markdown(
+                "<div class='sv-etf-holdings-title'>Portfolio/constituents</div>",
+                unsafe_allow_html=True,
+            )
+            with st.spinner("Loading ETF holdings…"):
+                etf_holdings = get_etf_constituents(exchange_symbol)
+
+            if etf_holdings.empty:
+                st.info(
+                    "Holdings data are not available from the current provider for this ETF. "
+                    "No constituent weights have been estimated."
+                )
+            else:
+                st.markdown(
+                    "<div class='sv-etf-holdings-head'>"
+                    "<span>Holdings</span><span>% Holdings</span></div>",
+                    unsafe_allow_html=True,
+                )
+                holdings_rows_html = []
+                for _, holding_row in etf_holdings.iterrows():
+                    holding_name = html_escape(str(holding_row["Holdings"]))
+                    holding_weight = safe_num(holding_row["% Holdings"])
+                    weight_text = f"{holding_weight:.2f}%" if np.isfinite(holding_weight) else "—"
+                    holdings_rows_html.append(
+                        "<div class='sv-etf-holdings-row'>"
+                        f"<span class='sv-etf-holding-name'>{holding_name}</span>"
+                        f"<span class='sv-etf-holding-weight'>{weight_text}</span>"
+                        "</div>"
+                    )
+                st.markdown(
+                    "<div class='sv-etf-holdings-table'>"
+                    + "".join(holdings_rows_html)
+                    + "</div>",
+                    unsafe_allow_html=True,
+                )
+
         elif detail_tab == "Research":
             # Research combines the recommendation, forecasting and risk modules inline.
             research_history = get_history(exchange_symbol, "5y")
@@ -7057,9 +7182,10 @@ elif page == "Explore Stocks":
             )
 
         elif detail_tab == "News":
-            st.markdown("### Company news")
+            st.markdown("### ETF news" if is_etf else "### Company news")
             company_query=re.sub(r"[^A-Za-z0-9 +&.-]"," ",str(company_name)).strip().replace(" ","+")
-            feed_url=f"https://news.google.com/rss/search?q={company_query}+stock+India&hl=en-IN&gl=IN&ceid=IN:en"
+            _news_term = "ETF" if is_etf else "stock"
+            feed_url=f"https://news.google.com/rss/search?q={company_query}+{_news_term}+India&hl=en-IN&gl=IN&ceid=IN:en"
             try:
                 with st.spinner("Retrieving company headlines…"):
                     headlines=fetch_rss_entries(feed_url,10)
