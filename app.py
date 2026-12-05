@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.25"
+APP_VERSION = "4.34.27"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1433,6 +1433,16 @@ div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"
 .sv-panel-title {{ color:var(--sv-text); font-size:.94rem; font-weight:800; }}
 .sv-panel-note {{ color:var(--sv-muted); font-size:.7rem; margin-top:3px; }}
 .sv-etf-holdings-title {{color:var(--sv-text);font-size:1rem;font-weight:800;letter-spacing:-.015em;margin:7px 0 28px;}}
+.sv-etf-profile-grid {{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:18px;row-gap:23px;width:100%;padding:3px 0 0;}}
+.sv-etf-profile-item {{min-width:0;display:flex;flex-direction:column;gap:7px;}}
+.sv-etf-profile-full {{grid-column:1 / -1;}}
+.sv-etf-profile-label {{color:#929ba8;font-size:.78rem;font-weight:500;line-height:1.25;}}
+.sv-etf-profile-value {{color:#edf2f8;font-size:.88rem;font-weight:620;line-height:1.3;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}}
+@media(max-width:680px) {{
+ .sv-etf-profile-grid {{column-gap:12px;row-gap:21px;}}
+ .sv-etf-profile-label {{font-size:.74rem;}}
+ .sv-etf-profile-value {{font-size:.84rem;}}
+}}
 .sv-etf-holdings-head {{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,22%);gap:12px;align-items:center;padding:0 2px 13px;color:#eef3f8;font-size:.83rem;font-weight:750;}}
 .sv-etf-holdings-head span:last-child {{text-align:right;}}
 .sv-etf-holdings-row {{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,22%);gap:12px;align-items:center;min-height:61px;padding:12px 2px;border-bottom:1px solid rgba(132,148,168,.20);}}
@@ -3348,6 +3358,25 @@ def partner_fundamentals(symbol: str) -> dict[str, Any]:
     div_yield = safe_num(data.get("divYield"))
     if np.isfinite(div_yield) and div_yield >= 0:
         result["dividendYield"] = div_yield / 100.0
+
+    # Some authenticated fundamentals feeds also return ETF scheme metrics.
+    # Keep these fields when supplied; absent fields remain absent.
+    etf_field_map = {
+        "aumCrores": ("aumCrores", "aum_crores", "aumCr", "assetsUnderManagementCrores"),
+        "expenseRatio": ("expenseRatio", "expense_ratio", "ter"),
+        "trackingError": ("trackingError", "tracking_error"),
+        "mainCategory": ("mainCategory", "main_category", "category"),
+        "nav": ("nav", "navPrice", "nav_value"),
+        "navDate": ("navDate", "nav_date"),
+        "benchmarkIndex": ("benchmarkIndex", "benchmark_index", "benchmark"),
+    }
+    for target, candidates in etf_field_map.items():
+        for candidate in candidates:
+            value = data.get(candidate)
+            if value not in (None, ""):
+                result[target] = value
+                break
+
     return {key: value for key, value in result.items() if value is not None}
 
 
@@ -3452,6 +3481,13 @@ def get_nse_etf_master() -> list[dict[str, str]]:
                 "category": str(item.get("category") or "").strip(),
                 "subcategory": str(item.get("subCategory") or item.get("subcategory") or "").strip(),
                 "name": str(item.get("companyName") or item.get("name") or item.get("meta", {}).get("companyName", "") if isinstance(item.get("meta"), dict) else item.get("companyName") or item.get("name") or "").strip(),
+                "isin": str(item.get("isin") or item.get("ISIN") or item.get("meta", {}).get("isin", "") if isinstance(item.get("meta"), dict) else item.get("isin") or item.get("ISIN") or "").strip(),
+                "nav": item.get("nav") if item.get("nav") not in (None, "") else item.get("NAV"),
+                "nav_date": str(item.get("navDate") or item.get("nav_date") or "").strip(),
+                "aum_crores": item.get("aumCrores") if item.get("aumCrores") not in (None, "") else item.get("aum_crore"),
+                "expense_ratio": item.get("expenseRatio") if item.get("expenseRatio") not in (None, "") else item.get("ter"),
+                "tracking_error": item.get("trackingError") if item.get("trackingError") not in (None, "") else item.get("tracking_error"),
+                "benchmark": str(item.get("benchmarkIndex") or item.get("benchmark") or "").strip(),
             })
         return records
     except Exception:
@@ -3631,6 +3667,271 @@ def is_etf_instrument(symbol: str, info: dict[str, Any] | None = None, company_n
         " ETF", "EXCHANGE TRADED FUND", "EXCHANGE-TRADED FUND",
         " BEES", "BEES ", "GOLD BEES", "SILVER BEES",
     ))
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_amfi_latest_scheme_nav(isin: str = "", scheme_names: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Read AMFI's daily NAV file and match an ETF by ISIN, then scheme name."""
+    url = "https://portal.amfiindia.com/spages/NAVAll.txt"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; STOCKVISION/1.0)",
+        "Accept": "text/plain,*/*",
+    }
+    try:
+        with urlopen(Request(url, headers=headers), timeout=15) as response:
+            text = response.read(8_000_000).decode("utf-8-sig", errors="replace")
+    except Exception:
+        return {}
+
+    wanted_isin = str(isin or "").strip().upper()
+    wanted_names = [
+        re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+        for name in scheme_names if str(name or "").strip()
+    ]
+    rows = []
+    for raw_line in text.splitlines():
+        parts = [part.strip() for part in raw_line.strip().split(";")]
+        if len(parts) < 6 or not parts[0].isdigit():
+            continue
+        # AMFI currently uses an 8-column layout (Plan/Option inserted);
+        # retain compatibility with the older 6-column format.
+        if len(parts) >= 8:
+            scheme_isins = [parts[1].upper(), parts[2].upper()]
+            scheme_name, nav_raw, nav_date = parts[3], parts[6], parts[7]
+        else:
+            scheme_isins = [parts[1].upper(), parts[2].upper()]
+            scheme_name, nav_raw, nav_date = parts[3], parts[4], parts[5]
+        try:
+            nav_value = float(nav_raw.replace(",", ""))
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(nav_value) or nav_value <= 0:
+            continue
+        score = 0
+        if wanted_isin and wanted_isin in scheme_isins:
+            score = 100
+        else:
+            normalized_scheme = re.sub(r"[^a-z0-9]", "", scheme_name.lower())
+            for wanted in wanted_names:
+                if wanted and normalized_scheme == wanted:
+                    score = max(score, 95)
+                elif wanted and (wanted in normalized_scheme or normalized_scheme in wanted):
+                    score = max(score, 85)
+        if score:
+            rows.append((score, scheme_name, nav_value, nav_date))
+
+    if not rows:
+        return {}
+    rows.sort(key=lambda row: (row[0], row[3]), reverse=True)
+    _, scheme_name, nav_value, nav_date = rows[0]
+    display_date = str(nav_date or "").strip()
+    try:
+        parsed_date = pd.to_datetime(display_date, dayfirst=True, errors="coerce")
+        if pd.notna(parsed_date):
+            display_date = parsed_date.strftime("%d %b %Y").upper()
+    except Exception:
+        pass
+    return {
+        "scheme_name": scheme_name,
+        "nav": nav_value,
+        "nav_date": display_date,
+        "source": "AMFI",
+    }
+
+
+def _etf_fund_operation_value(frame: Any, attribute_names: tuple[str, ...]) -> float:
+    """Read a named metric from yfinance FundsData.fund_operations."""
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return np.nan
+    wanted = {
+        re.sub(r"[^a-z0-9]", "", str(name).lower())
+        for name in attribute_names
+    }
+    try:
+        for index_value, row in frame.iterrows():
+            normalized_index = re.sub(r"[^a-z0-9]", "", str(index_value).lower())
+            if normalized_index not in wanted:
+                continue
+            values = list(row.values) if isinstance(row, pd.Series) else [row]
+            for value in values:
+                parsed = safe_num(value)
+                if np.isfinite(parsed):
+                    return float(parsed)
+    except Exception:
+        return np.nan
+    return np.nan
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_etf_profile_data(symbol: str, company_name: str = "") -> dict[str, Any]:
+    """Collect ETF overview metrics without substituting unrelated stock fields."""
+    info = get_company_info(symbol) or {}
+    base_symbol = _etf_symbol_base(symbol)
+    nse_record = next(
+        (
+            item for item in get_nse_etf_master()
+            if str(item.get("symbol") or "").upper() == base_symbol
+        ),
+        {},
+    )
+
+    ticker = None
+    funds_data = None
+    fund_overview: dict[str, Any] = {}
+    fund_operations = pd.DataFrame()
+    try:
+        ticker = yf.Ticker(symbol)
+        funds_data = getattr(ticker, "funds_data", None)
+        if funds_data is not None:
+            try:
+                value = getattr(funds_data, "fund_overview", {})
+                fund_overview = value if isinstance(value, dict) else {}
+            except Exception:
+                fund_overview = {}
+            try:
+                value = getattr(funds_data, "fund_operations", pd.DataFrame())
+                fund_operations = value if isinstance(value, pd.DataFrame) else pd.DataFrame()
+            except Exception:
+                fund_operations = pd.DataFrame()
+    except Exception:
+        pass
+
+    def first_numeric(*values: Any) -> float:
+        for value in values:
+            parsed = safe_num(value)
+            if np.isfinite(parsed):
+                return float(parsed)
+        return np.nan
+
+    # AUM: prefer explicit crore units, otherwise convert raw INR to crore.
+    aum_crores = first_numeric(
+        nse_record.get("aum_crores"),
+        info.get("aumCrores"),
+        info.get("aum_crores"),
+    )
+    if not np.isfinite(aum_crores):
+        partner_aum = first_numeric(info.get("aum"))
+        if np.isfinite(partner_aum):
+            # Partner's ETF AUM field is expressed in ₹ crore.
+            aum_crores = partner_aum
+    if not np.isfinite(aum_crores):
+        currency = str(info.get("currency") or "").upper()
+        raw_aum = first_numeric(
+            info.get("totalAssets"),
+            _etf_fund_operation_value(
+                fund_operations,
+                ("Total Net Assets", "Total Assets", "Net Assets"),
+            ),
+        )
+        if np.isfinite(raw_aum) and currency == "INR":
+            aum_crores = raw_aum / 10_000_000.0
+
+    # Expense ratio from explicit percentage fields first, Yahoo's fractional
+    # annualReportExpenseRatio/fund operation ratio second.
+    nse_expense_ratio = safe_num(nse_record.get("expense_ratio"))
+    partner_expense_ratio = safe_num(info.get("expenseRatio"))
+    if np.isfinite(nse_expense_ratio):
+        # NSE ETF endpoint fields are displayed as percentage points.
+        expense_ratio_display = float(nse_expense_ratio)
+    elif np.isfinite(partner_expense_ratio):
+        # Partner ETF metadata is mapped as percentage points.
+        expense_ratio_display = float(partner_expense_ratio)
+    else:
+        raw_expense = first_numeric(
+            info.get("annualReportExpenseRatio"),
+            _etf_fund_operation_value(
+                fund_operations,
+                ("Annual Report Expense Ratio", "Expense Ratio", "Total Expense Ratio"),
+            ),
+        )
+        expense_ratio_display = raw_expense * 100.0 if np.isfinite(raw_expense) else np.nan
+
+    # Tracking error is only shown when a provider reports it.
+    tracking_error = first_numeric(
+        nse_record.get("tracking_error"),
+        info.get("trackingError"),
+        info.get("tracking_error"),
+    )
+
+    category = (
+        str(info.get("mainCategory") or "").strip()
+        or str(nse_record.get("category") or "").strip()
+        or str(fund_overview.get("categoryName") or "").strip()
+        or str(nse_record.get("subcategory") or "").strip()
+        or str(info.get("category") or "").strip()
+    )
+
+    # NAV is distinct from the exchange traded price. Prefer an actual NAV
+    # supplied by NSE/partner, then match the official AMFI daily NAV by ISIN
+    # or scheme name. Never substitute the stock's market price.
+    nav_value = first_numeric(
+        nse_record.get("nav"),
+        info.get("nav"),
+        info.get("navPrice"),
+    )
+    nav_date = str(
+        nse_record.get("nav_date")
+        or info.get("navDate")
+        or info.get("nav_date")
+        or ""
+    ).strip()
+    nav_source = "NSE/provider" if np.isfinite(nav_value) else ""
+
+    if not np.isfinite(nav_value) or not nav_date:
+        isin = str(nse_record.get("isin") or info.get("isin") or "").strip()
+        if not isin and ticker is not None:
+            try:
+                isin = str(getattr(ticker, "isin", "") or "").strip()
+            except Exception:
+                isin = ""
+        scheme_candidates = (
+            company_name,
+            nse_record.get("name", ""),
+            info.get("longName", ""),
+            info.get("shortName", ""),
+        )
+        amfi_nav = get_amfi_latest_scheme_nav(isin, tuple(scheme_candidates))
+        if amfi_nav:
+            if not np.isfinite(nav_value):
+                nav_value = safe_num(amfi_nav.get("nav"))
+            if not nav_date:
+                nav_date = str(amfi_nav.get("nav_date") or "")
+            if np.isfinite(safe_num(amfi_nav.get("nav"))):
+                nav_source = "AMFI"
+
+    # Benchmark prefers a proper provider benchmark label; NSE's assets field
+    # is used as the official underlying descriptor where available.
+    benchmark = (
+        str(info.get("benchmarkIndex") or info.get("benchmarkName") or info.get("benchmark") or "").strip()
+        or str(nse_record.get("benchmark") or "").strip()
+        or str(nse_record.get("underlying") or "").strip()
+    )
+    benchmark_lower = benchmark.lower()
+    if "gold" in benchmark_lower and "physical" not in benchmark_lower:
+        benchmark = "Price of Physical Gold"
+    elif "silver" in benchmark_lower and "physical" not in benchmark_lower:
+        benchmark = "Price of Physical Silver"
+
+    def pct_value(value: float, fractional: bool = False) -> str:
+        if not np.isfinite(value):
+            return "—"
+        shown = value * 100.0 if fractional else value
+        return f"{shown:.2f}%"
+
+    return {
+        "aum_crores": aum_crores,
+        "aum_display": f"₹{aum_crores:,.2f} crores" if np.isfinite(aum_crores) else "—",
+        "expense_ratio": expense_ratio_display,
+        "expense_ratio_display": pct_value(expense_ratio_display),
+        "tracking_error": tracking_error,
+        "tracking_error_display": pct_value(tracking_error),
+        "main_category": category or "—",
+        "nav": nav_value,
+        "nav_display": f"{nav_value:,.2f}" if np.isfinite(nav_value) else "—",
+        "nav_date": nav_date.upper() if nav_date else "—",
+        "benchmark_index": benchmark or "—",
+        "nav_source": nav_source or "Not available",
+    }
 
 
 def partner_financial_statement(symbol: str, statement: str, frequency: str, reporting_basis: str = "standalone") -> pd.DataFrame:
@@ -6987,12 +7288,37 @@ elif page == "Explore Stocks":
                 a,b=st.columns(2); a.markdown(f"**Price range**\n\n{inr(today_low)} – {inr(today_high)}"); b.markdown(f"**Total traded value***\n\n₹{short_num(traded_value)}")
                 a,b=st.columns(2); a.markdown(f"**Last traded date**\n\n{last_time}"); b.markdown(f"**Last bar quantity**\n\n{short_count(last_bar_volume)}")
             with right:
-                st.markdown("<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
-                fields=[("Market cap",short_num(info.get("marketCap"))), ("ROE",pct(info.get("returnOnEquity"),False)),
-                        ("P/E ratio",nfmt(info.get("trailingPE"))), ("P/B ratio",nfmt(info.get("priceToBook"))),
-                        ("Industry P/E",nfmt(info.get("industryPE"))), ("Dividend yield",dividend_yield_display(info,header_price))]
-                for i in range(0,len(fields),2):
-                    a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
+                if is_etf:
+                    etf_profile = get_etf_profile_data(exchange_symbol, company_name)
+                    etf_profile_items = [
+                        ("AUM", etf_profile["aum_display"], "aum"),
+                        ("Expense ratio", etf_profile["expense_ratio_display"], "expense"),
+                        ("Tracking error", etf_profile["tracking_error_display"], "tracking"),
+                        ("Main Category", html_escape(etf_profile["main_category"]), "category"),
+                        ("NAV Date", html_escape(etf_profile["nav_date"]), "nav-date"),
+                        ("NAV", etf_profile["nav_display"], "nav"),
+                        ("Benchmark index", html_escape(etf_profile["benchmark_index"]), "benchmark"),
+                    ]
+                    profile_html = [
+                        "<div class='sv-etf-profile-grid'>"
+                    ]
+                    for label, value, kind in etf_profile_items:
+                        full = " sv-etf-profile-full" if kind == "benchmark" else ""
+                        profile_html.append(
+                            f"<div class='sv-etf-profile-item{full}'>"
+                            f"<div class='sv-etf-profile-label'>{label}</div>"
+                            f"<div class='sv-etf-profile-value'>{value}</div>"
+                            "</div>"
+                        )
+                    profile_html.append("</div>")
+                    st.markdown("".join(profile_html), unsafe_allow_html=True)
+                else:
+                    st.markdown("<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
+                    fields=[("Market cap",short_num(info.get("marketCap"))), ("ROE",pct(info.get("returnOnEquity"),False)),
+                            ("P/E ratio",nfmt(info.get("trailingPE"))), ("P/B ratio",nfmt(info.get("priceToBook"))),
+                            ("Industry P/E",nfmt(info.get("industryPE"))), ("Dividend yield",dividend_yield_display(info,header_price))]
+                    for i in range(0,len(fields),2):
+                        a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
