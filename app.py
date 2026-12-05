@@ -491,7 +491,7 @@ sv_content_fit_stock_tabs_component = components.declare_component(
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render compact, text-sized tab buttons with compatibility for older Streamlit."""
+    """Render compact tab buttons without requiring newer Streamlit APIs."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
@@ -518,17 +518,10 @@ def _render_intrinsic_tabs(options, selected, key, tab_height=40):
         unsafe_allow_html=True,
     )
 
-    # Streamlit < 1.46 does not support container(horizontal=True).
-    # Use weighted columns as a compatibility fallback; the buttons themselves
-    # remain content-sized via CSS instead of stretching to fill each column.
-    try:
-        row = st.container(horizontal=True, gap="none")
-        contexts = [row] * len(clean)
-        horizontal_container = True
-    except TypeError:
-        weights = [max(1.0, len(label) + 2.0) for label in clean]
-        contexts = st.columns(weights, gap="small")
-        horizontal_container = False
+    # Use st.columns only: avoids horizontal containers, which are unavailable
+    # or rejected by some deployed Streamlit versions.
+    weights = [max(1.0, float(len(label) + 2)) for label in clean]
+    contexts = st.columns(weights, gap="small")
 
     for i, (option, context) in enumerate(zip(clean, contexts)):
         with context:
