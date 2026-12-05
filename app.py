@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.1"
+APP_VERSION = "4.29.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -327,6 +327,139 @@ _INDEX_QUOTE_SELECT_DIR = Path(os.getenv("STOCKVISION_INDEX_QUOTE_COMPONENT_DIR"
 _INDEX_QUOTE_SELECT_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_QUOTE_SELECT_DIR / "index.html").write_text(_INDEX_QUOTE_SELECT_HTML, encoding="utf-8")
 sv_index_quote_select_component = components.declare_component("stockvision_index_quote_select", path=str(_INDEX_QUOTE_SELECT_DIR))
+
+
+# Company detail navigation is a dedicated HTML component rather than the
+# native segmented_control. This avoids Streamlit's content-sized flex layout
+# and guarantees identical physical dimensions for every tab.
+_FIXED_STOCK_TABS_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: dark; font-family: Manrope, Arial, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: transparent; color: #e9eff7; }
+.viewport { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 1px 1px 4px; scrollbar-width: thin; scrollbar-color: #435064 transparent; }
+.tabs { display: flex; flex-flow: row nowrap; align-items: stretch; width: max-content; min-width: max-content; gap: 0; }
+.tab {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box;
+  display: flex; flex: 0 0 128px; width: 128px; min-width: 128px; max-width: 128px;
+  height: 40px; min-height: 40px; max-height: 40px;
+  align-items: center; justify-content: center; margin: 0; padding: 0 6px;
+  border: 1px solid #39404b; border-right-width: 0; border-radius: 0;
+  background: #111820; color: #e9eff7; font: 600 12px Manrope, Arial, sans-serif;
+  line-height: 1; letter-spacing: 0; text-align: center; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.tab:first-child { border-radius: 8px 0 0 8px; }
+.tab:last-child { border-right-width: 1px; border-radius: 0 8px 8px 0; }
+.tab:only-child { border-radius: 8px; }
+.tab:hover { background: #192431; border-color: #596779; }
+.tab[aria-selected="true"] {
+  position: relative; z-index: 1; color: #ffffff; background: #21171b;
+  border: 1px solid #b44d5d; box-shadow: inset 0 0 0 1px rgba(180,77,93,.45), 0 0 0 1px rgba(180,77,93,.12);
+}
+.tab:focus-visible { outline: 2px solid #3ac8a5; outline-offset: -3px; }
+</style>
+</head>
+<body>
+<div class="viewport" id="viewport">
+  <div class="tabs" id="tabs" role="tablist" aria-label="Company sections"></div>
+</div>
+<script>
+(function () {
+  const tabsRoot = document.getElementById('tabs');
+  const viewport = document.getElementById('viewport');
+  let options = [];
+  let selected = '';
+
+  function sendValue(value) {
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: 'streamlit:setComponentValue',
+      value: value,
+      dataType: 'json'
+    }, '*');
+  }
+
+  function setFrameHeight() {
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: 'streamlit:setFrameHeight',
+      height: 51
+    }, '*');
+  }
+
+  function choose(value) {
+    if (!options.includes(value) || value === selected) return;
+    selected = value;
+    render();
+    sendValue(value);
+  }
+
+  function render() {
+    tabsRoot.replaceChildren();
+    options.forEach((value, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tab';
+      button.textContent = value;
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', value === selected ? 'true' : 'false');
+      button.setAttribute('aria-controls', 'company-detail-panel');
+      button.tabIndex = value === selected ? 0 : -1;
+      button.addEventListener('click', () => choose(value));
+      button.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+        event.preventDefault();
+        const next = (index + (event.key === 'ArrowRight' ? 1 : -1) + options.length) % options.length;
+        const target = options[next];
+        choose(target);
+        const targetButton = tabsRoot.children[next];
+        if (targetButton) targetButton.focus();
+      });
+      tabsRoot.appendChild(button);
+    });
+    setFrameHeight();
+  }
+
+  window.addEventListener('message', (event) => {
+    const data = event.data || {};
+    if (data.type !== 'streamlit:render') return;
+    const args = data.args || {};
+    const nextOptions = Array.isArray(args.options) ? args.options.map(String) : [];
+    const nextSelected = String(args.selected || '');
+    const optionsChanged = JSON.stringify(nextOptions) !== JSON.stringify(options);
+    const selectionChanged = nextSelected !== selected;
+    options = nextOptions;
+    if (options.length) selected = options.includes(nextSelected) ? nextSelected : options[0];
+    if (optionsChanged || selectionChanged) render();
+    else setFrameHeight();
+  });
+
+  window.parent.postMessage({
+    isStreamlitMessage: true,
+    type: 'streamlit:componentReady',
+    apiVersion: 1
+  }, '*');
+  setFrameHeight();
+})();
+</script>
+</body>
+</html>"""
+_FIXED_STOCK_TABS_DIR = Path(
+    os.getenv(
+        "STOCKVISION_FIXED_TABS_COMPONENT_DIR",
+        str(Path(__import__("tempfile").gettempdir()) / "stockvision_fixed_stock_tabs_component"),
+    )
+)
+_FIXED_STOCK_TABS_DIR.mkdir(parents=True, exist_ok=True)
+(_FIXED_STOCK_TABS_DIR / "index.html").write_text(_FIXED_STOCK_TABS_HTML, encoding="utf-8")
+sv_fixed_stock_tabs_component = components.declare_component(
+    "stockvision_fixed_stock_tabs", path=str(_FIXED_STOCK_TABS_DIR)
+)
 
 DEFAULT_UNIVERSE = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS",
@@ -689,13 +822,6 @@ div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem; border-radius:10p
 div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:#079fe3 !important; border-color:#079fe3 !important; color:#ffffff !important; box-shadow:0 3px 12px rgba(7,159,227,.22); }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:#111a26 !important; border-color:#26384c !important; color:#aebdce !important; }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"]:hover {{ background:#17283a !important; border-color:#078dca !important; color:#e7f5ff !important; }}
-/* Company workspace: every tab is exactly 132 × 40 px. The strip scrolls
-   horizontally on narrow screens instead of compressing tabs to fit. */
-div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] {{
- display:flex!important;align-items:stretch!important;justify-content:flex-start!important;
- width:max-content!important;min-width:max-content!important;max-width:100%!important;
- overflow-x:auto!important;overflow-y:hidden!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
-}}
 div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] > div {{
  display:flex!important;align-items:stretch!important;flex-wrap:nowrap!important;
  width:max-content!important;min-width:max-content!important;gap:0!important;
@@ -4526,9 +4652,18 @@ elif page == "Explore Stocks":
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
             st.session_state.sv_stock_detail_tab = "Overview"
-        # A dedicated wrapper gives the fixed-size CSS a stable scope.
-        with st.container(key="sv_stock_detail_tabs_fixed"):
-            detail_tab = segmented_choice("Company workspace", stock_sections, "Overview", "sv_stock_detail_tab")
+        # Dedicated component: exact 128 × 40 px tabs, independent of label length.
+        # On narrow screens the row scrolls horizontally; tabs never shrink.
+        current_detail_tab = st.session_state.get("sv_stock_detail_tab", "Overview")
+        selected_detail_tab = sv_fixed_stock_tabs_component(
+            options=stock_sections,
+            selected=current_detail_tab,
+            default=current_detail_tab,
+            key="sv_stock_detail_tabs_fixed",
+        )
+        if selected_detail_tab in stock_sections:
+            st.session_state["sv_stock_detail_tab"] = selected_detail_tab
+        detail_tab = st.session_state.get("sv_stock_detail_tab", "Overview")
         st.markdown("<div style='height:3px;border-bottom:1px solid #2c394b;margin:-5px 0 12px'></div>", unsafe_allow_html=True)
 
         if detail_tab == "Overview":
