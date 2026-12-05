@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.17"
+APP_VERSION = "4.34.18"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -84,9 +84,11 @@ SORTABLE_WATCHLIST_STYLE = """
     display: flex !important;
     align-items: center !important;
     width: 100% !important;
-    min-height: 62px !important;
+    height: 70px !important;
+    min-height: 70px !important;
+    max-height: 70px !important;
     box-sizing: border-box !important;
-    padding: 13px 12px 13px 43px !important;
+    padding: 10px 12px 10px 43px !important;
     margin: 0 !important;
     border: 0 !important;
     border-bottom: 1px solid rgba(140,158,180,.20) !important;
@@ -1161,7 +1163,7 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 .sv-watch-list-name {{font-size:1.05rem;font-weight:650;color:var(--sv-text);}}
 .sv-watch-list-namebar button {{height:40px!important;min-height:40px!important;width:42px!important;min-width:42px!important;border-radius:11px!important;}}
 .sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
-div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button,div[class*="st-key-sv_watch_edit_remove_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button,div[class*="st-key-sv_watch_edit_remove_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:0 auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
 div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover,div[class*="st-key-sv_watch_edit_remove_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
 div[class*="st-key-sv_watch_manager_delete_column"] > [data-testid="stVerticalBlock"] {{gap:0!important;padding:0!important;margin:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) {{display:flex!important;align-items:center!important;justify-content:center!important;height:62px!important;min-height:62px!important;max-height:62px!important;box-sizing:border-box!important;margin:0!important;padding:0!important;}}
@@ -1169,7 +1171,10 @@ div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) > [data-tes
 div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) [data-testid="stButton"] {{width:40px!important;height:40px!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_fallback_"] {{height:62px!important;min-height:62px!important;display:flex!important;align-items:center!important;justify-content:center!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_fallback_"] [data-testid="stButton"] {{margin:0!important;padding:0!important;}}
-div[class*="st-key-sv_watch_edit_remove_"] {{padding-top:1px!important;}}
+div[class*="st-key-sv_watch_edit_remove_"] {{display:flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;width:100%!important;height:70px!important;min-height:70px!important;max-height:70px!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_edit_remove_"] > [data-testid="stVerticalBlock"] {{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;width:100%!important;height:70px!important;min-height:70px!important;max-height:70px!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_edit_remove_"] [data-testid="stButton"] {{display:flex!important;align-items:center!important;justify-content:center!important;width:40px!important;height:40px!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_edit_remove_"] button {{display:flex!important;align-items:center!important;justify-content:center!important;width:40px!important;height:40px!important;min-height:40px!important;margin:0!important;padding:0!important;}}
 .sv-watch-delete-column button:hover {{background:#ff6974!important;color:#210d12!important;}}
 .sv-watch-sort-note {{font-size:.69rem;color:#8391a4;margin:4px 0 11px;}}
 .sv-watch-new-list-row {{display:flex;align-items:center;gap:10px;padding:15px 6px;margin-top:10px;color:#9aa8b8;font-weight:700;}}
@@ -7780,7 +7785,6 @@ elif page == "Watchlist & Alerts":
                     )
                     sorted_display_order = sorted_display_order or pending_display_order
                 with remove_col:
-                    st.markdown("<div style='height:2px'></div>", unsafe_allow_html=True)
                     for row_index, display in enumerate(sorted_display_order):
                         with st.container(key=f"sv_watch_edit_remove_{row_index}"):
                             if st.button("×", key=f"sv_watch_edit_remove_button_{row_index}", help="Remove stock"):
