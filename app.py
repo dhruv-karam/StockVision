@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.28"
+APP_VERSION = "4.34.29"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1250,10 +1250,10 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 .sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
 div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:0 auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
 div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
-div[class*="st-key-sv_watch_manager_delete_column"] > [data-testid="stVerticalBlock"] {{gap:0!important;padding:0!important;margin:0!important;}}
-div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) {{display:flex!important;align-items:center!important;justify-content:center!important;height:62px!important;min-height:62px!important;max-height:62px!important;box-sizing:border-box!important;margin:0!important;padding:0!important;}}
-div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) > [data-testid="stVerticalBlock"] {{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;height:62px!important;min-height:62px!important;padding:0!important;margin:0!important;}}
-div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) [data-testid="stButton"] {{width:40px!important;height:40px!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_column"] > [data-testid="stVerticalBlock"] {{display:flex!important;flex-direction:column!important;gap:0!important;padding:0!important;margin:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) {{display:flex!important;align-items:center!important;justify-content:center!important;height:70px!important;min-height:70px!important;max-height:70px!important;box-sizing:border-box!important;margin:0!important;padding:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) > [data-testid="stVerticalBlock"] {{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;height:70px!important;min-height:70px!important;max-height:70px!important;padding:0!important;margin:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) [data-testid="stButton"] {{width:40px!important;height:40px!important;min-height:40px!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_fallback_"] {{height:62px!important;min-height:62px!important;display:flex!important;align-items:center!important;justify-content:center!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_fallback_"] [data-testid="stButton"] {{margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_edit_remove_"] {{display:flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;width:100%!important;height:70px!important;min-height:70px!important;max-height:70px!important;margin:0!important;padding:0!important;}}
@@ -1288,11 +1288,13 @@ div[class*="st-key-sv_watch_edit_save"] button {{width:100%!important;min-height
 div[class*="st-key-sv_watch_manage_new_form"] {{border-top:1px solid rgba(140,158,180,.20)!important;padding-top:12px!important;margin-top:12px!important;}}
  div[data-testid="stDialog"] [role="dialog"] {{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;margin:0!important;border-radius:22px 22px 0 0!important;max-height:82vh!important;overflow-y:auto!important;}}
 }}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"] {{display:flex!important;flex-wrap:nowrap!important;gap:18px!important;overflow-x:auto!important;overflow-y:hidden!important;width:max-content!important;min-width:100%!important;max-width:100%!important;padding:2px 1px 0!important;border-bottom:1px solid rgba(136,153,174,.24)!important;scrollbar-width:none!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"]::-webkit-scrollbar {{display:none!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="column"] {{flex:0 0 auto!important;width:auto!important;min-width:max-content!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stButton"] {{width:auto!important;}}
-div[class*="st-key-sv_watch_tab_"] button {{min-height:42px!important;height:42px!important;width:100%!important;min-width:max-content!important;padding:8px 3px 10px!important;border:0!important;border-bottom:3px solid transparent!important;border-radius:0!important;background:transparent!important;color:#9aa8ba!important;box-shadow:none!important;font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
+div[class*="st-key-sv_watchlist_tabs"] {{width:100%!important;max-width:100%!important;overflow:hidden!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"] {{display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;gap:18px!important;overflow-x:auto!important;overflow-y:hidden!important;width:100%!important;min-width:0!important;max-width:100%!important;padding:2px 1px 0!important;border-bottom:1px solid rgba(136,153,174,.24)!important;scrollbar-width:thin!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"]::-webkit-scrollbar {{height:3px!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"] > [data-testid="column"] {{flex:0 0 max-content!important;width:max-content!important;min-width:max-content!important;max-width:max-content!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stButton"] {{width:max-content!important;min-width:max-content!important;}}
+div[class*="st-key-sv_watch_tab_"] {{width:max-content!important;min-width:max-content!important;}}
+div[class*="st-key-sv_watch_tab_"] button {{display:inline-flex!important;align-items:center!important;justify-content:center!important;min-height:42px!important;height:42px!important;width:max-content!important;min-width:max-content!important;max-width:none!important;padding:8px 5px 10px!important;border:0!important;border-bottom:3px solid transparent!important;border-radius:0!important;background:transparent!important;color:#9aa8ba!important;box-shadow:none!important;font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
 div[class*="st-key-sv_watch_tab_"] button p {{font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
 div[class*="st-key-sv_watch_tab_"] button[kind="primary"],div[class*="st-key-sv_watch_tab_"] button[data-testid="stBaseButton-primary"] {{border-bottom-color:#159fe0!important;background:transparent!important;color:#25b5f2!important;}}
 div[class*="st-key-sv_watch_tab_"] button:hover {{background:rgba(21,159,224,.06)!important;color:#54c4f2!important;}}
@@ -8667,7 +8669,8 @@ elif page == "Watchlist & Alerts":
             selected_col, manage_col = st.columns([6, .72], gap="small", vertical_alignment="center")
             with selected_col:
                 with st.container(key="sv_watchlist_tabs"):
-                    tab_widths = [max(5, min(len(list_name) + 3, 22)) for list_name in names]
+                    # Content-sized columns; CSS keeps the row on one scrollable line.
+                    tab_widths = [max(1, len(list_name) + 2) for list_name in names]
                     tab_columns = st.columns(tab_widths, gap="small")
                     for tab_index, (tab_column, list_name) in enumerate(zip(tab_columns, names)):
                         with tab_column:
