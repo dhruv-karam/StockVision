@@ -491,22 +491,19 @@ sv_content_fit_stock_tabs_component = components.declare_component(
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render label-sized Streamlit buttons in one horizontal row.
-
-    Unlike a v1 custom component iframe, native horizontal-layout widgets do
-    not force the visible tab strip to the iframe/container width.
-    """
+    """Render compact, text-sized tab buttons with compatibility for older Streamlit."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
 
+    current = selected if selected in clean else clean[0]
     st.markdown(
         f"""
         <style>
         div[data-testid="stButton"] > button {{
-            width: auto !important;
+            width: fit-content !important;
             min-width: 0 !important;
-            max-width: max-content !important;
+            max-width: none !important;
             height: {int(tab_height)}px !important;
             min-height: {int(tab_height)}px !important;
             padding: 0 16px !important;
@@ -521,37 +518,35 @@ def _render_intrinsic_tabs(options, selected, key, tab_height=40):
         unsafe_allow_html=True,
     )
 
-    current = selected if selected in clean else clean[0]
+    # Streamlit < 1.46 does not support container(horizontal=True).
+    # Use weighted columns as a compatibility fallback; the buttons themselves
+    # remain content-sized via CSS instead of stretching to fill each column.
     try:
         row = st.container(horizontal=True, gap="none")
+        contexts = [row] * len(clean)
+        horizontal_container = True
     except TypeError:
-        # Streamlit versions without horizontal containers cannot reliably
-        # provide intrinsic-width adjacent widgets; fail clearly rather than
-        # silently reverting to equal-width columns.
-        st.error("Intrinsic-width tabs require a Streamlit version with horizontal containers.")
-        return current
+        weights = [max(1.0, len(label) + 2.0) for label in clean]
+        contexts = st.columns(weights, gap="small")
+        horizontal_container = False
 
-    with row:
-        for i, option in enumerate(clean):
+    for i, (option, context) in enumerate(zip(clean, contexts)):
+        with context:
+            kwargs = dict(
+                key=f"{key}__{i}",
+                type="primary" if option == current else "secondary",
+                help=f"Select {option}",
+            )
             try:
-                clicked = st.button(
-                    option,
-                    key=f"{key}__{i}",
-                    type="primary" if option == current else "secondary",
-                    help=f"Select {option}",
-                    width="content",
-                )
+                clicked = st.button(option, width="content", **kwargs)
             except TypeError:
-                clicked = st.button(
-                    option,
-                    key=f"{key}__{i}",
-                    type="primary" if option == current else "secondary",
-                    help=f"Select {option}",
-                )
+                clicked = st.button(option, **kwargs)
             if clicked and option != current:
                 st.session_state[key] = option
                 st.rerun()
+
     return st.session_state.get(key, current)
+
 
 DEFAULT_UNIVERSE = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS",
