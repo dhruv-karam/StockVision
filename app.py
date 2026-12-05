@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.6"
+APP_VERSION = "4.34.7"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -158,12 +158,10 @@ button.search:hover { filter:brightness(1.06); }
 .option-pick { flex:1;min-width:0;display:block;padding:0;background:transparent;border:0;color:inherit;text-align:left;cursor:pointer;font:inherit; }
 .option-pick:hover { background:transparent; }
 .option-side { flex:0 0 auto;display:flex;align-items:center;gap:10px; }
-button.bookmark { position:relative;flex:0 0 31px;width:31px;height:31px;border:0;border-radius:7px;background:transparent;cursor:pointer;display:grid;place-items:center; }
-button.bookmark:hover { background:rgba(58,200,165,.10); }
-button.bookmark::before { content:"";position:absolute;left:9px;top:5px;width:13px;height:19px;background:#93a3b6;clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%); }
-button.bookmark::after { content:"";position:absolute;left:11px;top:7px;width:9px;height:14px;background:#171e29;clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%); }
-button.bookmark.saved::before { background:#3ac8a5; }
-button.bookmark.saved::after { display:none; }
+button.bookmark { flex:0 0 34px;width:34px;height:34px;border:0;border-radius:8px;background:transparent;cursor:pointer;display:grid;place-items:center;padding:0; }
+button.bookmark:hover { background:rgba(58,200,165,.12); }
+button.bookmark svg { display:block;width:22px;height:22px;overflow:visible; }
+button.bookmark.saved svg { filter:drop-shadow(0 0 4px rgba(58,200,165,.22)); }
 .empty { padding:10px 12px; color:#91a0b4; font-size:11px; }
 @media (max-width:520px) { button.search { flex-basis:82px; } }
 </style>
@@ -189,7 +187,6 @@ button.bookmark.saved::after { display:none; }
   let lastQuerySent = null;
   let currentArgsQuery = '';
   let focused = false;
-  let argsBookmarkEnabled = false;
   // Keep a selected result collapsed through Streamlit component rerenders.
   // Suggestions reopen only after the user changes the input text.
   let dismissedQuery = '';
@@ -245,7 +242,8 @@ button.bookmark.saved::after { display:none; }
       box.appendChild(empty);
     } else {
       matches.forEach((item, idx) => {
-        const hasBookmark = argsBookmarkEnabled && item.watchlist_bookmarkable;
+        const itemType = String(item.type || '').toLowerCase();
+        const hasBookmark = item.watchlist_bookmarkable === true || itemType === 'company' || itemType === 'index';
         const row = hasBookmark ? document.createElement('div') : document.createElement('button');
         if (row.tagName === 'BUTTON') row.type = 'button';
         row.className = hasBookmark ? 'option option-watchlist' : 'option';
@@ -270,6 +268,18 @@ button.bookmark.saved::after { display:none; }
           bookmark.className = 'bookmark' + (item.watchlist_saved ? ' saved' : '');
           bookmark.setAttribute('aria-label', item.watchlist_saved ? 'Remove from watchlist' : 'Add to watchlist');
           bookmark.setAttribute('title', item.watchlist_saved ? 'Remove from watchlist' : 'Add to watchlist');
+          const bookmarkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          bookmarkSvg.setAttribute('viewBox', '0 0 24 24');
+          bookmarkSvg.setAttribute('aria-hidden', 'true');
+          const bookmarkPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          bookmarkPath.setAttribute('d', 'M6.5 3.5h11A1.5 1.5 0 0 1 19 5v16l-7-4.4L5 21V5a1.5 1.5 0 0 1 1.5-1.5z');
+          bookmarkPath.setAttribute('fill', item.watchlist_saved ? '#3ac8a5' : 'none');
+          bookmarkPath.setAttribute('stroke', item.watchlist_saved ? '#3ac8a5' : '#a8b5c5');
+          bookmarkPath.setAttribute('stroke-width', '1.8');
+          bookmarkPath.setAttribute('stroke-linecap', 'round');
+          bookmarkPath.setAttribute('stroke-linejoin', 'round');
+          bookmarkSvg.appendChild(bookmarkPath);
+          bookmark.appendChild(bookmarkSvg);
           bookmark.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); });
           bookmark.addEventListener('click', function (e) {
             e.preventDefault(); e.stopPropagation();
@@ -350,7 +360,6 @@ button.bookmark.saved::after { display:none; }
     options = Array.isArray(args.options) ? args.options : [];
     const requestedQuery = args.query || '';
     const requestedDismissedQuery = args.dismissed_query || '';
-    argsBookmarkEnabled = args.bookmark_enabled === true;
     currentArgsQuery = requestedQuery;
     if (!focused && input.value !== requestedQuery && input.value === '') input.value = requestedQuery;
     if (requestedDismissedQuery && requestedQuery.trim() === String(requestedDismissedQuery).trim()) {
@@ -5468,7 +5477,6 @@ with control_cols[0]:
         query=search_query,
         dismissed_query=st.session_state.get("sv_live_search_dismissed_query", ""),
         key="sv_live_search_component",
-        bookmark_enabled=True,
         default=None,
     )
 
@@ -7717,8 +7725,7 @@ elif page == "Watchlist & Alerts":
                     query=watch_search_query,
                     dismissed_query=st.session_state.get("sv_watch_live_search_dismissed", ""),
                     key="sv_watchlist_live_search_component",
-                    bookmark_enabled=True,
-                    default=None,
+                                default=None,
                 )
                 if isinstance(watch_search_event, dict):
                     search_action = watch_search_event.get("action")
