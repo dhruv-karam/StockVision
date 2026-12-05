@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.20"
+APP_VERSION = "4.34.21"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1285,6 +1285,149 @@ div[class*="st-key-sv_watch_add_query"] input {{min-height:2.9rem!important;bord
 div[class*="st-key-sv_watchlist_filters"] button,div[class*="st-key-sv_watchlist_edit_toggle"] button {{min-height:2.9rem!important;min-width:2.9rem!important;border-radius:13px!important;}}
 div[data-testid="stDialog"] [role="dialog"] {{border:1px solid #34465b!important;border-radius:20px!important;background:#111923!important;}}
 div[data-testid="stDialog"] [role="dialog"] h2 {{font-size:1.2rem!important;}}
+/* STOCKVISION watchlist filter dialog */
+div[data-testid="stDialog"] [role="dialog"]:has(form[data-testid="stForm"]) {{
+  background:#0e141e!important;
+  border:1px solid #26364a!important;
+  border-radius:18px!important;
+  box-shadow:0 22px 60px rgba(0,0,0,.48)!important;
+  color:#e9eff7!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] h2 {{
+  color:#e9eff7!important;
+  font-size:1.18rem!important;
+  font-weight:800!important;
+  letter-spacing:-.025em!important;
+  padding:1px 0 10px!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stForm"] {{
+  border:0!important;
+  background:transparent!important;
+  padding:0!important;
+  box-shadow:none!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] .sv-filter-section-title {{
+  color:#aebdcd!important;
+  font-size:.72rem!important;
+  font-weight:800!important;
+  letter-spacing:.075em!important;
+  text-transform:uppercase!important;
+  margin:13px 0 7px!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] .sv-filter-section-title:first-child {{
+  margin-top:2px!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] .sv-filter-order-title {{
+  margin-top:14px!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stMultiSelect"],
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stSelectbox"] {{
+  margin:0!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"] > div {{
+  min-height:46px!important;
+  background:#141e2b!important;
+  border:1px solid #304257!important;
+  border-radius:10px!important;
+  box-shadow:none!important;
+  padding-top:3px!important;
+  padding-bottom:3px!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"]:hover > div {{
+  border-color:#45617a!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"]:focus-within > div {{
+  border-color:#3ac8a5!important;
+  box-shadow:0 0 0 1px rgba(58,200,165,.35)!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"] input,
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"] [data-testid="stSelectboxVirtualList"] {{
+  color:#e9eff7!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] {{
+  background:rgba(58,200,165,.13)!important;
+  border:1px solid rgba(58,200,165,.34)!important;
+  border-radius:7px!important;
+  color:#dff8f0!important;
+  padding:2px 6px!important;
+  margin:2px 3px 2px 0!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] span {{
+  color:#dff8f0!important;
+  font-weight:700!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] button {{
+  color:#8adfc7!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] button:hover {{
+  background:rgba(58,200,165,.18)!important;
+  color:#fff!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] > div {{
+  display:flex!important;
+  flex-wrap:wrap!important;
+  gap:8px!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] label {{
+  display:flex!important;
+  align-items:center!important;
+  gap:7px!important;
+  background:#141e2b!important;
+  border:1px solid #304257!important;
+  border-radius:9px!important;
+  padding:8px 11px!important;
+  min-height:38px!important;
+  margin:0!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] label:has(input:checked) {{
+  background:rgba(58,200,165,.11)!important;
+  border-color:rgba(58,200,165,.62)!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] label p {{
+  color:#dce5ef!important;
+  font-size:.79rem!important;
+  font-weight:650!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] input[type="radio"] {{
+  accent-color:#3ac8a5!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] {{
+  margin-top:5px!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button {{
+  min-height:43px!important;
+  border-radius:10px!important;
+  font-size:.82rem!important;
+  font-weight:800!important;
+  letter-spacing:.01em!important;
+  box-shadow:none!important;
+  transition:background .15s ease,border-color .15s ease,transform .15s ease!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button[kind="primary"],
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button[data-testid="stBaseButton-primary"] {{
+  background:#3ac8a5!important;
+  border:1px solid #3ac8a5!important;
+  color:#071710!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button[kind="primary"]:hover {{
+  background:#50d7b5!important;
+  border-color:#50d7b5!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button:not([kind="primary"]) {{
+  background:#141e2b!important;
+  border:1px solid #304257!important;
+  color:#c5d0de!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button:not([kind="primary"]):hover {{
+  background:#1b2939!important;
+  border-color:#49627a!important;
+  color:#eef4fa!important;
+}}
+div[data-testid="stDialog"] [role="dialog"] hr {{
+  border-color:#26364a!important;
+  opacity:1!important;
+  margin:12px 0!important;
+}}
 @media(max-width:680px) {{
  .sv-watch-quote {{padding:15px 5px;min-height:82px;}}
  .sv-watch-quote-main {{font-size:.95rem;}}
@@ -8051,14 +8194,14 @@ elif page == "Watchlist & Alerts":
                     current_sort = st.session_state.get("sv_watch_sort_by", "Default")
                     current_direction = st.session_state.get("sv_watch_sort_direction", "Saved order")
                     with st.form("sv_watchlist_filters_form"):
-                        st.markdown("**Exchanges**")
+                        st.markdown("<div class='sv-filter-section-title'>Exchanges</div>", unsafe_allow_html=True)
                         selected_exchanges = st.multiselect(
                             "Exchanges",
                             ["NSE", "BSE", "MCX"],
                             default=current_exchanges,
                             label_visibility="collapsed",
                         )
-                        st.markdown("**Sort by**")
+                        st.markdown("<div class='sv-filter-section-title'>Sort by</div>", unsafe_allow_html=True)
                         selected_sort = st.selectbox(
                             "Sort by",
                             ["Default", "% Change", "Alphabetically", "Last traded price"],
@@ -8073,6 +8216,7 @@ elif page == "Watchlist & Alerts":
                         }[selected_sort]
                         if current_direction not in direction_options:
                             current_direction = direction_options[0]
+                        st.markdown("<div class='sv-filter-section-title sv-filter-order-title'>Order</div>", unsafe_allow_html=True)
                         selected_direction = st.radio(
                             "Order",
                             direction_options,
