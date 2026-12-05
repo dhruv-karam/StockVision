@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.16"
+APP_VERSION = "4.34.17"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1180,7 +1180,7 @@ div[class*="st-key-sv_watch_stock_open"] button {{width:auto!important;min-heigh
 div[class*="st-key-sv_watch_stock_open"] button:hover {{color:#59c6f4!important;background:transparent!important;}}
 div[class*="st-key-sv_watch_stock_open"] button p {{font-weight:750!important;}}
 div[class*="st-key-sv_watch_manage_open"] button {{border-radius:12px!important;}}
-div[class*="st-key-sv_watch_filter_open"] button {{border-radius:12px!important;}}
+div[class*="st-key-sv_watch_filter_button"] button {{border-radius:12px!important;}}
 div[class*="st-key-sv_watch_edit_open"] button {{border-radius:12px!important;}}
 div[data-testid="stDialog"] [role="dialog"] {{border:1px solid #34465b!important;border-radius:20px!important;background:#111923!important;}}
 div[data-testid="stDialog"] [role="dialog"] h2 {{font-size:1.2rem!important;}}
@@ -7944,7 +7944,7 @@ elif page == "Watchlist & Alerts":
             with filter_col:
                 open_filter = st.button(
                     "☷",
-                    key="sv_watch_filter_open",
+                    key="sv_watch_filter_button",
                     help="Filter and sort watchlist",
                     width="stretch",
                 )
