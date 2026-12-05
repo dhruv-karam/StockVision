@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.4"
+APP_VERSION = "4.34.5"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -154,6 +154,16 @@ button.search:hover { filter:brightness(1.06); }
 .option-name { font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .option-sub { color:#91a0b4; font-size:10px; margin-top:2px; }
 .kind { flex:0 0 auto; color:#3ac8a5; font-size:9px; letter-spacing:.08em; text-transform:uppercase; }
+.option-watchlist { cursor:default; }
+.option-pick { flex:1;min-width:0;display:block;padding:0;background:transparent;border:0;color:inherit;text-align:left;cursor:pointer;font:inherit; }
+.option-pick:hover { background:transparent; }
+.option-side { flex:0 0 auto;display:flex;align-items:center;gap:10px; }
+button.bookmark { position:relative;flex:0 0 31px;width:31px;height:31px;border:0;border-radius:7px;background:transparent;cursor:pointer;display:grid;place-items:center; }
+button.bookmark:hover { background:rgba(58,200,165,.10); }
+button.bookmark::before { content:"";position:absolute;left:9px;top:5px;width:13px;height:19px;background:#93a3b6;clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%); }
+button.bookmark::after { content:"";position:absolute;left:11px;top:7px;width:9px;height:14px;background:#171e29;clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%); }
+button.bookmark.saved::before { background:#3ac8a5; }
+button.bookmark.saved::after { display:none; }
 .empty { padding:10px 12px; color:#91a0b4; font-size:11px; }
 @media (max-width:520px) { button.search { flex-basis:82px; } }
 </style>
@@ -179,6 +189,7 @@ button.search:hover { filter:brightness(1.06); }
   let lastQuerySent = null;
   let currentArgsQuery = '';
   let focused = false;
+  let argsBookmarkEnabled = false;
   // Keep a selected result collapsed through Streamlit component rerenders.
   // Suggestions reopen only after the user changes the input text.
   let dismissedQuery = '';
@@ -234,15 +245,57 @@ button.search:hover { filter:brightness(1.06); }
       box.appendChild(empty);
     } else {
       matches.forEach((item, idx) => {
-        const row = document.createElement('button');
-        row.type = 'button'; row.className = 'option'; row.setAttribute('role','option');
+        const hasBookmark = argsBookmarkEnabled && item.watchlist_bookmarkable;
+        const row = hasBookmark ? document.createElement('div') : document.createElement('button');
+        if (row.tagName === 'BUTTON') row.type = 'button';
+        row.className = hasBookmark ? 'option option-watchlist' : 'option';
+        row.setAttribute('role','option');
+        if (hasBookmark) row.tabIndex = 0;
+
         const main = document.createElement('div'); main.className = 'option-main';
         const name = document.createElement('div'); name.className = 'option-name'; name.textContent = item.label;
         const sub = document.createElement('div'); sub.className = 'option-sub'; sub.textContent = item.subtitle || item.value || '';
         main.appendChild(name); main.appendChild(sub);
         const kind = document.createElement('span'); kind.className = 'kind'; kind.textContent = item.kind || 'Result';
-        row.appendChild(main); row.appendChild(kind);
-        row.addEventListener('mousedown', function (e) { e.preventDefault(); choose(item); });
+
+        if (hasBookmark) {
+          const pick = document.createElement('button');
+          pick.type = 'button'; pick.className = 'option-pick';
+          pick.appendChild(main);
+
+          const side = document.createElement('div'); side.className = 'option-side';
+          side.appendChild(kind);
+          const bookmark = document.createElement('button');
+          bookmark.type = 'button';
+          bookmark.className = 'bookmark' + (item.watchlist_saved ? ' saved' : '');
+          bookmark.setAttribute('aria-label', item.watchlist_saved ? 'Remove from watchlist' : 'Add to watchlist');
+          bookmark.setAttribute('title', item.watchlist_saved ? 'Remove from watchlist' : 'Add to watchlist');
+          bookmark.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); });
+          bookmark.addEventListener('click', function (e) {
+            e.preventDefault(); e.stopPropagation();
+            sendValue({
+              action:'bookmark',
+              item:item,
+              query:input.value.trim(),
+              event_id:String(Date.now())+'-'+Math.random().toString(16).slice(2)
+            });
+          });
+          side.appendChild(bookmark);
+          row.appendChild(pick);
+          row.appendChild(side);
+          row.addEventListener('mousedown', function (e) {
+            if (e.target.closest('button.bookmark')) return;
+            e.preventDefault();
+            choose(item);
+          });
+          row.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(item); }
+          });
+        } else {
+          row.appendChild(main);
+          row.appendChild(kind);
+          row.addEventListener('mousedown', function (e) { e.preventDefault(); choose(item); });
+        }
         box.appendChild(row);
       });
     }
@@ -297,6 +350,7 @@ button.search:hover { filter:brightness(1.06); }
     options = Array.isArray(args.options) ? args.options : [];
     const requestedQuery = args.query || '';
     const requestedDismissedQuery = args.dismissed_query || '';
+    argsBookmarkEnabled = args.bookmark_enabled === true;
     currentArgsQuery = requestedQuery;
     if (!focused && input.value !== requestedQuery && input.value === '') input.value = requestedQuery;
     if (requestedDismissedQuery && requestedQuery.trim() === String(requestedDismissedQuery).trim()) {
@@ -7262,108 +7316,6 @@ elif page == "Watchlist & Alerts":
             st.session_state.sv_primary_tab = "Stocks"
             st.rerun()
 
-        def _watch_search_prefill(query: str) -> None:
-            st.session_state["sv_watch_search_query"] = query
-            st.session_state["sv_watch_search_categories"] = "All"
-            st.session_state["sv_watch_search_screen"] = True
-
-        def _watch_record_recent(result: dict[str, str]) -> None:
-            history = st.session_state.get("sv_watch_recent_searches", [])
-            item = {
-                "name": str(result.get("name") or result.get("symbol") or ""),
-                "symbol": str(result.get("symbol") or ""),
-                "exchange": str(result.get("exchange") or "Market"),
-                "category": str(result.get("category") or "Stocks"),
-            }
-            history = [entry for entry in history if entry.get("symbol") != item["symbol"]]
-            history.insert(0, item)
-            st.session_state["sv_watch_recent_searches"] = history[:8]
-
-        def _watch_search_results(query: str) -> list[dict[str, str]]:
-            q = str(query or "").strip().lower()
-            if not q:
-                return []
-            rows: list[dict[str, str]] = []
-            seen: set[str] = set()
-
-            # Local NSE directory matches appear immediately and need no provider round-trip.
-            for company_name, company_symbol in COMPANY_DIRECTORY.items():
-                symbol = str(company_symbol).upper()
-                if q not in str(company_name).lower() and q not in symbol.lower():
-                    continue
-                if symbol in seen:
-                    continue
-                seen.add(symbol)
-                rows.append({
-                    "name": str(company_name),
-                    "symbol": symbol,
-                    "category": "Stocks",
-                    "exchange": "NSE",
-                    "kind": "Stocks",
-                })
-
-            # Current index catalogue results are included in All search.
-            for group_name, group_items in INDEX_CATALOG.items():
-                for index_name, index_symbol in group_items.items():
-                    if q not in str(index_name).lower() and q not in str(index_symbol).lower():
-                        continue
-                    symbol = str(index_symbol or index_name).upper()
-                    key = symbol or str(index_name)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    rows.append({
-                        "name": str(index_name).replace(" · ETF PROXY", " (ETF proxy)"),
-                        "symbol": symbol,
-                        "category": "All",
-                        "exchange": "INDEX",
-                        "kind": str(group_name),
-                    })
-
-            # Provider-backed result types cover stocks, ETFs, derivatives and commodities.
-            for result in find_yahoo_instrument_results(query):
-                symbol = str(result.get("symbol") or "").upper()
-                if not symbol or symbol in seen:
-                    continue
-                seen.add(symbol)
-                rows.append({
-                    "name": str(result.get("name") or symbol),
-                    "symbol": symbol,
-                    "category": str(result.get("category") or "All"),
-                    "exchange": str(result.get("exchange") or "Market"),
-                    "kind": str(result.get("quote_type") or result.get("category") or "Instrument"),
-                })
-
-            # Saved contracts are searchable even when the market search provider
-            # does not return a legacy MCX symbol.
-            for list_name in db_get_watchlist_names():
-                saved = db_get_watchlist(list_name)
-                if saved.empty:
-                    continue
-                for _, saved_row in saved.iterrows():
-                    symbol = str(saved_row["symbol"]).upper()
-                    label = str(saved_row["label"] or symbol)
-                    if q not in label.lower() and q not in symbol.lower():
-                        continue
-                    if symbol in seen:
-                        continue
-                    seen.add(symbol)
-                    is_commodity = any(term in f"{label} {symbol}".upper() for term in (
-                        "GOLD", "SILVER", "CRUDE", "NATURAL GAS", "COPPER", "ZINC", "ALUMINIUM"
-                    ))
-                    is_derivative = is_commodity or "FUT" in f"{label} {symbol}".upper() or " CE" in f" {label} " or " PE" in f" {label} "
-                    category = "Commodities" if is_commodity else "F&O" if is_derivative else "Stocks"
-                    rows.append({
-                        "name": label,
-                        "symbol": symbol,
-                        "category": category,
-                        "exchange": "MCX" if is_commodity else ("BSE" if symbol.endswith(".BO") else "NSE"),
-                        "kind": category,
-                    })
-
-            rows.sort(key=lambda item: (item["category"] != "Stocks", item["name"].lower()))
-            return rows[:40]
-
         def _watch_contract_parts(label: str, symbol: str) -> tuple[str, list[str]]:
             """Split a derivative label into a clean name plus FUT/expiry badges."""
             source = f"{label} {symbol}".upper()
@@ -7655,143 +7607,6 @@ elif page == "Watchlist & Alerts":
                 st.session_state["sv_watch_rename_active"] = False
                 st.toast("Watchlist saved.")
                 st.rerun()
-        elif st.session_state.get("sv_watch_search_screen", False):
-            back_col, search_title_col = st.columns([.58, 5], vertical_alignment="center")
-            with back_col:
-                with st.container(key="sv_watch_search_back_container"):
-                    if st.button("‹", key="sv_watch_search_back", help="Back to watchlist"):
-                        st.session_state["sv_watch_search_screen"] = False
-                        st.rerun()
-            with search_title_col:
-                st.markdown("<div class='sv-watch-search-title'>Search stocks, ETFs & more</div>", unsafe_allow_html=True)
-
-            with st.container(key="sv_watch_search_input"):
-                search_query = st.text_input(
-                    "Search stocks, ETFs, futures and commodities",
-                    placeholder="⌕  Search stocks, ETFs...",
-                    key="sv_watch_search_query",
-                    label_visibility="collapsed",
-                )
-
-            category = st.radio(
-                "Search category",
-                ["All", "Stocks", "F&O", "Commodities"],
-                horizontal=True,
-                key="sv_watch_search_categories",
-                label_visibility="collapsed",
-            )
-
-            saved_symbols = set(db_get_watchlist(selected_name)["symbol"].astype(str).str.upper().tolist())
-            query_text = search_query.strip()
-
-            def _render_search_result(result: dict[str, str], row_index: int, row_group: str) -> None:
-                symbol = str(result.get("symbol") or "")
-                name = str(result.get("name") or symbol)
-                exchange = str(result.get("exchange") or "Market")
-                instrument_type = str(result.get("category") or "Stocks")
-                is_saved = symbol.upper() in saved_symbols
-                icon = "◷" if row_group == "recent" else "↗"
-                left_col, detail_col, bookmark_col = st.columns([.55, 5, .62], vertical_alignment="center", gap="small")
-                with left_col:
-                    st.markdown(
-                        f"<div class='sv-watch-search-kind'>{icon}</div>",
-                        unsafe_allow_html=True,
-                    )
-                with detail_col:
-                    if st.button(
-                        name,
-                        key=f"sv_watch_search_open_{row_group}_{row_index}_{_slug(symbol)}",
-                        type="secondary",
-                        help="Open instrument research",
-                    ):
-                        _watch_record_recent(result)
-                        _watch_open_stock(symbol)
-                    st.markdown(
-                        f"<div class='sv-watch-search-meta'>{html_escape(exchange)} · {html_escape(symbol)}</div>",
-                        unsafe_allow_html=True,
-                    )
-                with bookmark_col:
-                    bookmark_state = "saved" if is_saved else "unsaved"
-                    with st.container(key=f"sv_watch_search_bookmark_{bookmark_state}_{row_group}_{row_index}"):
-                        bookmark_label = " "
-                        if st.button(
-                            bookmark_label,
-                            key=f"sv_watch_search_bookmark_{row_group}_{row_index}_{_slug(symbol)}",
-                            type="primary" if is_saved else "secondary",
-                            help=f"Remove from {selected_name}" if is_saved else f"Add to {selected_name}",
-                        ):
-                            try:
-                                if is_saved:
-                                    db_remove_watch(symbol, selected_name)
-                                    saved_symbols.discard(symbol.upper())
-                                    st.toast("Removed from watchlist.")
-                                else:
-                                    db_add_watch(symbol, name, selected_name)
-                                    saved_symbols.add(symbol.upper())
-                                    st.toast(f"Added to {selected_name}.")
-                                st.rerun()
-                            except ValueError as exc:
-                                st.error(str(exc))
-
-            if query_text:
-                with st.spinner("Searching instruments..."):
-                    all_results = _watch_search_results(query_text)
-                filtered_results = [
-                    result for result in all_results
-                    if category == "All" or result["category"] == category
-                ]
-                st.markdown(
-                    f"<div class='sv-watchlist-meta'>{len(filtered_results)} results · saving to {html_escape(_watchlist_label(selected_name))}</div>",
-                    unsafe_allow_html=True,
-                )
-                if not filtered_results:
-                    st.markdown(
-                        "<div class='sv-watch-search-empty'>No matching instruments. Try another name or symbol.</div>",
-                        unsafe_allow_html=True,
-                    )
-                else:
-                    for result_index, result in enumerate(filtered_results):
-                        _render_search_result(result, result_index, "results")
-            else:
-                recent_results = st.session_state.get("sv_watch_recent_searches", [])
-                if category != "All":
-                    recent_results = [
-                        entry for entry in recent_results
-                        if entry.get("category") == category
-                    ]
-                heading_col, clear_col = st.columns([4, 1], vertical_alignment="center")
-                with heading_col:
-                    st.markdown("<div class='sv-watch-search-section'>Recently viewed</div>", unsafe_allow_html=True)
-                with clear_col:
-                    with st.container(key="sv_watch_search_clear_container"):
-                        if st.button("Clear all", key="sv_watch_recent_clear"):
-                            st.session_state["sv_watch_recent_searches"] = []
-                            st.rerun()
-                if recent_results:
-                    for recent_index, recent in enumerate(recent_results[:6]):
-                        _render_search_result(recent, recent_index, "recent")
-                else:
-                    st.markdown("<div class='sv-watchlist-meta'>Your recent instruments will appear here.</div>", unsafe_allow_html=True)
-
-                st.markdown("<div class='sv-watch-search-section'>Trending searches</div>", unsafe_allow_html=True)
-                st.markdown("<div class='sv-watch-search-subtitle'>Popular market shortcuts</div>", unsafe_allow_html=True)
-                trending_queries = [
-                    "NIFTY 50", "BANK NIFTY", "RELIANCE", "GOLD", "SILVER", "GOLDBEES",
-                ]
-                trending_rows = [trending_queries[i:i + 2] for i in range(0, len(trending_queries), 2)]
-                for trending_index, trending_pair in enumerate(trending_rows):
-                    trend_cols = st.columns(len(trending_pair), gap="small")
-                    for trend_col, trend_query in zip(trend_cols, trending_pair):
-                        with trend_col:
-                            if st.button(
-                                trend_query,
-                                key=f"sv_watch_trending_{trending_index}_{_slug(trend_query)}",
-                                on_click=_watch_search_prefill,
-                                args=(trend_query,),
-                                width="stretch",
-                            ):
-                                pass
-
         else:
             # Main watchlist: reference-style tabs, standard search entry and bookmark search results.
             selected_col, manage_col = st.columns([6, .72], gap="small", vertical_alignment="center")
@@ -7819,19 +7634,106 @@ elif page == "Watchlist & Alerts":
                 unsafe_allow_html=True,
             )
 
-            search_col, filter_col, edit_col = st.columns([7, .85, .85], gap="small", vertical_alignment="center")
+            search_col, filter_col, edit_col = st.columns([7, .85, .85], gap="small", vertical_alignment="top")
             with search_col:
-                with st.container(key="sv_watch_search_openbar"):
-                    open_search = st.button(
-                        "⌕  Search stocks, ETFs...",
-                        key="sv_watch_search_open",
-                        help="Search and add stocks, F&O and commodities",
-                        width="stretch",
-                    )
-                if open_search:
-                    st.session_state["sv_watch_search_screen"] = True
-                    st.session_state["sv_watch_search_query"] = ""
-                    st.rerun()
+                watch_search_query = st.session_state.get("sv_watch_live_search_query", "")
+                watch_search_options = build_live_search_options(watch_search_query)
+                saved_rows_for_search = db_get_watchlist(selected_name)
+                saved_symbols_for_search = {
+                    str(item.symbol).upper()
+                    for _, item in saved_rows_for_search.iterrows()
+                }
+                for option in watch_search_options:
+                    option_symbol = str(option.get("symbol") or "").upper().strip()
+                    option_type = str(option.get("type") or "").lower()
+                    option["watchlist_bookmarkable"] = bool(option_symbol) and option_type in {"company", "index"}
+                    option["watchlist_saved"] = option_symbol in saved_symbols_for_search
+
+                watch_search_event = sv_live_search_component(
+                    options=watch_search_options,
+                    query=watch_search_query,
+                    dismissed_query=st.session_state.get("sv_watch_live_search_dismissed", ""),
+                    key="sv_watchlist_live_search_component",
+                    bookmark_enabled=True,
+                    default=None,
+                )
+                if isinstance(watch_search_event, dict):
+                    search_action = watch_search_event.get("action")
+                    event_query = str(watch_search_event.get("query") or "").strip()
+
+                    if search_action == "query" and event_query != watch_search_query:
+                        st.session_state["sv_watch_live_search_query"] = event_query
+                        st.session_state.pop("sv_watch_live_search_processed", None)
+                        if event_query != st.session_state.get("sv_watch_live_search_dismissed", ""):
+                            st.session_state["sv_watch_live_search_dismissed"] = ""
+                        st.rerun()
+
+                    elif search_action == "bookmark":
+                        item = watch_search_event.get("item") or {}
+                        bookmark_symbol = str(item.get("symbol") or "").strip().upper()
+                        bookmark_type = str(item.get("type") or "").lower()
+                        event_id = str(watch_search_event.get("event_id") or "")
+                        event_key = (event_id, bookmark_symbol, selected_name)
+                        if (
+                            bookmark_symbol
+                            and bookmark_type in {"company", "index"}
+                            and st.session_state.get("sv_watch_live_search_processed") != event_key
+                        ):
+                            st.session_state["sv_watch_live_search_processed"] = event_key
+                            try:
+                                if bookmark_symbol in saved_symbols_for_search:
+                                    db_remove_watch(bookmark_symbol, selected_name)
+                                    st.toast(f"Removed {item.get('label') or bookmark_symbol} from {selected_name}.")
+                                else:
+                                    clean_label = re.sub(
+                                        r"\s+\(NSE\)$", "",
+                                        str(item.get("label") or bookmark_symbol),
+                                        flags=re.I,
+                                    )
+                                    db_add_watch(bookmark_symbol, clean_label, selected_name)
+                                    st.toast(f"Added {clean_label} to {selected_name}.")
+                                st.rerun()
+                            except ValueError as exc:
+                                st.error(str(exc))
+
+                    elif search_action in {"select", "submit"}:
+                        selected_item = watch_search_event.get("item")
+                        if search_action == "select" and isinstance(selected_item, dict):
+                            st.session_state["sv_watch_live_search_dismissed"] = str(
+                                selected_item.get("label") or event_query
+                            ).strip()
+                            route_live_search_selection(selected_item)
+                            st.rerun()
+                        elif event_query:
+                            resolved = resolve_company_or_index(event_query)
+                            if resolved and resolved[0] == "company":
+                                route_live_search_selection({
+                                    "type": "company", "symbol": resolved[1],
+                                    "value": resolved[1], "label": event_query,
+                                })
+                                st.rerun()
+                            elif resolved and resolved[0] == "index":
+                                route_live_search_selection({
+                                    "type": "index", "symbol": INDEXES.get(resolved[1]),
+                                    "value": resolved[1], "label": event_query,
+                                })
+                                st.rerun()
+                            else:
+                                compact = event_query.upper().replace(" ", "")
+                                if re.fullmatch(r"[A-Z0-9&_.^=:-]{1,48}", compact):
+                                    try:
+                                        normalized = normalize_symbol(compact)
+                                        route_live_search_selection({
+                                            "type": "company", "symbol": normalized,
+                                            "value": normalized, "label": event_query,
+                                        })
+                                        st.rerun()
+                                    except ValueError:
+                                        pass
+                                route_live_search_selection({
+                                    "type": "topic", "value": event_query, "label": event_query,
+                                })
+                                st.rerun()
             with filter_col:
                 open_filter = st.button(
                     "☷",
