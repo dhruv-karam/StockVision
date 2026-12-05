@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.8"
+APP_VERSION = "4.31.9"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2085,7 +2085,7 @@ def _close_searched_index_detailed_chart() -> None:
 
 
 def render_searched_index_detailed_chart(index_name: str) -> None:
-    """Render a detailed OHLC/volume chart inline on Market Overview."""
+    """Render an expanded line/volume chart and a price-alert control inline."""
     index_name = str(index_name or "").strip()
     ticker = INDEXES.get(index_name)
     if not ticker:
@@ -2094,13 +2094,58 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
 
     st.markdown("---")
     st.markdown(f"### {index_name} · Detailed chart")
-    st.caption("Expanded index chart with candlestick/line view and traded volume where supplied by the data provider.")
+    st.caption("Detailed index-level history with traded volume where supplied by the data provider.")
 
+    # Keep the range selector compact and remove chart-style and custom-range controls.
     period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All"]
     period_key = f"sv_search_index_detail_period_{_slug(index_name)}"
-    chart_type_key = f"sv_search_index_detail_type_{_slug(index_name)}"
-    period = segmented_choice("Detailed chart period", period_options, "6M", period_key)
-    chart_type = segmented_choice("Chart type", ["Candlestick", "Line"], "Candlestick", chart_type_key)
+    toolbar_period, toolbar_alert = st.columns([5.4, 1.0], vertical_alignment="center")
+    with toolbar_period:
+        period = segmented_choice("Detailed chart period", period_options, "6M", period_key)
+
+    with toolbar_alert:
+        with st.popover("Set alert", use_container_width=False, icon=":material/notifications_active:"):
+            _alert_latest, _alert_change, _alert_percent = get_index_quote_summary(ticker)
+            _alert_default = (
+                float(_alert_latest)
+                if _alert_latest is not None and np.isfinite(_alert_latest) and _alert_latest > 0
+                else 100.0
+            )
+            st.markdown(f"**{index_name}**")
+            st.caption(
+                f"Latest index level: {nfmt(_alert_latest)}"
+                if _alert_latest is not None and np.isfinite(_alert_latest)
+                else "Latest index level is currently unavailable."
+            )
+            with st.form(f"sv_searched_index_alert_form_{_slug(index_name)}"):
+                _alert_operator_label = st.selectbox(
+                    "Notify me when", ["Moves above", "Moves below", "Hits"],
+                    key=f"sv_searched_index_alert_condition_{_slug(index_name)}",
+                )
+                _alert_threshold = st.number_input(
+                    "Index level", min_value=0.01, value=_alert_default,
+                    step=0.05, format="%.2f",
+                    key=f"sv_searched_index_alert_threshold_{_slug(index_name)}",
+                )
+                _alert_note = st.text_input(
+                    "Add a note (optional)", max_chars=42,
+                    key=f"sv_searched_index_alert_note_{_slug(index_name)}",
+                )
+                _alert_submitted = st.form_submit_button(
+                    "Create alert", type="primary", use_container_width=True,
+                )
+            if _alert_submitted:
+                _alert_operator = {
+                    "Moves above": "above",
+                    "Moves below": "below",
+                    "Hits": "hits",
+                }[_alert_operator_label]
+                db_create_alert(
+                    ticker, "price", _alert_operator, float(_alert_threshold),
+                    note=_alert_note,
+                )
+                st.success(f"Price alert saved for {index_name}.")
+                st.caption("The alert is evaluated when index market data is refreshed in Watchlist & Alerts.")
 
     period_map = {
         "1D": ("1d", "5m"), "1W": ("5d", "15m"),
@@ -2126,40 +2171,27 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
         if chart_frame.empty:
             st.info(f"No valid observations were returned for {index_name}.")
         else:
-            _has_ohlc = all(column in chart_frame.columns for column in ("Open", "High", "Low", "Close"))
-            if chart_type == "Candlestick" and _has_ohlc:
-                price_trace = go.Candlestick(
-                    x=chart_frame.index,
-                    open=chart_frame["Open"],
-                    high=chart_frame["High"],
-                    low=chart_frame["Low"],
-                    close=chart_frame["Close"],
-                    name=index_name,
-                    increasing_line_color="#32B58D",
-                    decreasing_line_color="#EF777D",
-                    increasing_fillcolor="rgba(50,181,141,0.72)",
-                    decreasing_fillcolor="rgba(239,119,125,0.72)",
-                    whiskerwidth=0.45,
-                )
-            else:
-                if chart_type == "Candlestick" and not _has_ohlc:
-                    st.caption("OHLC candles are not available for this provider response; showing the close-price line instead.")
-                _close_colour = "#32B58D"
-                if len(chart_frame) > 1 and float(chart_frame["Close"].iloc[-1]) < float(chart_frame["Close"].iloc[0]):
-                    _close_colour = "#EF777D"
-                price_trace = go.Scatter(
-                    x=chart_frame.index,
-                    y=chart_frame["Close"],
-                    mode="lines",
-                    name=index_name,
-                    line=dict(color=_close_colour, width=2),
-                    connectgaps=False,
-                    hovertemplate="<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}<br>Index level: %{y:,.2f}<extra></extra>",
-                )
+            _close_colour = "#32B58D"
+            if len(chart_frame) > 1 and float(chart_frame["Close"].iloc[-1]) < float(chart_frame["Close"].iloc[0]):
+                _close_colour = "#EF777D"
+
+            price_trace = go.Scatter(
+                x=chart_frame.index,
+                y=chart_frame["Close"],
+                mode="lines",
+                name=index_name,
+                line=dict(color=_close_colour, width=2.15),
+                connectgaps=False,
+                hovertemplate=(
+                    "<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}"
+                    "<br>Index level: %{y:,.2f}<extra></extra>"
+                ),
+            )
 
             _volume = (
                 pd.to_numeric(chart_frame["Volume"], errors="coerce").fillna(0)
-                if "Volume" in chart_frame.columns else pd.Series(0, index=chart_frame.index)
+                if "Volume" in chart_frame.columns
+                else pd.Series(0, index=chart_frame.index)
             )
             _volume_colours = [
                 "#32B58D" if pd.notna(_o) and pd.notna(_c) and _c >= _o else "#EF777D"
@@ -2187,13 +2219,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
                 margin=dict(l=12, r=14, t=16, b=18),
                 xaxis_rangeslider_visible=False,
             )
-            _range_values = (
-                np.concatenate([
-                    chart_frame["Low"].to_numpy(dtype=float),
-                    chart_frame["High"].to_numpy(dtype=float),
-                ]) if _has_ohlc else chart_frame["Close"].to_numpy(dtype=float)
-            )
-            _detail_y_range = _dynamic_price_range(_range_values, pad_fraction=0.06)
+            _detail_y_range = _dynamic_price_range(chart_frame["Close"].to_numpy(dtype=float), pad_fraction=0.06)
             fig.update_yaxes(
                 title_text="Index level", tickformat=",.0f",
                 gridcolor=C["grid"], zeroline=False,
@@ -2210,7 +2236,11 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
 
             last_level = safe_num(chart_frame["Close"].iloc[-1])
             first_level = safe_num(chart_frame["Close"].iloc[0])
-            _detail_change = last_level / first_level - 1 if np.isfinite(last_level) and np.isfinite(first_level) and first_level > 0 else np.nan
+            _detail_change = (
+                last_level / first_level - 1
+                if np.isfinite(last_level) and np.isfinite(first_level) and first_level > 0
+                else np.nan
+            )
             detail_stats = st.columns(3)
             detail_stats[0].metric("Latest level", nfmt(last_level))
             detail_stats[1].metric("Period change", pct(_detail_change))
@@ -2223,6 +2253,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
         width="content",
         type="secondary",
     )
+
 
 
 def render_searched_index_overview_chart(index_name: str) -> None:
