@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.32.7"
+APP_VERSION = "4.32.8"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -937,7 +937,7 @@ div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"
  width:max-content!important;max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
 }}
 div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"] button {{flex:0 0 138px!important;width:138px!important;min-width:138px!important;max-width:138px!important;height:36px!important;}}
-div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:36px!important;}}
+div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"] button {{flex:0 0 82px!important;width:82px!important;min-width:82px!important;max-width:82px!important;height:36px!important;}}
 div[class*="st-key-sv_tech_ma_type_"] [data-testid="stSegmentedControl"] button {{flex:0 0 132px!important;width:132px!important;min-width:132px!important;max-width:132px!important;height:38px!important;}}
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button,
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 auto!important;width:auto!important;min-width:0!important;max-width:none!important;height:38px!important;}}
@@ -1437,37 +1437,57 @@ def get_heatmap_available_indices(category: str) -> list[str]:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_bulk_heatmap_closes(symbols: tuple[str, ...], period: str, interval: str = "1d") -> pd.DataFrame:
-    """Download selected constituent closes in one batched Yahoo Finance request."""
+def get_bulk_heatmap_closes(
+    symbols: tuple[str, ...],
+    period: str,
+    interval: str = "1d",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    """Download adjusted constituent closes for lookback or custom date ranges."""
     if not symbols:
         return pd.DataFrame()
     try:
-        data = yf.download(
-            tickers=list(symbols), period=period, interval=interval,
-            auto_adjust=True, actions=False, group_by="ticker", threads=True,
-            progress=False, timeout=35,
-        )
+        download_args: dict[str, Any] = {
+            "tickers": list(symbols), "interval": interval,
+            "auto_adjust": True, "actions": False, "group_by": "ticker",
+            "threads": True, "progress": False, "timeout": 50,
+        }
+        if start_date and end_date:
+            custom_start = pd.Timestamp(start_date).normalize()
+            custom_end_exclusive = pd.Timestamp(end_date).normalize() + pd.Timedelta(days=1)
+            # Include preceding sessions for a valid baseline at the requested start.
+            download_args["start"] = (custom_start - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+            download_args["end"] = custom_end_exclusive.strftime("%Y-%m-%d")
+        else:
+            download_args["period"] = period
+
+        data = yf.download(**download_args)
         if data is None or data.empty:
             return pd.DataFrame()
+
         output: dict[str, pd.Series] = {}
+        symbol_lookup = {str(symbol).upper(): str(symbol) for symbol in symbols}
         if isinstance(data.columns, pd.MultiIndex):
-            level0 = set(str(v) for v in data.columns.get_level_values(0))
-            level1 = set(str(v) for v in data.columns.get_level_values(1))
-            for symbol in symbols:
-                try:
-                    if symbol in level0:
-                        series = data[symbol]["Close"]
-                    elif symbol in level1 and "Close" in level0:
-                        series = data["Close"][symbol]
-                    else:
-                        continue
-                    output[symbol] = pd.to_numeric(series, errors="coerce")
-                except Exception:
+            # Accommodate both (Ticker, Field) and (Field, Ticker) column layouts.
+            for column in data.columns:
+                parts = [str(part) for part in column]
+                if not any(part.strip().lower() == "close" for part in parts):
                     continue
-        else:
-            if len(symbols) == 1 and "Close" in data.columns:
-                output[symbols[0]] = pd.to_numeric(data["Close"], errors="coerce")
-        return pd.DataFrame(output).sort_index()
+                ticker_part = next(
+                    (part.upper() for part in parts if part.upper() in symbol_lookup),
+                    None,
+                )
+                if ticker_part:
+                    symbol = symbol_lookup[ticker_part]
+                    try:
+                        output[symbol] = pd.to_numeric(data[column], errors="coerce")
+                    except Exception:
+                        continue
+        elif len(symbols) == 1 and "Close" in data.columns:
+            output[symbols[0]] = pd.to_numeric(data["Close"], errors="coerce")
+
+        return pd.DataFrame(output).sort_index() if output else pd.DataFrame()
     except Exception:
         return pd.DataFrame()
 
@@ -2557,28 +2577,65 @@ def render_searched_index_overview_chart(index_name: str) -> None:
 
 
 
-def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
-    """Calculate the true cumulative return for the selected heatmap lookback.
+def heatmap_period_return(
+    close_series: pd.Series,
+    period_label: str,
+    custom_start: Any = None,
+    custom_end: Any = None,
+) -> float:
+    """Return the cumulative price change for the actual selected heatmap range.
 
-    Period boundaries are anchored to the latest observation rather than assuming
-    that the first row of a provider response is exactly one month/year old. This
-    keeps 1Y colours and the legend tied to a full-year return, not a recent daily move.
+    A baseline must exist on or before the requested lookback boundary. Missing
+    history is reported as unavailable instead of substituting an unrelated row
+    and displaying a misleading short-period return.
     """
     if close_series is None or close_series.empty:
         return np.nan
+
     series = pd.to_numeric(close_series, errors="coerce").dropna().sort_index()
+    if series.empty:
+        return np.nan
     series = series[np.isfinite(series.to_numpy(dtype=float)) & (series > 0)]
     if len(series) < 2:
         return np.nan
-    idx = pd.DatetimeIndex(pd.to_datetime(series.index, errors="coerce"))
-    if idx.tz is not None:
-        idx = idx.tz_localize(None)
+
+    try:
+        idx = pd.DatetimeIndex(pd.to_datetime(series.index, errors="coerce"))
+        if idx.tz is not None:
+            idx = idx.tz_localize(None)
+    except Exception:
+        return np.nan
+
     series.index = idx
     series = series.loc[~series.index.isna()].sort_index()
+    series = series.loc[~series.index.duplicated(keep="last")]
     if len(series) < 2:
         return np.nan
+
+    last = safe_num(series.iloc[-1])
+    if not np.isfinite(last) or last <= 0:
+        return np.nan
+
     if period_label == "1D":
         base = safe_num(series.iloc[-2])
+    elif period_label == "All":
+        base = safe_num(series.iloc[0])
+    elif period_label == "Custom":
+        if custom_start is None or custom_end is None:
+            return np.nan
+        try:
+            start_ts = pd.Timestamp(custom_start).normalize()
+            end_exclusive = pd.Timestamp(custom_end).normalize() + pd.Timedelta(days=1)
+        except Exception:
+            return np.nan
+        selected = series.loc[series.index < end_exclusive]
+        if len(selected) < 2:
+            return np.nan
+        baseline_rows = selected.loc[selected.index <= start_ts]
+        if baseline_rows.empty:
+            return np.nan
+        base = safe_num(baseline_rows.iloc[-1])
+        last = safe_num(selected.iloc[-1])
     else:
         offsets = {
             "1W": pd.offsets.BDay(5),
@@ -2586,14 +2643,18 @@ def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
             "3M": pd.DateOffset(months=3),
             "6M": pd.DateOffset(months=6),
             "1Y": pd.DateOffset(years=1),
+            "3Y": pd.DateOffset(years=3),
+            "5Y": pd.DateOffset(years=5),
         }
         offset = offsets.get(period_label)
         if offset is None:
             return np.nan
         target_date = pd.Timestamp(series.index[-1]) - offset
         eligible = series.loc[series.index <= target_date]
-        base = safe_num(eligible.iloc[-1] if not eligible.empty else series.iloc[0])
-    last = safe_num(series.iloc[-1])
+        if eligible.empty:
+            return np.nan
+        base = safe_num(eligible.iloc[-1])
+
     return float(last / base - 1.0) if np.isfinite(base) and base > 0 and np.isfinite(last) else np.nan
 
 
@@ -5217,15 +5278,63 @@ if page == "Market Dashboard":
             if not heat_symbols:
                 st.info("This watchlist is empty. Add stocks in the Watchlist tab to populate its heatmap.")
 
-        heat_period_label = segmented_choice("Period", ["1D", "1W", "1M", "3M", "6M", "1Y"], "1M", "market_heatmap_period")
-        # Fetch a wider buffer than the requested period so the selected date
-        # boundary can be anchored to an observation at/before the true cutoff.
-        heat_period, heat_interval = {"1D": ("5d", "1d"), "1W": ("1mo", "1d"), "1M": ("3mo", "1d"), "3M": ("6mo", "1d"), "6M": ("1y", "1d"), "1Y": ("2y", "1d")}[heat_period_label]
+        heat_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom"]
+        heat_period_label = segmented_choice(
+            "Period", heat_period_options, "1M", "market_heatmap_period"
+        )
+        heat_custom_start = None
+        heat_custom_end = None
+        heat_custom_valid = True
+
+        if heat_period_label == "Custom":
+            _heat_default_end = datetime.now().date()
+            _heat_default_start = _heat_default_end - timedelta(days=365)
+            _heat_custom_dates = st.date_input(
+                "Custom heatmap date range",
+                value=(_heat_default_start, _heat_default_end),
+                key="sv_heatmap_custom_dates",
+            )
+            if isinstance(_heat_custom_dates, (tuple, list)) and len(_heat_custom_dates) == 2:
+                heat_custom_start, heat_custom_end = _heat_custom_dates
+                if heat_custom_start > heat_custom_end:
+                    st.warning("The custom start date must be on or before the end date.")
+                    heat_custom_valid = False
+            else:
+                st.info("Select both a start date and an end date for the custom heatmap range.")
+                heat_custom_valid = False
+
+            if heat_custom_valid:
+                _custom_days = (heat_custom_end - heat_custom_start).days
+                heat_interval = "1d" if _custom_days <= 730 else "1wk"
+                heat_period = "custom"
+            else:
+                heat_interval = "1d"
+                heat_period = "custom"
+        else:
+            # Weekly bars keep long multi-constituent requests responsive.
+            heat_period, heat_interval = {
+                "1D": ("5d", "1d"),
+                "1W": ("1mo", "1d"),
+                "1M": ("3mo", "1d"),
+                "3M": ("6mo", "1d"),
+                "6M": ("1y", "1d"),
+                "1Y": ("2y", "1d"),
+                "3Y": ("5y", "1wk"),
+                "5Y": ("10y", "1wk"),
+                "All": ("max", "1wk"),
+            }[heat_period_label]
+
         heat_symbols = list(dict.fromkeys(heat_symbols))
         heat_rows = []
-        if heat_symbols:
+        if heat_symbols and heat_custom_valid:
             with st.spinner(f"Loading {len(heat_symbols)} heatmap constituents…"):
-                close_frame = get_bulk_heatmap_closes(tuple(heat_symbols), heat_period, heat_interval)
+                close_frame = get_bulk_heatmap_closes(
+                    tuple(heat_symbols),
+                    heat_period,
+                    heat_interval,
+                    start_date=str(heat_custom_start) if heat_custom_start is not None else None,
+                    end_date=str(heat_custom_end) if heat_custom_end is not None else None,
+                )
                 # Fetch market-cap metadata concurrently; unavailable values are explicitly neutral-weighted.
                 info_map: dict[str, dict[str, Any]] = {}
                 with ThreadPoolExecutor(max_workers=12) as pool:
@@ -5243,7 +5352,12 @@ if page == "Market Dashboard":
                     hist_close = close_frame[ticker].dropna() if ticker in close_frame.columns else pd.Series(dtype=float)
                     info = info_map.get(ticker, {})
                     last_price = float(hist_close.iloc[-1]) if len(hist_close) else np.nan
-                    period_return = heatmap_period_return(hist_close, heat_period_label)
+                    period_return = heatmap_period_return(
+                        hist_close,
+                        heat_period_label,
+                        custom_start=heat_custom_start,
+                        custom_end=heat_custom_end,
+                    )
                     market_cap = safe_num(info.get("marketCap"))
                     market_cap_available = bool(np.isfinite(market_cap) and market_cap > 0)
                     heat_rows.append({
@@ -5251,9 +5365,11 @@ if page == "Market Dashboard":
                         "Company": info.get("shortName") or info.get("longName") or ticker,
                         "Sector": info.get("sector") or "Unclassified",
                         "Return": period_return,
+                        "Return %": period_return * 100.0 if np.isfinite(period_return) else np.nan,
                         "Market cap": market_cap if market_cap_available else fallback_cap,
                         "Price": last_price,
-                        "Quote available": bool(np.isfinite(last_price) and np.isfinite(period_return)),
+                        "Quote available": bool(np.isfinite(last_price)),
+                        "Return available": bool(np.isfinite(period_return)),
                         "Market cap available": market_cap_available,
                     })
 
@@ -5261,15 +5377,25 @@ if page == "Market Dashboard":
             heat_df = pd.DataFrame(heat_rows)
             expected_total = len(heat_symbols)
             quote_count = int(heat_df["Quote available"].sum())
+            return_count = int(heat_df["Return available"].sum())
             cap_count = int(heat_df["Market cap available"].sum())
-            st.markdown(f"**Constituents loaded: {len(heat_df):,} / {expected_total:,}** · Quotes: {quote_count:,} · Market-cap values: {cap_count:,}")
+            st.markdown(
+                f"**Constituents loaded: {len(heat_df):,} / {expected_total:,}** · "
+                f"Quotes: {quote_count:,} · {heat_period_label} returns: {return_count:,} · "
+                f"Market-cap values: {cap_count:,}"
+            )
             if selected_index == "NIFTY 500" and len(heat_df) != 500:
                 st.error("Incomplete NIFTY 500 constituent universe. A partial map is not labelled NIFTY 500.")
             # Keep the full index universe in the treemap; sector is retained
             # as hover metadata, but the separate sector filter has been removed.
             if not heat_df.empty:
-                plot_returns = pd.to_numeric(heat_df["Return"], errors="coerce").fillna(0.0)
-                return_labels = [f"{value:+.2f}%" if np.isfinite(value) else "Quote unavailable" for value in heat_df["Return"]]
+                # Use percentage points consistently for both treemap colour and text.
+                plot_returns = pd.to_numeric(heat_df["Return %"], errors="coerce").fillna(0.0)
+                return_labels = [
+                    f"{value:+.2f}%" if np.isfinite(value)
+                    else ("Insufficient history" if bool(quote_ok) else "Quote unavailable")
+                    for value, quote_ok in zip(heat_df["Return %"], heat_df["Quote available"])
+                ]
                 price_labels = [f"₹{value:,.2f}" if np.isfinite(value) else "Unavailable" for value in heat_df["Price"]]
                 customdata = np.column_stack([
                     heat_df["Company"].astype(str), heat_df["Sector"].astype(str),
@@ -5279,7 +5405,7 @@ if page == "Market Dashboard":
                     labels=heat_df["Ticker"], parents=[""] * len(heat_df),
                     values=pd.to_numeric(heat_df["Market cap"], errors="coerce").fillna(fallback_cap).clip(lower=1),
                     customdata=customdata,
-                    marker=dict(colors=plot_returns * 100, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
+                    marker=dict(colors=plot_returns, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
                     texttemplate="<b>%{label}</b><br>%{customdata[2]}",
                     hovertemplate="<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}<br>Return: %{customdata[2]}<br>Price: %{customdata[3]}<extra></extra>",
                     tiling=dict(packing="squarify", pad=3),
@@ -5288,8 +5414,8 @@ if page == "Market Dashboard":
                 render_chart(fig, width="stretch", config={"displayModeBar": False})
                 st.caption("Tile area uses provider-reported market capitalization when available. Missing market caps use equal fallback weights; missing quotes are grey/neutral and remain in the universe.")
             if st.checkbox("Show constituent list", value=False, key="sv_heatmap_show_constituents"):
-                sv_dataframe(heat_df[["Company", "Ticker", "Sector", "Price", "Return", "Quote available"]], width="stretch", hide_index=True,
-                             column_config={"Price": st.column_config.NumberColumn(format="₹%.2f"), "Return": st.column_config.NumberColumn(format="%.2f%%")})
+                sv_dataframe(heat_df[["Company", "Ticker", "Sector", "Price", "Return %", "Quote available", "Return available"]], width="stretch", hide_index=True,
+                             column_config={"Price": st.column_config.NumberColumn(format="₹%.2f"), "Return %": st.column_config.NumberColumn(format="%.2f%%")})
         elif source_mode == "Selected index" and not heat_symbols:
             st.info("This index does not currently have a complete constituent list available for a heatmap. It has been excluded from the supported-index selector.")
         st.caption("Index heatmaps show the complete constituent universe returned by the current index-membership feed. No fixed sample list is substituted. The NIFTY 500 view requires 500 constituents; otherwise it is withheld.")
