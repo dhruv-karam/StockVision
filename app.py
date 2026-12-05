@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.12"
+APP_VERSION = "4.34.14"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1192,18 +1192,14 @@ div[class*="st-key-sv_watch_edit_save"] button {{width:100%!important;min-height
 div[class*="st-key-sv_watch_manage_new_form"] {{border-top:1px solid rgba(140,158,180,.20)!important;padding-top:12px!important;margin-top:12px!important;}}
  div[data-testid="stDialog"] [role="dialog"] {{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;margin:0!important;border-radius:22px 22px 0 0!important;max-height:82vh!important;overflow-y:auto!important;}}
 }}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div {{display:flex!important;flex-wrap:nowrap!important;gap:22px!important;overflow-x:auto!important;max-width:100%!important;padding:2px 1px 0!important;border-bottom:1px solid rgba(136,153,174,.24)!important;scrollbar-width:none!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div::-webkit-scrollbar {{display:none!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{position:relative!important;flex:0 0 auto!important;border:0!important;border-radius:0!important;background:transparent!important;padding:9px 3px 12px!important;min-height:42px!important;color:#9aa8ba!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked) {{background:transparent!important;color:#25b5f2!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked)::after {{content:"";position:absolute;left:0;right:0;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:#159fe0!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label p {{font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label > div:first-child {{display:none!important;}}
-div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] > div {{display:flex!important;flex-wrap:nowrap!important;gap:8px!important;overflow-x:auto!important;padding:2px 0 9px!important;scrollbar-width:none!important;}}
-div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label {{flex:0 0 auto!important;border:1px solid #3a485a!important;border-radius:22px!important;background:#151e2b!important;padding:7px 16px!important;min-height:38px!important;color:#dbe4ef!important;}}
-div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label:has(input:checked) {{background:#079de0!important;border-color:#079de0!important;color:#fff!important;}}
-div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label p {{font-size:.78rem!important;font-weight:750!important;white-space:nowrap!important;}}
-div[class*="st-key-sv_watch_search_categories"] [data-testid="stRadio"] label > div:first-child {{display:none!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"] {{display:flex!important;flex-wrap:nowrap!important;gap:18px!important;overflow-x:auto!important;overflow-y:hidden!important;width:max-content!important;min-width:100%!important;max-width:100%!important;padding:2px 1px 0!important;border-bottom:1px solid rgba(136,153,174,.24)!important;scrollbar-width:none!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"]::-webkit-scrollbar {{display:none!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="column"] {{flex:0 0 auto!important;width:auto!important;min-width:max-content!important;}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stButton"] {{width:auto!important;}}
+div[class*="st-key-sv_watch_tab_"] button {{min-height:42px!important;height:42px!important;width:100%!important;min-width:max-content!important;padding:8px 3px 10px!important;border:0!important;border-bottom:3px solid transparent!important;border-radius:0!important;background:transparent!important;color:#9aa8ba!important;box-shadow:none!important;font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
+div[class*="st-key-sv_watch_tab_"] button p {{font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
+div[class*="st-key-sv_watch_tab_"] button[kind="primary"],div[class*="st-key-sv_watch_tab_"] button[data-testid="stBaseButton-primary"] {{border-bottom-color:#159fe0!important;background:transparent!important;color:#25b5f2!important;}}
+div[class*="st-key-sv_watch_tab_"] button:hover {{background:rgba(21,159,224,.06)!important;color:#54c4f2!important;}}
 div[class*="st-key-sv_watch_add_query"] input {{min-height:2.9rem!important;border-radius:14px!important;background:#141c28!important;border-color:#3a485a!important;}}
 div[class*="st-key-sv_watchlist_filters"] button,div[class*="st-key-sv_watchlist_edit_toggle"] button {{min-height:2.9rem!important;min-width:2.9rem!important;border-radius:13px!important;}}
 div[data-testid="stDialog"] [role="dialog"] {{border:1px solid #34465b!important;border-radius:20px!important;background:#111923!important;}}
@@ -7487,11 +7483,6 @@ elif page == "Watchlist & Alerts":
         if st.session_state.get("sv_watchlist_selected_name") not in names:
             st.session_state["sv_watchlist_selected_name"] = selected_name
 
-        def _watchlist_label(name: str) -> str:
-            if name == "Watchlist 1" and "My portfolio" not in names:
-                return "My portfolio"
-            return name
-
         def _watch_open_stock(symbol: str) -> None:
             st.session_state.sv_global_symbol = symbol.replace(".NS", "").replace(".BO", "")
             st.session_state.sv_page = "Explore Stocks"
@@ -7575,7 +7566,7 @@ elif page == "Watchlist & Alerts":
 
             if SV_SORTABLES_AVAILABLE:
                 sorter_col, delete_col = st.columns([10, .78], gap="small", vertical_alignment="top")
-                display_to_name = {_watchlist_label(name): name for name in names}
+                display_to_name = {name: name for name in names}
                 manager_component_key = (
                     "sv_watch_manager_sorter_"
                     + hashlib.md5("\\x1f".join(names).encode("utf-8")).hexdigest()[:10]
@@ -7609,7 +7600,7 @@ elif page == "Watchlist & Alerts":
                 for list_name in names:
                     st.markdown(
                         f"<div class='sv-watch-manager-row'><span style='color:#8190a3;font-size:22px'>⠿</span>"
-                        f"<span class='sv-watch-manager-name'>{html_escape(_watchlist_label(list_name))}</span></div>",
+                        f"<span class='sv-watch-manager-name'>{html_escape(list_name)}</span></div>",
                         unsafe_allow_html=True,
                     )
                 delete_list = st.selectbox("Select a watchlist to delete", names, key="sv_watch_manage_delete_select")
@@ -7678,7 +7669,7 @@ elif page == "Watchlist & Alerts":
             list_name_col, pencil_col = st.columns([5, .55], vertical_alignment="center")
             with list_name_col:
                 st.markdown(
-                    f"<div class='sv-watch-list-name'>{html_escape(_watchlist_label(selected_name))}</div>",
+                    f"<div class='sv-watch-list-name'>{html_escape(selected_name)}</div>",
                     unsafe_allow_html=True,
                 )
             with pencil_col:
@@ -7794,15 +7785,21 @@ elif page == "Watchlist & Alerts":
             selected_col, manage_col = st.columns([6, .72], gap="small", vertical_alignment="center")
             with selected_col:
                 with st.container(key="sv_watchlist_tabs"):
-                    selected_name = st.radio(
-                        "Watchlists",
-                        options=names,
-                        index=names.index(selected_name),
-                        horizontal=True,
-                        key="sv_watchlist_selected_name",
-                        format_func=_watchlist_label,
-                        label_visibility="collapsed",
-                    )
+                    tab_widths = [max(5, min(len(list_name) + 3, 22)) for list_name in names]
+                    tab_columns = st.columns(tab_widths, gap="small")
+                    for tab_index, (tab_column, list_name) in enumerate(zip(tab_columns, names)):
+                        with tab_column:
+                            is_active = list_name == selected_name
+                            if st.button(
+                                list_name,
+                                key=f"sv_watch_tab_{tab_index}_{_slug(list_name)}",
+                                type="primary" if is_active else "secondary",
+                                width="stretch",
+                            ):
+                                st.session_state["sv_watchlist_selected_name"] = list_name
+                                st.session_state["sv_selected_watchlist"] = list_name
+                                st.rerun()
+                st.session_state["sv_watchlist_selected_name"] = selected_name
                 st.session_state["sv_selected_watchlist"] = selected_name
             with manage_col:
                 if st.button("☷", key="sv_watch_manage_open", help="Manage watchlists", width="stretch"):
