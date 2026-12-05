@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.33.2"
+APP_VERSION = "4.33.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -883,21 +883,22 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-return {{font-family:'DM Mono',monospace;font-size:clamp(1.75rem,3vw,2.35rem);font-weight:950;letter-spacing:-.055em;line-height:1;color:#fff;text-align:right;white-space:nowrap;}}
 .sv-rec-return-label {{font-size:.62rem;color:#aebdca;font-weight:850;letter-spacing:.11em;text-transform:uppercase;text-align:right;margin-bottom:6px;}}
 .sv-rec-meta {{font-size:.72rem;color:#b5c7d6;font-weight:650;margin-top:6px;}}
-.sv-trade-signal {{display:flex;justify-content:space-between;align-items:center;gap:15px;padding:13px 16px;border:1px solid var(--sv-border);border-left:4px solid var(--sv-trade-accent);border-radius:13px;background:linear-gradient(120deg,rgba(27,43,59,.98),rgba(17,26,38,.98));margin:4px 0 12px;}}
+.sv-trade-signal {{display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;gap:8px;padding:14px 16px;border:1px solid var(--sv-border);border-left:4px solid var(--sv-trade-accent);border-radius:13px;background:linear-gradient(120deg,rgba(27,43,59,.98),rgba(17,26,38,.98));margin:4px 0 12px;}}
+.sv-trade-signal > div:last-child {{text-align:left!important;}}
 .sv-trade-signal.buy {{background:linear-gradient(115deg,rgba(24,75,65,.62),rgba(17,26,38,.98));}}
 .sv-trade-signal.sell {{background:linear-gradient(115deg,rgba(83,39,51,.62),rgba(17,26,38,.98));}}
 .sv-trade-signal.wait {{background:linear-gradient(115deg,rgba(62,72,86,.46),rgba(17,26,38,.98));}}
 .sv-trade-eyebrow {{font-size:.62rem;letter-spacing:.12em;font-weight:850;color:#9eacbd;text-transform:uppercase;}}
 .sv-trade-action {{font-size:1.28rem;font-weight:950;letter-spacing:.02em;color:var(--sv-trade-accent);line-height:1.2;margin-top:3px;}}
 .sv-trade-reason {{font-size:.72rem;color:#c0cad6;margin-top:4px;}}
-.sv-trade-move {{font-family:'DM Mono',monospace;font-size:1.55rem;font-weight:900;color:var(--sv-trade-accent);white-space:nowrap;text-align:right;}}
-.sv-trade-grid {{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;margin:0 0 7px;}}
-.sv-trade-level {{background:linear-gradient(145deg,#1b2735,#131c28);border:1px solid #35465a;border-radius:11px;padding:12px 14px;min-height:76px;}}
+.sv-trade-move {{font-family:'DM Mono',monospace;font-size:1.5rem;font-weight:900;color:var(--sv-trade-accent);white-space:nowrap;text-align:left;margin-top:3px;}}
+.sv-trade-grid {{display:flex;flex-direction:column;gap:9px;margin:0 0 7px;width:100%;}}
+.sv-trade-level {{display:flex;justify-content:space-between;align-items:center;gap:14px;width:100%;box-sizing:border-box;background:linear-gradient(145deg,#1b2735,#131c28);border:1px solid #35465a;border-radius:11px;padding:11px 14px;min-height:62px;}}
 .sv-trade-level.entry {{border-top:3px solid #54b9ed;}}
 .sv-trade-level.target {{border-top:3px solid #35c69a;}}
 .sv-trade-level.stop {{border-top:3px solid #ef777d;}}
 .sv-trade-level-label {{font-size:.63rem;font-weight:850;letter-spacing:.10em;text-transform:uppercase;color:#9eafc2;}}
-.sv-trade-level-value {{font:850 1.12rem 'DM Mono',monospace;color:#f0f5fb;margin-top:7px;}}
+.sv-trade-level-value {{font:850 1.12rem 'DM Mono',monospace;color:#f0f5fb;margin:0;text-align:right;}}
 .sv-trade-note {{font-size:.68rem;color:#95a4b8;margin-top:6px;line-height:1.45;}}
 .sv-risk-metric-grid {{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:10px 0 17px;}}
 .sv-risk-metric-card {{position:relative;overflow:visible;min-height:112px;padding:14px 15px 13px;border-radius:13px;border:1px solid #344153;border-left:3px solid var(--sv-risk-accent);background:linear-gradient(140deg,rgba(35,49,66,.96),rgba(18,26,38,.98));box-shadow:0 7px 18px rgba(0,0,0,.16);}}
@@ -905,14 +906,15 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-metric-card::after {{content:"";position:absolute;width:105px;height:105px;right:-40px;bottom:-54px;border-radius:50%;background:var(--sv-risk-glow);filter:blur(2px);pointer-events:none;}}
 .sv-risk-card-top {{display:grid;grid-template-columns:minmax(0,1fr) 18px;align-items:start;gap:8px;position:relative;z-index:1;}}
 .sv-risk-card-label {{font-size:.63rem;color:#a8b6c7;font-weight:850;letter-spacing:.085em;text-transform:uppercase;line-height:1.35;}}
-.sv-risk-info-wrap {{display:contents;}}
-.sv-risk-info {{grid-column:2;grid-row:1;justify-self:end;list-style:none;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid #62748a;background:rgba(110,135,164,.15);color:#d8e4f0;font:800 11px Arial,sans-serif;cursor:pointer;}}
-.sv-risk-info::-webkit-details-marker {{display:none;}}
-.sv-risk-tooltip {{grid-column:1/-1;grid-row:2;position:static;box-sizing:border-box;font-size:.70rem;font-weight:550;line-height:1.45;color:#d6e0eb;background:#0d1723;border:1px solid #53647a;border-radius:9px;padding:9px 10px;margin:0;width:100%;min-width:0;max-width:none;white-space:normal;overflow-wrap:break-word;word-break:normal;box-shadow:0 5px 14px rgba(0,0,0,.20);}}
-.sv-risk-info-wrap[open] .sv-risk-tooltip {{display:block;}}
+.sv-risk-info-wrap {{position:relative;display:inline-flex;align-items:center;justify-content:center;grid-column:2;grid-row:1;justify-self:end;width:18px;height:20px;outline:none;cursor:help;}}
+.sv-risk-info-icon {{display:inline-block;color:#9fb5cc;font:900 14px/1 Arial,sans-serif;text-align:center;transition:color .15s ease,transform .15s ease;}}
+.sv-risk-info-wrap:hover .sv-risk-info-icon,.sv-risk-info-wrap:focus .sv-risk-info-icon {{color:#62c6ef;transform:scale(1.12);}}
+.sv-risk-tooltip {{display:none;position:absolute;right:0;top:calc(100% + 8px);z-index:1000;box-sizing:border-box;width:260px;max-width:min(260px,calc(100vw - 34px));min-width:min(220px,calc(100vw - 34px));padding:10px 12px;border-radius:9px;border:1px solid #52677e;background:#101c2a;color:#e1eaf3;font-size:.72rem;font-weight:550;line-height:1.48;white-space:normal;overflow-wrap:break-word;word-break:normal;text-transform:none;letter-spacing:normal;text-align:left;box-shadow:0 10px 28px rgba(0,0,0,.42);pointer-events:none;}}
+.sv-risk-info-wrap:hover .sv-risk-tooltip,.sv-risk-info-wrap:focus .sv-risk-tooltip,.sv-risk-info-wrap:focus-within .sv-risk-tooltip {{display:block;}}
+.sv-risk-metric-card:hover {{z-index:70;}}
 .sv-risk-card-value {{position:relative;z-index:1;font:850 1.48rem 'DM Mono',monospace;letter-spacing:-.035em;color:var(--sv-risk-accent);margin-top:12px;line-height:1.1;font-variant-numeric:tabular-nums;}}
 .sv-risk-card-unit {{position:relative;z-index:1;font-size:.65rem;color:#8293a8;margin-top:6px;}}
-@media (max-width:560px) {{.sv-trade-signal {{align-items:flex-start;}}.sv-trade-move {{font-size:1.25rem;}}.sv-trade-grid {{grid-template-columns:repeat(2,minmax(0,1fr));}}.sv-risk-metric-grid {{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}}.sv-risk-metric-card {{padding:11px 12px;min-height:102px;}}.sv-risk-card-value {{font-size:1.22rem;}}}}
+@media (max-width:560px) {{.sv-trade-signal {{align-items:stretch;}}.sv-trade-move {{font-size:1.25rem;}}.sv-trade-grid {{display:flex;flex-direction:column;}}.sv-trade-level {{width:100%;}}.sv-risk-metric-grid {{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}}.sv-risk-metric-card {{padding:11px 12px;min-height:102px;}}.sv-risk-card-value {{font-size:1.22rem;}}}}
 .sv-range-label {{color:var(--sv-muted);font-size:10px;margin:4px 0 2px;}}
 .sv-range-track {{height:5px;background:#4b515c;border-radius:8px;margin:7px 0 14px;position:relative;width:100%;box-sizing:border-box;}}
 .sv-range-marker {{position:absolute;top:50%;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #ef777d;transform:translate(-50%,-80%);}}
@@ -3936,8 +3938,9 @@ def render_risk_stat_cards(stats: dict[str, float]) -> None:
         cards.append(
             f"<article class='sv-risk-metric-card' style='--sv-risk-accent:{accent};--sv-risk-glow:{accent}25'>"
             f"<div class='sv-risk-card-top'><div class='sv-risk-card-label'>{safe_label}</div>"
-            f"<details class='sv-risk-info-wrap'><summary class='sv-risk-info' title='Show metric definition' aria-label='Show definition for {safe_label}'>i</summary>"
-            f"<div class='sv-risk-tooltip'>{safe_help}</div></details></div>"
+            f"<span class='sv-risk-info-wrap' tabindex='0' role='img' aria-label='Definition: {safe_help}'>"
+            f"<span class='sv-risk-info-icon' aria-hidden='true'>i</span>"
+            f"<span class='sv-risk-tooltip' role='tooltip'>{safe_help}</span></span></div>"
             f"<div class='sv-risk-card-value'>{safe_display}</div>"
             f"<div class='sv-risk-card-unit'>{safe_unit}</div></article>"
         )
