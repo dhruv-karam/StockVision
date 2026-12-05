@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.21"
+APP_VERSION = "4.34.22"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -443,6 +443,194 @@ _INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(P
 _INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
 sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Dedicated filter bottom sheet matching the supplied mobile trading-app reference.
+_WATCH_FILTER_SHEET_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;background:transparent;color:#f0f3f8;overflow:hidden}
+.sheet{width:100%;height:620px;min-height:620px;background:#0e1119;color:#f0f3f8;padding:16px 28px 18px;display:flex;flex-direction:column}
+.close-row{height:40px;display:flex;align-items:flex-start;justify-content:flex-end;flex:0 0 40px}
+.close{width:34px;height:34px;border:0;background:transparent;color:#dce2eb;font-size:31px;font-weight:300;line-height:1;cursor:pointer;padding:0;display:grid;place-items:center}
+.head{height:55px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex:0 0 55px}
+.title{font-size:19px;font-weight:760;letter-spacing:-.02em;color:#f1f4f8}
+.clear{border:0;background:transparent;color:#159fe8;font-size:17px;font-weight:650;cursor:pointer;padding:7px 0}
+.exchange-row{display:flex;align-items:center;gap:13px;flex-wrap:wrap;min-height:54px;padding:3px 0 8px}
+.pill{height:50px;min-width:108px;padding:0 18px;border:1.5px solid #159fe8;border-radius:28px;background:transparent;color:#f0f4f8;font-size:16px;font-weight:580;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s}
+.pill.active{border-color:#159fe8;background:rgba(8,157,226,.10);color:#fff}
+.pill:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}
+.sort-head{height:74px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 74px;margin-top:6px}
+.sort-title{font-size:17px;font-weight:650;color:#f1f4f8}
+.default-pill{min-width:128px;height:54px;border:1.5px solid #159fe8;border-radius:28px;background:transparent;color:#f2f5fa;font-size:16px;font-weight:600;padding:0 18px;cursor:pointer}
+.default-pill.active{background:rgba(8,157,226,.10);border-color:#159fe8}
+.sort-list{display:flex;flex-direction:column;flex:1;min-height:0}
+.sort-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:84px;border-bottom:1px solid rgba(145,160,180,.20)}
+.sort-label{font-size:16px;font-weight:550;color:#e6ebf2;white-space:nowrap}
+.choices{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+.choice{height:51px;min-width:128px;padding:0 16px;border:1.5px solid #159fe8;border-radius:28px;background:transparent;color:#f2f5fa;font-size:15px;font-weight:560;white-space:nowrap;cursor:pointer}
+.choice.active{background:#079de0;border-color:#079de0;color:#fff}
+.choice:focus-visible,.default-pill:focus-visible,.clear:focus-visible,.close:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}
+@media(max-width:760px){
+ .sheet{padding-left:28px;padding-right:28px}
+ .sort-row{grid-template-columns:minmax(0,1fr) auto;gap:7px}
+ .choices{gap:8px}
+ .choice{min-width:0;padding:0 14px;font-size:14px}
+}
+@media(max-width:560px){
+ .sheet{padding-left:20px;padding-right:20px}
+ .exchange-row{gap:9px}
+ .pill{min-width:0;height:44px;padding:0 18px;font-size:15px}
+ .sort-head{height:68px;flex-basis:68px}
+ .default-pill{height:46px;min-width:108px}
+ .sort-row{min-height:80px}
+ .sort-label{font-size:14px}
+ .choice{height:44px;padding:0 10px;font-size:12px}
+ .choices{gap:6px}
+}
+@media(max-width:380px){
+ .sheet{padding-left:15px;padding-right:15px}
+ .choice{padding:0 7px;font-size:11px}
+ .choices{gap:4px}
+ .pill{padding:0 14px}
+}
+</style>
+</head>
+<body>
+<div class="sheet" id="sheet">
+  <div class="close-row"><button class="close" id="close" aria-label="Close filters">×</button></div>
+  <div class="head">
+    <div class="title">Filters</div>
+    <button class="clear" id="clear">Clear</button>
+  </div>
+  <div class="exchange-row" id="exchanges"></div>
+  <div class="sort-head">
+    <div class="sort-title">Sort by</div>
+    <button class="default-pill" id="defaultSort">Default</button>
+  </div>
+  <div class="sort-list" id="sortRows"></div>
+</div>
+<script>
+(function(){
+ const exchangeChoices=['NSE','BSE','MCX'];
+ const sortChoices=[
+   {key:'% Change',label:'% Change',low:'Low to high',high:'High to low'},
+   {key:'Alphabetically',label:'Alphabetically',low:'A to Z',high:'Z to A'},
+   {key:'Last traded price',label:'Last Traded Price',low:'Low to high',high:'High to low'}
+ ];
+ const root=document.getElementById('sheet');
+ const exchangesNode=document.getElementById('exchanges');
+ const rowsNode=document.getElementById('sortRows');
+ let state={exchanges:['NSE','BSE','MCX'],sort_by:'Default',sort_direction:'Saved order'};
+ let lastArgs=null,seq=0;
+
+ function send(action,extra){
+   const eventId=String(Date.now())+'-'+(++seq);
+   window.parent.postMessage({
+     isStreamlitMessage:true,
+     type:'streamlit:setComponentValue',
+     value:Object.assign({action:action,event_id:eventId},extra||{}),
+     dataType:'json'
+   },'*');
+ }
+ function frameHeight(){
+   const h=Math.ceil(root.getBoundingClientRect().height+2);
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:h},'*');
+ }
+ function exchangeButton(name){
+   const button=document.createElement('button');
+   button.type='button';
+   button.className='pill'+(state.exchanges.includes(name)?' active':'');
+   button.textContent=name;
+   button.setAttribute('aria-pressed',state.exchanges.includes(name)?'true':'false');
+   button.addEventListener('click',()=>{
+     const next=new Set(state.exchanges);
+     if(next.has(name))next.delete(name);else next.add(name);
+     state.exchanges=exchangeChoices.filter(x=>next.has(x));
+     render();
+     send('update',state);
+   });
+   return button;
+ }
+ function render(){
+   exchangesNode.innerHTML='';
+   exchangeChoices.forEach(name=>exchangesNode.appendChild(exchangeButton(name)));
+   const defaultButton=document.getElementById('defaultSort');
+   defaultButton.classList.toggle('active',state.sort_by==='Default');
+   defaultButton.setAttribute('aria-pressed',state.sort_by==='Default'?'true':'false');
+   defaultButton.onclick=()=>{
+     state.sort_by='Default';
+     state.sort_direction='Saved order';
+     render();
+     send('update',state);
+   };
+   rowsNode.innerHTML='';
+   sortChoices.forEach(option=>{
+     const row=document.createElement('div');row.className='sort-row';
+     const label=document.createElement('div');label.className='sort-label';label.textContent=option.label;
+     const choices=document.createElement('div');choices.className='choices';
+     const low=document.createElement('button');low.type='button';low.className='choice';
+     low.textContent=option.low;
+     const high=document.createElement('button');high.type='button';high.className='choice';
+     high.textContent=option.high;
+     const activeForRow=state.sort_by===option.key;
+     const lowActive=activeForRow&&(state.sort_direction=== 'Low to high'||state.sort_direction==='A to Z');
+     const highActive=activeForRow&&(state.sort_direction==='High to low'||state.sort_direction==='Z to A');
+     low.classList.toggle('active',lowActive);high.classList.toggle('active',highActive);
+     low.setAttribute('aria-pressed',lowActive?'true':'false');
+     high.setAttribute('aria-pressed',highActive?'true':'false');
+     low.addEventListener('click',()=>{
+       state.sort_by=option.key;
+       state.sort_direction=option.low;
+       render();send('update',state);
+     });
+     high.addEventListener('click',()=>{
+       state.sort_by=option.key;
+       state.sort_direction=option.high;
+       render();send('update',state);
+     });
+     choices.append(low,high);row.append(label,choices);rowsNode.appendChild(row);
+   });
+   requestAnimationFrame(frameHeight);
+ }
+ document.getElementById('close').addEventListener('click',()=>send('close'));
+ document.getElementById('clear').addEventListener('click',()=>{
+   state={exchanges:exchangeChoices.slice(),sort_by:'Default',sort_direction:'Saved order'};
+   render();send('clear',state);
+ });
+ window.addEventListener('message',event=>{
+   const data=event.data||{};
+   if(data.type!=='streamlit:render')return;
+   const args=data.args||{};
+   const incoming={
+     exchanges:Array.isArray(args.exchanges)?args.exchanges.slice():exchangeChoices.slice(),
+     sort_by:args.sort_by||'Default',
+     sort_direction:args.sort_direction||'Saved order'
+   };
+   const json=JSON.stringify(incoming);
+   if(json!==lastArgs){state=incoming;lastArgs=json;render();}
+   else requestAnimationFrame(frameHeight);
+ });
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
+ render();
+})();
+</script>
+</body>
+</html>"""
+_WATCH_FILTER_SHEET_DIR = Path(os.getenv(
+    "STOCKVISION_WATCH_FILTER_COMPONENT_DIR",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_watch_filter_component_v1")
+))
+_WATCH_FILTER_SHEET_DIR.mkdir(parents=True, exist_ok=True)
+(_WATCH_FILTER_SHEET_DIR / "index.html").write_text(_WATCH_FILTER_SHEET_HTML, encoding="utf-8")
+sv_watch_filter_sheet_component = components.declare_component(
+    "stockvision_watch_filter_sheet_v1",
+    path=str(_WATCH_FILTER_SHEET_DIR),
+)
 
 # Stock editor component: handle, stock details and red remove button in one row.
 _WATCH_EDIT_ROW_HTML = r"""<!doctype html><html lang="en"><head>
@@ -1285,155 +1473,72 @@ div[class*="st-key-sv_watch_add_query"] input {{min-height:2.9rem!important;bord
 div[class*="st-key-sv_watchlist_filters"] button,div[class*="st-key-sv_watchlist_edit_toggle"] button {{min-height:2.9rem!important;min-width:2.9rem!important;border-radius:13px!important;}}
 div[data-testid="stDialog"] [role="dialog"] {{border:1px solid #34465b!important;border-radius:20px!important;background:#111923!important;}}
 div[data-testid="stDialog"] [role="dialog"] h2 {{font-size:1.2rem!important;}}
-/* STOCKVISION watchlist filter dialog */
-div[data-testid="stDialog"] [role="dialog"]:has(form[data-testid="stForm"]) {{
-  background:#0e141e!important;
-  border:1px solid #26364a!important;
-  border-radius:18px!important;
-  box-shadow:0 22px 60px rgba(0,0,0,.48)!important;
-  color:#e9eff7!important;
+/* STOCKVISION mobile filter bottom sheet */
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) {{
+  position:fixed!important;
+  left:50%!important;
+  right:auto!important;
+  top:auto!important;
+  bottom:0!important;
+  transform:translateX(-50%)!important;
+  width: min(720px, 100vw)!important;
+  max-width:100vw!important;
+  max-height: min(84vh, 680px)!important;
+  margin:0!important;
+  padding:0!important;
+  overflow:hidden!important;
+  border:1px solid rgba(72,89,111,.42)!important;
+  border-bottom:0!important;
+  border-radius:24px 24px 0 0!important;
+  background:#0e1119!important;
+  box-shadow:0 -12px 38px rgba(0,0,0,.42)!important;
 }}
-div[data-testid="stDialog"] [role="dialog"] h2 {{
-  color:#e9eff7!important;
-  font-size:1.18rem!important;
-  font-weight:800!important;
-  letter-spacing:-.025em!important;
-  padding:1px 0 10px!important;
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) h2 {{
+  display:none!important;
 }}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stForm"] {{
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) [data-testid="stDialogHeader"] {{
+  display:none!important;
+}}
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) [data-testid="stDialogBody"] {{
+  padding:0!important;
+  margin:0!important;
+  overflow:hidden!important;
+}}
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) > div {{
+  padding:0!important;
+  margin:0!important;
+}}
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) div[class*="st-key-sv_watch_filter_sheet_mount"] {{
+  width:100%!important;
+  padding:0!important;
+  margin:0!important;
+  gap:0!important;
+  background:#0e1119!important;
+}}
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) iframe {{
+  display:block!important;
+  width:100%!important;
   border:0!important;
   background:transparent!important;
-  padding:0!important;
-  box-shadow:none!important;
 }}
-div[data-testid="stDialog"] [role="dialog"] .sv-filter-section-title {{
-  color:#aebdcd!important;
-  font-size:.72rem!important;
-  font-weight:800!important;
-  letter-spacing:.075em!important;
-  text-transform:uppercase!important;
-  margin:13px 0 7px!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] .sv-filter-section-title:first-child {{
-  margin-top:2px!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] .sv-filter-order-title {{
-  margin-top:14px!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stMultiSelect"],
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stSelectbox"] {{
-  margin:0!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"] > div {{
-  min-height:46px!important;
-  background:#141e2b!important;
-  border:1px solid #304257!important;
-  border-radius:10px!important;
-  box-shadow:none!important;
-  padding-top:3px!important;
-  padding-bottom:3px!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"]:hover > div {{
-  border-color:#45617a!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"]:focus-within > div {{
-  border-color:#3ac8a5!important;
-  box-shadow:0 0 0 1px rgba(58,200,165,.35)!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"] input,
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="select"] [data-testid="stSelectboxVirtualList"] {{
-  color:#e9eff7!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] {{
-  background:rgba(58,200,165,.13)!important;
-  border:1px solid rgba(58,200,165,.34)!important;
-  border-radius:7px!important;
-  color:#dff8f0!important;
-  padding:2px 6px!important;
-  margin:2px 3px 2px 0!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] span {{
-  color:#dff8f0!important;
-  font-weight:700!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] button {{
-  color:#8adfc7!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-baseweb="tag"] button:hover {{
-  background:rgba(58,200,165,.18)!important;
-  color:#fff!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] > div {{
-  display:flex!important;
-  flex-wrap:wrap!important;
-  gap:8px!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] label {{
-  display:flex!important;
-  align-items:center!important;
-  gap:7px!important;
-  background:#141e2b!important;
-  border:1px solid #304257!important;
-  border-radius:9px!important;
-  padding:8px 11px!important;
-  min-height:38px!important;
-  margin:0!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] label:has(input:checked) {{
-  background:rgba(58,200,165,.11)!important;
-  border-color:rgba(58,200,165,.62)!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stRadio"] label p {{
-  color:#dce5ef!important;
-  font-size:.79rem!important;
-  font-weight:650!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] input[type="radio"] {{
-  accent-color:#3ac8a5!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] {{
-  margin-top:5px!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button {{
-  min-height:43px!important;
-  border-radius:10px!important;
-  font-size:.82rem!important;
-  font-weight:800!important;
-  letter-spacing:.01em!important;
-  box-shadow:none!important;
-  transition:background .15s ease,border-color .15s ease,transform .15s ease!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button[kind="primary"],
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button[data-testid="stBaseButton-primary"] {{
-  background:#3ac8a5!important;
-  border:1px solid #3ac8a5!important;
-  color:#071710!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button[kind="primary"]:hover {{
-  background:#50d7b5!important;
-  border-color:#50d7b5!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button:not([kind="primary"]) {{
-  background:#141e2b!important;
-  border:1px solid #304257!important;
-  color:#c5d0de!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] [data-testid="stFormSubmitButton"] button:not([kind="primary"]):hover {{
-  background:#1b2939!important;
-  border-color:#49627a!important;
-  color:#eef4fa!important;
-}}
-div[data-testid="stDialog"] [role="dialog"] hr {{
-  border-color:#26364a!important;
-  opacity:1!important;
-  margin:12px 0!important;
-}}
-@media(max-width:680px) {{
- .sv-watch-quote {{padding:15px 5px;min-height:82px;}}
- .sv-watch-quote-main {{font-size:.95rem;}}
- .sv-watch-quote-price {{font-size:.96rem;}}
- .sv-watch-quote-change {{font-size:.74rem;}}
- div[data-testid="stDialog"] [role="dialog"] {{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;margin:0!important;border-radius:22px 22px 0 0!important;max-height:82vh!important;overflow-y:auto!important;}}
+@media(max-width:760px) {{
+  div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filter_sheet_mount"]) {{
+    position:fixed!important;
+    left:0!important;
+    right:0!important;
+    top:auto!important;
+    bottom:0!important;
+    transform:none!important;
+    width:100vw!important;
+    max-width:100vw!important;
+    max-height:84vh!important;
+    margin:0!important;
+    border-left:0!important;
+    border-right:0!important;
+    border-bottom:0!important;
+    border-radius:24px 24px 0 0!important;
+    padding-bottom:env(safe-area-inset-bottom)!important;
+  }}
 }}
 .sv-search-top {{margin-bottom:12px;}}
 .sv-market-index-title {{font-size:1.9rem;font-weight:800;letter-spacing:-.045em;color:var(--sv-text);line-height:1.15;padding-top:2px;}}
@@ -8188,58 +8293,70 @@ elif page == "Watchlist & Alerts":
                 st.session_state["sv_watch_filter_open"] = True
 
             if st.session_state.get("sv_watch_filter_open", False):
-                @st.dialog("Filters", width="small")
+                @st.dialog(" ", width="large")
                 def _watchlist_filters_dialog():
-                    current_exchanges = st.session_state.get("sv_watch_exchange_filter", ["NSE", "BSE", "MCX"])
+                    current_exchanges = st.session_state.get(
+                        "sv_watch_exchange_filter", ["NSE", "BSE", "MCX"]
+                    )
                     current_sort = st.session_state.get("sv_watch_sort_by", "Default")
-                    current_direction = st.session_state.get("sv_watch_sort_direction", "Saved order")
-                    with st.form("sv_watchlist_filters_form"):
-                        st.markdown("<div class='sv-filter-section-title'>Exchanges</div>", unsafe_allow_html=True)
-                        selected_exchanges = st.multiselect(
-                            "Exchanges",
-                            ["NSE", "BSE", "MCX"],
-                            default=current_exchanges,
-                            label_visibility="collapsed",
+                    current_direction = st.session_state.get(
+                        "sv_watch_sort_direction", "Saved order"
+                    )
+
+                    with st.container(key="sv_watch_filter_sheet_mount"):
+                        filter_event = sv_watch_filter_sheet_component(
+                            exchanges=current_exchanges,
+                            sort_by=current_sort,
+                            sort_direction=current_direction,
+                            key="sv_watch_filter_sheet_component",
+                            default=None,
                         )
-                        st.markdown("<div class='sv-filter-section-title'>Sort by</div>", unsafe_allow_html=True)
-                        selected_sort = st.selectbox(
-                            "Sort by",
-                            ["Default", "% Change", "Alphabetically", "Last traded price"],
-                            index=["Default", "% Change", "Alphabetically", "Last traded price"].index(current_sort),
-                            label_visibility="collapsed",
-                        )
-                        direction_options = {
-                            "Default": ["Saved order"],
-                            "% Change": ["Low to high", "High to low"],
-                            "Alphabetically": ["A to Z", "Z to A"],
-                            "Last traded price": ["Low to high", "High to low"],
-                        }[selected_sort]
-                        if current_direction not in direction_options:
-                            current_direction = direction_options[0]
-                        st.markdown("<div class='sv-filter-section-title sv-filter-order-title'>Order</div>", unsafe_allow_html=True)
-                        selected_direction = st.radio(
-                            "Order",
-                            direction_options,
-                            horizontal=True,
-                            index=direction_options.index(current_direction),
-                        )
-                        clear_col, apply_col = st.columns(2)
-                        with clear_col:
-                            clear_clicked = st.form_submit_button("Clear", width="stretch")
-                        with apply_col:
-                            apply_clicked = st.form_submit_button("Apply", type="primary", width="stretch")
-                    if clear_clicked:
-                        st.session_state["sv_watch_exchange_filter"] = ["NSE", "BSE", "MCX"]
-                        st.session_state["sv_watch_sort_by"] = "Default"
-                        st.session_state["sv_watch_sort_direction"] = "Saved order"
-                        st.session_state["sv_watch_filter_open"] = False
-                        st.rerun()
-                    if apply_clicked:
-                        st.session_state["sv_watch_exchange_filter"] = selected_exchanges
-                        st.session_state["sv_watch_sort_by"] = selected_sort
-                        st.session_state["sv_watch_sort_direction"] = selected_direction
-                        st.session_state["sv_watch_filter_open"] = False
-                        st.rerun()
+
+                    if isinstance(filter_event, dict):
+                        event_id = str(filter_event.get("event_id") or "")
+                        event_state_key = "sv_watch_filter_last_event"
+                        if event_id and st.session_state.get(event_state_key) != event_id:
+                            st.session_state[event_state_key] = event_id
+                            action = str(filter_event.get("action") or "")
+
+                            if action == "close":
+                                st.session_state["sv_watch_filter_open"] = False
+                                st.rerun()
+                            elif action == "clear":
+                                st.session_state["sv_watch_exchange_filter"] = [
+                                    "NSE", "BSE", "MCX"
+                                ]
+                                st.session_state["sv_watch_sort_by"] = "Default"
+                                st.session_state["sv_watch_sort_direction"] = "Saved order"
+                                st.rerun()
+                            elif action == "update":
+                                allowed_exchanges = {"NSE", "BSE", "MCX"}
+                                incoming_exchanges = filter_event.get("exchanges", [])
+                                st.session_state["sv_watch_exchange_filter"] = [
+                                    name for name in ["NSE", "BSE", "MCX"]
+                                    if name in incoming_exchanges and name in allowed_exchanges
+                                ]
+
+                                allowed_sorts = {
+                                    "Default", "% Change", "Alphabetically",
+                                    "Last traded price",
+                                }
+                                incoming_sort = str(filter_event.get("sort_by") or "Default")
+                                if incoming_sort not in allowed_sorts:
+                                    incoming_sort = "Default"
+                                allowed_directions = {
+                                    "Saved order", "Low to high", "High to low",
+                                    "A to Z", "Z to A",
+                                }
+                                incoming_direction = str(
+                                    filter_event.get("sort_direction") or "Saved order"
+                                )
+                                if incoming_direction not in allowed_directions:
+                                    incoming_direction = "Saved order"
+                                st.session_state["sv_watch_sort_by"] = incoming_sort
+                                st.session_state["sv_watch_sort_direction"] = incoming_direction
+                                st.rerun()
+
                 _watchlist_filters_dialog()
 
 
