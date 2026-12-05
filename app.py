@@ -24,6 +24,12 @@ import plotly.graph_objects as go
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 import streamlit.components.v1 as components
+try:
+    from streamlit_sortables import sort_items as sv_sort_items
+    SV_SORTABLES_AVAILABLE = True
+except ImportError:
+    sv_sort_items = None
+    SV_SORTABLES_AVAILABLE = False
 import yfinance as yf
 from plotly.subplots import make_subplots
 import ml_model
@@ -45,8 +51,76 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.0"
+APP_VERSION = "4.34.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
+
+SORTABLE_WATCHLIST_STYLE = """
+.sortable-component {
+    width: 100%;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    font-family: inherit !important;
+}
+.sortable-container {
+    width: 100%;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+}
+.sortable-container-body {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 0 !important;
+    background: transparent !important;
+    padding: 0 !important;
+}
+.sortable-item, .sortable-item:hover {
+    position: relative !important;
+    display: flex !important;
+    align-items: center !important;
+    width: 100% !important;
+    min-height: 62px !important;
+    box-sizing: border-box !important;
+    padding: 13px 12px 13px 43px !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-bottom: 1px solid rgba(140,158,180,.20) !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: #e9eff7 !important;
+    box-shadow: none !important;
+    font-size: 14px !important;
+    font-weight: 650 !important;
+    line-height: 1.45 !important;
+    white-space: pre-line !important;
+    overflow-wrap: anywhere !important;
+    cursor: grab !important;
+}
+.sortable-item::before {
+    content: "⠿";
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #8292a6;
+    font-size: 24px;
+    line-height: 1;
+    letter-spacing: -4px;
+    cursor: grab;
+}
+.sortable-item:active {
+    cursor: grabbing !important;
+    background: rgba(54,145,190,.10) !important;
+}
+.sortable-item:hover {
+    background: rgba(120,151,184,.07) !important;
+}
+"""
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
 
@@ -957,6 +1031,54 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-watch-edit-symbol {{font-size:.96rem;font-weight:650;color:var(--sv-text);}}
 .sv-watch-edit-exchange {{font-size:.74rem;color:#8592a4;margin-top:6px;}}
 .sv-watch-tool-btn button {{min-height:2.55rem!important;min-width:2.55rem!important;border-radius:12px!important;padding:0 .55rem!important;font-weight:800!important;}}
+.sv-watch-toolbar {{display:grid;grid-template-columns:minmax(0,1fr) 48px 48px;gap:9px;align-items:center;margin:8px 0 13px;}}
+.sv-watch-toolbar button {{height:46px!important;min-height:46px!important;border-radius:13px!important;}}
+.sv-watchlist-meta {{font-size:.68rem;color:#8291a4;margin:2px 0 9px;}}
+.sv-watch-quote {{padding:15px 8px;min-height:84px;}}
+.sv-watch-quote-main {{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:.97rem;font-weight:750;}}
+.sv-watch-badge {{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;background:#554c2c;color:#f4dfa0;font-size:.63rem;font-weight:850;letter-spacing:.025em;line-height:1.5;}}
+.sv-watch-quote-exchange {{font-size:.75rem;color:#7f8b9c;margin-top:7px;}}
+.sv-watch-quote-price {{font-size:1rem;font-weight:700;}}
+.sv-watch-quote-change {{font-size:.78rem;font-weight:650;}}
+.sv-watch-page-title {{font-size:1.28rem;font-weight:850;letter-spacing:-.035em;color:var(--sv-text);margin:2px 0 13px;}}
+.sv-watch-screen-header {{display:flex;align-items:center;gap:13px;margin:4px 0 20px;}}
+.sv-watch-screen-header button {{width:42px!important;height:42px!important;min-height:42px!important;border-radius:50%!important;}}
+.sv-watch-screen-title {{font-size:1.25rem;font-weight:800;color:var(--sv-text);letter-spacing:-.025em;}}
+.sv-watch-list-namebar {{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 4px 16px;border-bottom:1px solid rgba(140,158,180,.20);margin-bottom:8px;}}
+.sv-watch-list-name {{font-size:1.05rem;font-weight:650;color:var(--sv-text);}}
+.sv-watch-list-namebar button {{height:40px!important;min-height:40px!important;width:42px!important;min-width:42px!important;border-radius:11px!important;}}
+.sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_edit_remove_"] button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_edit_remove_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
+div[class*="st-key-sv_watch_manager_delete_"],div[class*="st-key-sv_watch_edit_remove_"] {{padding-top:1px!important;}}
+.sv-watch-delete-column button:hover {{background:#ff6974!important;color:#210d12!important;}}
+.sv-watch-sort-note {{font-size:.69rem;color:#8391a4;margin:4px 0 11px;}}
+.sv-watch-new-list-row {{display:flex;align-items:center;gap:10px;padding:15px 6px;margin-top:10px;color:#9aa8b8;font-weight:700;}}
+.sv-watch-new-list-row button {{border:0!important;background:transparent!important;color:#93a3b6!important;min-height:44px!important;padding:0 8px!important;}}
+.sv-watch-edit-save button {{position:sticky!important;bottom:8px!important;width:100%!important;min-height:54px!important;border-radius:18px!important;font-size:1rem!important;font-weight:850!important;box-shadow:0 -5px 20px rgba(6,10,17,.38)!important;}}
+.sv-watch-remove-selected button {{background:#ed5965!important;color:#210d12!important;border:0!important;}}
+div[class*="st-key-sv_watch_stock_open"] button {{width:auto!important;min-height:unset!important;padding:0!important;border:0!important;background:transparent!important;color:#e9eff7!important;font-size:.97rem!important;font-weight:750!important;justify-content:flex-start!important;text-align:left!important;box-shadow:none!important;}}
+div[class*="st-key-sv_watch_stock_open"] button:hover {{color:#59c6f4!important;background:transparent!important;}}
+div[class*="st-key-sv_watch_stock_open"] button p {{font-weight:750!important;}}
+div[class*="st-key-sv_watch_manage_open"] button {{border-radius:12px!important;}}
+div[class*="st-key-sv_watch_filter_open"] button {{border-radius:12px!important;}}
+div[class*="st-key-sv_watch_edit_open"] button {{border-radius:12px!important;}}
+div[data-testid="stDialog"] [role="dialog"] {{border:1px solid #34465b!important;border-radius:20px!important;background:#111923!important;}}
+div[data-testid="stDialog"] [role="dialog"] h2 {{font-size:1.2rem!important;}}
+@media(max-width:680px) {{
+ .sv-watch-toolbar {{grid-template-columns:minmax(0,1fr) 44px 44px;gap:7px;}}
+ .sv-watch-quote {{padding:14px 4px;min-height:82px;}}
+ .sv-watch-quote-main {{font-size:.94rem;}}
+ .sv-watch-quote-price {{font-size:.95rem;}}
+ .sv-watch-quote-change {{font-size:.72rem;}}
+ .sv-watch-page-title {{font-size:1.2rem;}}
+ .sv-watch-screen-title {{font-size:1.15rem;}}
+ .sv-watch-delete-column button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;}}
+ div[class*="st-key-sv_watch_edit_save"] {{position:sticky!important;bottom:5px!important;z-index:80!important;background:linear-gradient(180deg,rgba(9,13,21,0),rgba(9,13,21,.96) 22%)!important;padding:9px 0 3px!important;}}
+div[class*="st-key-sv_watch_edit_save"] button {{width:100%!important;min-height:54px!important;border-radius:18px!important;font-size:1rem!important;font-weight:850!important;box-shadow:0 -5px 20px rgba(6,10,17,.38)!important;}}
+div[class*="st-key-sv_watch_manage_new_form"] {{border-top:1px solid rgba(140,158,180,.20)!important;padding-top:12px!important;margin-top:12px!important;}}
+ div[data-testid="stDialog"] [role="dialog"] {{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;margin:0!important;border-radius:22px 22px 0 0!important;max-height:82vh!important;overflow-y:auto!important;}}
+}}
 div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div {{display:flex!important;flex-wrap:nowrap!important;gap:7px!important;overflow-x:auto!important;max-width:100%!important;padding:2px 0 8px!important;scrollbar-width:thin!important;}}
 div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{flex:0 0 auto!important;border:1px solid #344457!important;border-radius:22px!important;background:#151f2c!important;padding:8px 15px!important;min-height:38px!important;}}
 div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked) {{background:#123a4a!important;border-color:#159fe0!important;color:#65c8f5!important;}}
@@ -7029,7 +7151,6 @@ elif page == "Watchlist & Alerts":
     with watch_tab:
         names = db_get_watchlist_names()
         if not names:
-            st.info("No watchlists exist. Create your first watchlist below.")
             names = ["Watchlist 1"]
 
         selected_name = st.session_state.get(
@@ -7042,59 +7163,146 @@ elif page == "Watchlist & Alerts":
         if st.session_state.get("sv_watchlist_selected_name") not in names:
             st.session_state["sv_watchlist_selected_name"] = selected_name
 
-        # --- Manage watchlists screen ---
+        def _watchlist_label(name: str) -> str:
+            if name == "Watchlist 1" and "My portfolio" not in names:
+                return "My portfolio"
+            return name
+
+        def _watch_open_stock(symbol: str) -> None:
+            st.session_state.sv_global_symbol = symbol.replace(".NS", "").replace(".BO", "")
+            st.session_state.sv_page = "Explore Stocks"
+            st.session_state.sv_primary_tab = "Stocks"
+            st.rerun()
+
+        def _watch_contract_parts(label: str, symbol: str) -> tuple[str, list[str]]:
+            """Split a derivative label into a clean name plus FUT/expiry badges."""
+            source = f"{label} {symbol}".upper()
+            month_pattern = r"JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC"
+            expiry_match = re.search(
+                rf"(?<!\d)(\d{{1,2}})[\s-]?({month_pattern})[\s-]?(\d{{2,4}})(?!\d)",
+                source,
+            )
+            badges: list[str] = []
+            if re.search(r"\bFUT(?:URE)?\b|FUT$", source):
+                badges.append("FUT")
+            if re.search(r"\b(CE|PE)\b", source):
+                option_match = re.search(r"\b(CE|PE)\b", source)
+                if option_match:
+                    badges.append(option_match.group(1))
+            if expiry_match:
+                day, month, year = expiry_match.groups()
+                badges.append(f"{int(day):02d} {month} {year[-2:]}")
+            clean = re.sub(r"\bFUT(?:URE)?\b", "", label, flags=re.I)
+            clean = re.sub(r"\b(CE|PE)\b", "", clean, flags=re.I)
+            clean = re.sub(
+                rf"(?<!\d)\d{{1,2}}[\s-]?({month_pattern})[\s-]?\d{{2,4}}(?!\d)",
+                "",
+                clean,
+                flags=re.I,
+            )
+            clean = re.sub(r"\s+", " ", clean).strip(" -|")
+            if not clean:
+                clean = re.sub(r"\.(NS|BO|MCX)$", "", symbol, flags=re.I)
+            return clean or symbol, badges
+
+        def _watch_quote_row(row: dict[str, Any]) -> None:
+            left_col, right_col = st.columns([1.55, 1.0], gap="small", vertical_alignment="center")
+            with left_col:
+                if st.button(
+                    row["instrument"],
+                    key=f"sv_watch_stock_open_{_slug(row['symbol'])}",
+                    type="secondary",
+                    help="Open stock research",
+                ):
+                    _watch_open_stock(row["symbol"])
+                badges_html = "".join(
+                    f"<span class='sv-watch-badge'>{html_escape(tag)}</span>"
+                    for tag in row["badges"]
+                )
+                st.markdown(
+                    f"<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:-2px'>{badges_html}</div>"
+                    f"<div class='sv-watch-quote-exchange'>{html_escape(row['exchange'])}</div>",
+                    unsafe_allow_html=True,
+                )
+            with right_col:
+                color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["red"]
+                st.markdown(
+                    f"<div class='sv-watch-quote-price'>{inr(row['last'])}</div>"
+                    f"<div class='sv-watch-quote-change' style='color:{color}'>"
+                    f"{inr(row['delta'])} ({pct(row['change'])})</div>",
+                    unsafe_allow_html=True,
+                )
+            st.markdown("<div style='border-bottom:1px solid rgba(140,158,180,.18);margin:0 0 2px'></div>", unsafe_allow_html=True)
+
+        # Full-screen manager view.
         if st.session_state.get("sv_watch_manage_screen", False):
             close_col, title_col = st.columns([.55, 5], vertical_alignment="center")
             with close_col:
-                if st.button("✕", key="sv_watch_manage_close", help="Back to watchlist"):
+                if st.button("×", key="sv_watch_manage_close", help="Back to watchlist"):
                     st.session_state["sv_watch_manage_screen"] = False
                     st.rerun()
             with title_col:
-                st.markdown("<div class='sv-watch-manager-title'>Manage watchlists</div>", unsafe_allow_html=True)
-                st.caption(f"{len(names)} of 20 lists")
+                st.markdown("<div class='sv-watch-screen-title'>Manage watchlists</div>", unsafe_allow_html=True)
 
-            pending_delete = st.session_state.get("sv_watch_delete_confirm")
-            for list_index, list_name in enumerate(names):
-                list_count = len(db_get_watchlist(list_name))
-                up_col, down_col, name_col, count_col, delete_col = st.columns([.48, .48, 4.2, 1.0, .62], vertical_alignment="center")
-                with up_col:
-                    if st.button("↑", key=f"sv_watch_list_up_{list_index}", disabled=list_index == 0, help="Move up"):
-                        reordered = names.copy()
-                        reordered[list_index - 1], reordered[list_index] = reordered[list_index], reordered[list_index - 1]
-                        db_reorder_watchlists(reordered)
-                        st.rerun()
-                with down_col:
-                    if st.button("↓", key=f"sv_watch_list_down_{list_index}", disabled=list_index == len(names) - 1, help="Move down"):
-                        reordered = names.copy()
-                        reordered[list_index + 1], reordered[list_index] = reordered[list_index], reordered[list_index + 1]
-                        db_reorder_watchlists(reordered)
-                        st.rerun()
-                with name_col:
+            st.markdown(
+                f"<div class='sv-watchlist-meta'>{len(names)} of 20 watchlists</div>",
+                unsafe_allow_html=True,
+            )
+
+            if SV_SORTABLES_AVAILABLE:
+                sorter_col, delete_col = st.columns([10, .78], gap="small", vertical_alignment="top")
+                display_to_name = {_watchlist_label(name): name for name in names}
+                manager_component_key = (
+                    "sv_watch_manager_sorter_"
+                    + hashlib.md5("\\x1f".join(names).encode("utf-8")).hexdigest()[:10]
+                )
+                with sorter_col:
+                    sorted_display_names = sv_sort_items(
+                        list(display_to_name.keys()),
+                        direction="vertical",
+                        custom_style=SORTABLE_WATCHLIST_STYLE,
+                        key=manager_component_key,
+                    )
+                    sorted_display_names = sorted_display_names or list(display_to_name.keys())
+                with delete_col:
+                    st.markdown("<div style='height:2px'></div>", unsafe_allow_html=True)
+                    for list_index, display_name in enumerate(sorted_display_names):
+                        with st.container(key=f"sv_watch_manager_delete_{list_index}"):
+                            if st.button(
+                                "×",
+                                key=f"sv_watch_manager_delete_button_{list_index}",
+                                help=f"Delete {display_name}",
+                            ):
+                                st.session_state["sv_watch_delete_confirm"] = display_to_name[display_name]
+                                st.rerun()
+
+                reordered_names = [display_to_name[label] for label in sorted_display_names if label in display_to_name]
+                if reordered_names != names:
+                    db_reorder_watchlists(reordered_names)
+                    names = list(reordered_names)
+            else:
+                st.info("Drag-to-reorder is ready once the sortable component is installed. Add `streamlit-sortables==0.3.1` to your app requirements.")
+                for list_name in names:
                     st.markdown(
-                        f"<div class='sv-watch-manager-name'>☰ &nbsp; {html_escape(list_name)}</div>"
-                        f"<div class='sv-watch-manager-sub'>{list_count} / 50 stocks</div>",
+                        f"<div class='sv-watch-manager-row'><span style='color:#8190a3;font-size:22px'>⠿</span>"
+                        f"<span class='sv-watch-manager-name'>{html_escape(_watchlist_label(list_name))}</span></div>",
                         unsafe_allow_html=True,
                     )
-                with count_col:
-                    if st.button("Open", key=f"sv_watch_list_open_{list_index}"):
-                        st.session_state["sv_selected_watchlist"] = list_name
-                        st.session_state["sv_watchlist_selected_name"] = list_name
-                        st.session_state["sv_watch_manage_screen"] = False
-                        st.session_state["sv_watch_edit_mode"] = False
-                        st.rerun()
-                with delete_col:
-                    if st.button("×", key=f"sv_watch_list_delete_{list_index}", help="Delete this list"):
-                        st.session_state["sv_watch_delete_confirm"] = list_name
-                        st.rerun()
+                delete_list = st.selectbox("Select a watchlist to delete", names, key="sv_watch_manage_delete_select")
+                if st.button("Delete selected watchlist", key="sv_watch_manage_delete_fallback", type="secondary"):
+                    st.session_state["sv_watch_delete_confirm"] = delete_list
+                    st.rerun()
 
-                if pending_delete == list_name:
-                    confirm_col, cancel_col, warn_col = st.columns([1, 1, 4])
-                    with warn_col:
-                        st.caption(f"Delete “{list_name}”?")
+            pending_delete = st.session_state.get("sv_watch_delete_confirm")
+            if pending_delete:
+                @st.dialog("Delete watchlist?", width="small")
+                def _confirm_watchlist_delete():
+                    st.write(f"Delete **{pending_delete}** and its saved stocks?")
+                    confirm_col, cancel_col = st.columns(2)
                     with confirm_col:
-                        if st.button("Delete", key=f"sv_watch_list_confirm_{list_index}", type="primary"):
+                        if st.button("Delete", key="sv_watch_delete_confirm_button", type="primary", width="stretch"):
                             try:
-                                db_delete_watchlist(list_name)
+                                db_delete_watchlist(pending_delete)
                                 remaining = db_get_watchlist_names()
                                 st.session_state["sv_selected_watchlist"] = remaining[0]
                                 st.session_state["sv_watchlist_selected_name"] = remaining[0]
@@ -7103,35 +7311,163 @@ elif page == "Watchlist & Alerts":
                             except ValueError as exc:
                                 st.error(str(exc))
                     with cancel_col:
-                        if st.button("Cancel", key=f"sv_watch_list_cancel_{list_index}"):
+                        if st.button("Cancel", key="sv_watch_delete_cancel_button", width="stretch"):
                             st.session_state["sv_watch_delete_confirm"] = None
                             st.rerun()
+                _confirm_watchlist_delete()
 
-            st.markdown("---")
-            st.markdown("**New watchlist**")
-            create_col, create_btn_col = st.columns([4, 1], vertical_alignment="bottom")
-            with create_col:
-                new_watchlist_name = st.text_input(
-                    "Watchlist name", placeholder="e.g. Gold & Silver", key="sv_watch_manage_new_name",
-                    label_visibility="collapsed",
+            with st.form("sv_watch_manage_new_form", clear_on_submit=True):
+                new_name_col, new_button_col = st.columns([4.8, 1.1], vertical_alignment="center")
+                with new_name_col:
+                    new_watchlist_name = st.text_input(
+                        "New list", placeholder="New list name", label_visibility="collapsed",
+                        key="sv_watch_manage_new_name",
+                    )
+                with new_button_col:
+                    create_new_list = st.form_submit_button("＋ New list", type="secondary", width="stretch")
+            if create_new_list:
+                try:
+                    db_create_watchlist(new_watchlist_name)
+                    clean_new_name = new_watchlist_name.strip()
+                    st.session_state["sv_selected_watchlist"] = clean_new_name
+                    st.session_state["sv_watchlist_selected_name"] = clean_new_name
+                    st.session_state["sv_watch_manage_screen"] = False
+                    st.toast("Watchlist created.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+
+        # Full-screen editor matching the reference's grab-handle + remove rows.
+        elif st.session_state.get("sv_watch_edit_screen", False):
+            back_col, title_col = st.columns([.55, 5], vertical_alignment="center")
+            with back_col:
+                if st.button("×", key="sv_watch_edit_close", help="Cancel editing"):
+                    edit_key = f"sv_watch_edit_order_{_slug(selected_name)}"
+                    revision_key = f"sv_watch_edit_revision_{_slug(selected_name)}"
+                    st.session_state.pop(edit_key, None)
+                    st.session_state.pop(revision_key, None)
+                    st.session_state["sv_watch_edit_screen"] = False
+                    st.rerun()
+            with title_col:
+                st.markdown("<div class='sv-watch-screen-title'>Edit watchlist</div>", unsafe_allow_html=True)
+
+            list_name_col, pencil_col = st.columns([5, .55], vertical_alignment="center")
+            with list_name_col:
+                st.markdown(
+                    f"<div class='sv-watch-list-name'>{html_escape(_watchlist_label(selected_name))}</div>",
+                    unsafe_allow_html=True,
                 )
-            with create_btn_col:
-                if st.button("＋ Add", key="sv_watch_manage_create", type="primary", width="stretch"):
+            with pencil_col:
+                if st.button("✎", key="sv_watch_rename_open", help="Rename watchlist"):
+                    st.session_state["sv_watch_rename_active"] = not st.session_state.get("sv_watch_rename_active", False)
+                    st.rerun()
+
+            if st.session_state.get("sv_watch_rename_active", False):
+                with st.form("sv_watch_rename_form"):
+                    rename_value = st.text_input("Watchlist name", value=selected_name, key="sv_watch_rename_value")
+                    save_rename, cancel_rename = st.columns(2)
+                    with save_rename:
+                        rename_submitted = st.form_submit_button("Save name", type="primary", width="stretch")
+                    with cancel_rename:
+                        rename_cancelled = st.form_submit_button("Cancel", width="stretch")
+                if rename_submitted:
                     try:
-                        db_create_watchlist(new_watchlist_name)
-                        st.session_state["sv_selected_watchlist"] = new_watchlist_name.strip()
-                        st.session_state["sv_watchlist_selected_name"] = new_watchlist_name.strip()
-                        st.session_state["sv_watch_manage_new_name"] = ""
-                        st.session_state["sv_watch_manage_screen"] = False
-                        st.toast("Watchlist created.")
+                        db_rename_watchlist(selected_name, rename_value)
+                        clean_name = rename_value.strip()
+                        st.session_state["sv_selected_watchlist"] = clean_name
+                        st.session_state["sv_watchlist_selected_name"] = clean_name
+                        selected_name = clean_name
+                        st.session_state["sv_watch_rename_active"] = False
                         st.rerun()
                     except ValueError as exc:
                         st.error(str(exc))
-            st.caption("Use the arrows to reorder. Changes are saved automatically.")
+                if rename_cancelled:
+                    st.session_state["sv_watch_rename_active"] = False
+                    st.rerun()
 
+            edit_watch = db_get_watchlist(selected_name)
+            edit_items: list[dict[str, str]] = []
+            for _, item in edit_watch.iterrows():
+                symbol = str(item.symbol)
+                instrument, badges = _watch_contract_parts(str(item.label or symbol), symbol)
+                contract = "   ".join(badges)
+                exchange = "MCX" if "FUT" in badges else ("BSE" if symbol.upper().endswith(".BO") else "NSE")
+                display = f"{instrument}   {contract}\n{exchange}".strip()
+                if any(existing["display"] == display for existing in edit_items):
+                    display = f"{display} · {symbol}"
+                edit_items.append({"symbol": symbol, "display": display, "exchange": exchange})
+
+            edit_order_key = f"sv_watch_edit_order_{_slug(selected_name)}"
+            edit_revision_key = f"sv_watch_edit_revision_{_slug(selected_name)}"
+            current_symbols = [item["symbol"] for item in edit_items]
+            display_to_symbol = {item["display"]: item["symbol"] for item in edit_items}
+            symbol_to_display = {item["symbol"]: item["display"] for item in edit_items}
+
+            if edit_order_key not in st.session_state:
+                st.session_state[edit_order_key] = [symbol_to_display[symbol] for symbol in current_symbols]
+                st.session_state[edit_revision_key] = 0
+
+            pending_display_order = [
+                label for label in st.session_state[edit_order_key]
+                if label in display_to_symbol
+            ]
+            st.markdown("<div class='sv-watch-sort-note'>Drag the handle to reorder stocks. Remove stocks with ×.</div>", unsafe_allow_html=True)
+
+            if pending_display_order and SV_SORTABLES_AVAILABLE:
+                sort_col, remove_col = st.columns([10, .78], gap="small", vertical_alignment="top")
+                with sort_col:
+                    sorted_display_order = sv_sort_items(
+                        pending_display_order,
+                        direction="vertical",
+                        custom_style=SORTABLE_WATCHLIST_STYLE,
+                        key=f"sv_watch_stock_sorter_{_slug(selected_name)}_{st.session_state.get(edit_revision_key, 0)}",
+                    )
+                    sorted_display_order = sorted_display_order or pending_display_order
+                with remove_col:
+                    st.markdown("<div style='height:2px'></div>", unsafe_allow_html=True)
+                    for row_index, display in enumerate(sorted_display_order):
+                        with st.container(key=f"sv_watch_edit_remove_{row_index}"):
+                            if st.button("×", key=f"sv_watch_edit_remove_button_{row_index}", help="Remove stock"):
+                                st.session_state[edit_order_key] = [
+                                    label for label in sorted_display_order if label != display
+                                ]
+                                st.session_state[edit_revision_key] = int(st.session_state.get(edit_revision_key, 0)) + 1
+                                st.rerun()
+                st.session_state[edit_order_key] = list(sorted_display_order)
+            elif pending_display_order:
+                st.info("Install `streamlit-sortables==0.3.1` to drag stocks into a new order.")
+                for row_index, display in enumerate(pending_display_order):
+                    remove_col, label_col = st.columns([.7, 5], vertical_alignment="center")
+                    with remove_col:
+                        if st.button("×", key=f"sv_watch_edit_remove_fallback_{row_index}", help="Remove stock"):
+                            st.session_state[edit_order_key] = [
+                                label for label in pending_display_order if label != display
+                            ]
+                            st.rerun()
+                    with label_col:
+                        st.markdown(f"<div class='sv-watch-edit-symbol'>{html_escape(display)}</div>", unsafe_allow_html=True)
+
+            st.markdown("---")
+            with st.container(key="sv_watch_edit_save"):
+                save_edit = st.button("Save", key="sv_watch_edit_save_button", type="primary", width="stretch")
+
+            if save_edit:
+                final_display_order = st.session_state.get(edit_order_key, [])
+                final_symbols = [display_to_symbol[label] for label in final_display_order if label in display_to_symbol]
+                for symbol in current_symbols:
+                    if symbol not in final_symbols:
+                        db_remove_watch(symbol, selected_name)
+                if final_symbols:
+                    db_reorder_watchlist_items(selected_name, final_symbols)
+                st.session_state.pop(edit_order_key, None)
+                st.session_state.pop(edit_revision_key, None)
+                st.session_state["sv_watch_edit_screen"] = False
+                st.session_state["sv_watch_rename_active"] = False
+                st.toast("Watchlist saved.")
+                st.rerun()
         else:
-            # --- Horizontal watchlist chips + manager shortcut ---
-            selected_col, manage_col = st.columns([6, 1], gap="small", vertical_alignment="center")
+            # Main watchlist: horizontal tabs, search/filter/edit tools and quote rows.
+            selected_col, manage_col = st.columns([6, .72], gap="small", vertical_alignment="center")
             with selected_col:
                 with st.container(key="sv_watchlist_tabs"):
                     selected_name = st.radio(
@@ -7140,6 +7476,7 @@ elif page == "Watchlist & Alerts":
                         index=names.index(selected_name),
                         horizontal=True,
                         key="sv_watchlist_selected_name",
+                        format_func=_watchlist_label,
                         label_visibility="collapsed",
                     )
                 st.session_state["sv_selected_watchlist"] = selected_name
@@ -7151,30 +7488,34 @@ elif page == "Watchlist & Alerts":
             watch = db_get_watchlist(selected_name)
             watch_count = len(watch)
             st.markdown(
-                f"<div class='sv-watchlist-meta'>{watch_count} / 50 stocks · {len(names)} / 20 lists</div>",
+                f"<div class='sv-watchlist-meta'>{watch_count} / 50 stocks</div>",
                 unsafe_allow_html=True,
             )
 
-            # --- Search, filter and edit controls ---
-            search_col, filter_col, edit_col = st.columns([7, 1, 1], gap="small", vertical_alignment="center")
+            search_col, filter_col, edit_col = st.columns([7, .85, .85], gap="small", vertical_alignment="center")
             with search_col:
                 add_query = st.text_input(
-                    "Search & add", placeholder="⌕  Search & add", key="sv_watch_add_query",
+                    "Search & add",
+                    placeholder="⌕  Search & add",
+                    key="sv_watch_add_query",
                     label_visibility="collapsed",
                 )
             with filter_col:
-                active_exchange_count = len(st.session_state.get("sv_watch_exchange_filter", ["NSE", "BSE", "MCX"]))
-                filter_text = "☷" if active_exchange_count >= 3 else f"☷ {active_exchange_count}"
-                open_filter = st.button(filter_text, key="sv_watchlist_filters", help="Filters and sorting", width="stretch")
+                open_filter = st.button(
+                    "☷",
+                    key="sv_watch_filter_open",
+                    help="Filter and sort watchlist",
+                    width="stretch",
+                )
             with edit_col:
-                edit_mode = bool(st.session_state.get("sv_watch_edit_mode", False))
                 if st.button(
-                    "✎", key="sv_watch_edit_toggle",
-                    type="primary" if edit_mode else "secondary",
-                    help="Finish editing" if edit_mode else "Edit watchlist",
+                    "✎",
+                    key="sv_watch_edit_open",
+                    help="Edit watchlist",
                     width="stretch",
                 ):
-                    st.session_state["sv_watch_edit_mode"] = not edit_mode
+                    st.session_state["sv_watch_edit_screen"] = True
+                    st.session_state["sv_watch_rename_active"] = False
                     st.rerun()
 
             if open_filter:
@@ -7185,11 +7526,12 @@ elif page == "Watchlist & Alerts":
                 def _watchlist_filters_dialog():
                     current_exchanges = st.session_state.get("sv_watch_exchange_filter", ["NSE", "BSE", "MCX"])
                     current_sort = st.session_state.get("sv_watch_sort_by", "Default")
-                    current_direction = st.session_state.get("sv_watch_sort_direction", "Newest first")
+                    current_direction = st.session_state.get("sv_watch_sort_direction", "Saved order")
                     with st.form("sv_watchlist_filters_form"):
                         st.markdown("**Exchanges**")
                         selected_exchanges = st.multiselect(
-                            "Exchanges", ["NSE", "BSE", "MCX"],
+                            "Exchanges",
+                            ["NSE", "BSE", "MCX"],
                             default=current_exchanges,
                             label_visibility="collapsed",
                         )
@@ -7200,24 +7542,25 @@ elif page == "Watchlist & Alerts":
                             index=["Default", "% Change", "Alphabetically", "Last traded price"].index(current_sort),
                             label_visibility="collapsed",
                         )
-                        directions = {
+                        direction_options = {
                             "Default": ["Saved order"],
                             "% Change": ["Low to high", "High to low"],
                             "Alphabetically": ["A to Z", "Z to A"],
                             "Last traded price": ["Low to high", "High to low"],
-                        }
-                        options = directions[selected_sort]
-                        if current_direction not in options:
-                            current_direction = options[0]
+                        }[selected_sort]
+                        if current_direction not in direction_options:
+                            current_direction = direction_options[0]
                         selected_direction = st.radio(
-                            "Order", options, horizontal=True,
-                            index=options.index(current_direction),
+                            "Order",
+                            direction_options,
+                            horizontal=True,
+                            index=direction_options.index(current_direction),
                         )
                         clear_col, apply_col = st.columns(2)
                         with clear_col:
                             clear_clicked = st.form_submit_button("Clear", width="stretch")
                         with apply_col:
-                            apply_clicked = st.form_submit_button("Apply filters", type="primary", width="stretch")
+                            apply_clicked = st.form_submit_button("Apply", type="primary", width="stretch")
                     if clear_clicked:
                         st.session_state["sv_watch_exchange_filter"] = ["NSE", "BSE", "MCX"]
                         st.session_state["sv_watch_sort_by"] = "Default"
@@ -7225,7 +7568,7 @@ elif page == "Watchlist & Alerts":
                         st.session_state["sv_watch_filter_open"] = False
                         st.rerun()
                     if apply_clicked:
-                        st.session_state["sv_watch_exchange_filter"] = selected_exchanges or ["NSE", "BSE", "MCX"]
+                        st.session_state["sv_watch_exchange_filter"] = selected_exchanges
                         st.session_state["sv_watch_sort_by"] = selected_sort
                         st.session_state["sv_watch_sort_direction"] = selected_direction
                         st.session_state["sv_watch_filter_open"] = False
@@ -7234,15 +7577,15 @@ elif page == "Watchlist & Alerts":
 
             if add_query.strip():
                 candidates = build_live_search_options(add_query)
-                companies = [o for o in candidates if o.get("type") == "company"][:8]
+                companies = [option for option in candidates if option.get("type") == "company"][:8]
                 if companies:
-                    choice_labels = [f"{o['label']} · {o['subtitle']}" for o in companies]
-                    chosen_label = st.selectbox("Matching stocks", choice_labels, key="sv_watch_add_match")
+                    choice_labels = [f"{option['label']} · {option['subtitle']}" for option in companies]
+                    chosen_label = st.selectbox("Matches", choice_labels, key="sv_watch_add_match")
                     chosen = companies[choice_labels.index(chosen_label)]
-                    if st.button("＋ Add selected stock", key="sv_watch_add_selected", type="primary"):
+                    if st.button(f"＋ Add to {selected_name}", key="sv_watch_add_selected", type="primary"):
                         try:
                             db_add_watch(normalize_symbol(chosen["symbol"]), chosen["label"], selected_name)
-                            st.toast(f"{chosen['label']} added to {selected_name}", icon="✅")
+                            st.toast(f"{chosen['label']} added.")
                             st.rerun()
                         except ValueError as exc:
                             st.error(str(exc))
@@ -7250,77 +7593,42 @@ elif page == "Watchlist & Alerts":
                     try:
                         symbol = normalize_symbol(add_query)
                         db_add_watch(symbol, symbol.replace(".NS", "").replace(".BO", ""), selected_name)
-                        st.success("Stock added.")
+                        st.toast("Stock added.")
                         st.rerun()
                     except ValueError as exc:
                         st.error(str(exc))
 
-            # --- Watchlist rename / edit mode ---
-            if edit_mode:
-                edit_title_col, rename_col = st.columns([4, 1], vertical_alignment="center")
-                with edit_title_col:
-                    st.markdown("<div class='sv-watch-manager-title'>Edit watchlist</div>", unsafe_allow_html=True)
-                    st.markdown(
-                        f"<div class='sv-watchlist-meta'>{html_escape(selected_name)} · reorder or remove stocks</div>",
-                        unsafe_allow_html=True,
-                    )
-                with rename_col:
-                    rename_open = st.button("✎ Rename", key="sv_watch_rename_open", width="stretch")
-                if rename_open:
-                    st.session_state["sv_watch_rename_active"] = True
-                if st.session_state.get("sv_watch_rename_active", False):
-                    rename_text_col, rename_save_col, rename_cancel_col = st.columns([4, 1, 1], vertical_alignment="bottom")
-                    with rename_text_col:
-                        rename_value = st.text_input("List name", value=selected_name, key="sv_watch_rename_value")
-                    with rename_save_col:
-                        save_rename = st.button("Save", key="sv_watch_rename_save", type="primary")
-                    with rename_cancel_col:
-                        cancel_rename = st.button("×", key="sv_watch_rename_cancel")
-                    if save_rename:
-                        try:
-                            db_rename_watchlist(selected_name, rename_value)
-                            st.session_state["sv_selected_watchlist"] = rename_value.strip()
-                            st.session_state["sv_watchlist_selected_name"] = rename_value.strip()
-                            st.session_state["sv_watch_rename_active"] = False
-                            st.rerun()
-                        except ValueError as exc:
-                            st.error(str(exc))
-                    if cancel_rename:
-                        st.session_state["sv_watch_rename_active"] = False
-                        st.rerun()
-                st.markdown("<div class='sv-watch-edit-note'>Use ↑ and ↓ to change order. Changes save automatically.</div>", unsafe_allow_html=True)
-
-            # --- Load market quotes ---
+            # Quotes retain the actual saved order unless the user selects a sort.
             watch = db_get_watchlist(selected_name)
-            stock_rows = []
+            stock_rows: list[dict[str, Any]] = []
             progress = st.progress(0.0) if not watch.empty else None
-            selected_exchanges = (
-                ["NSE", "BSE", "MCX"]
-                if edit_mode
-                else st.session_state.get("sv_watch_exchange_filter", ["NSE", "BSE", "MCX"])
-            )
+            selected_exchanges = st.session_state.get("sv_watch_exchange_filter", ["NSE", "BSE", "MCX"])
             for idx, item in watch.iterrows():
                 symbol = str(item.symbol)
+                label = str(item.label or symbol)
+                instrument, badges = _watch_contract_parts(label, symbol)
                 upper_symbol = symbol.upper()
-                label_upper = str(item.label or "").upper()
                 is_mcx = (
                     upper_symbol.endswith(".MCX")
                     or upper_symbol.endswith("=F")
                     or ".MCX." in upper_symbol
-                    or " MCX" in label_upper
-                    or " FUT" in label_upper
+                    or "FUT" in upper_symbol
+                    or "FUT" in label.upper()
                 )
                 exchange = "MCX" if is_mcx else "BSE" if upper_symbol.endswith(".BO") else "NSE"
                 if exchange not in selected_exchanges:
                     continue
-                hist = get_history(symbol, "5d")
-                last = float(hist.Close.iloc[-1]) if not hist.empty else np.nan
-                prev = float(hist.Close.iloc[-2]) if len(hist) > 1 else np.nan
-                delta = last - prev if np.isfinite(last) and np.isfinite(prev) else np.nan
-                change = last / prev - 1 if np.isfinite(last) and np.isfinite(prev) and prev else np.nan
+
+                history = get_history(symbol, "5d")
+                last = float(history.Close.iloc[-1]) if not history.empty else np.nan
+                previous = float(history.Close.iloc[-2]) if len(history) > 1 else np.nan
+                delta = last - previous if np.isfinite(last) and np.isfinite(previous) else np.nan
+                change = last / previous - 1 if np.isfinite(last) and np.isfinite(previous) and previous else np.nan
                 stock_rows.append({
                     "symbol": symbol,
-                    "label": str(item.label or symbol),
+                    "label": label,
+                    "instrument": instrument,
+                    "badges": badges,
                     "last": last,
                     "delta": delta,
                     "change": change,
@@ -7332,29 +7640,31 @@ elif page == "Watchlist & Alerts":
             if progress is not None:
                 progress.empty()
 
-            sort_by = "Default" if edit_mode else st.session_state.get("sv_watch_sort_by", "Default")
-            direction = "Saved order" if edit_mode else st.session_state.get(
-                "sv_watch_sort_direction",
-                "Saved order" if sort_by == "Default" else "High to low",
-            )
+            sort_by = st.session_state.get("sv_watch_sort_by", "Default")
+            sort_direction = st.session_state.get("sv_watch_sort_direction", "Saved order")
             if sort_by == "% Change":
                 stock_rows.sort(
-                    key=lambda row: (np.nan_to_num(row["change"], nan=-999), row["label"]),
-                    reverse=direction == "High to low",
+                    key=lambda row: np.nan_to_num(row["change"], nan=-999),
+                    reverse=sort_direction == "High to low",
                 )
             elif sort_by == "Alphabetically":
-                stock_rows.sort(key=lambda row: row["label"].lower(), reverse=direction == "Z to A")
+                stock_rows.sort(key=lambda row: row["label"].lower(), reverse=sort_direction == "Z to A")
             elif sort_by == "Last traded price":
-                stock_rows.sort(key=lambda row: np.nan_to_num(row["last"], nan=-1), reverse=direction == "High to low")
-            elif direction == "Oldest first":
-                stock_rows.reverse()
+                stock_rows.sort(
+                    key=lambda row: np.nan_to_num(row["last"], nan=-1),
+                    reverse=sort_direction == "High to low",
+                )
 
             if not stock_rows:
                 st.markdown(
-                    "<div class='sv-watchlist-empty'>No stocks in this view. Add a stock or change the exchange filter.</div>",
+                    "<div class='sv-watchlist-empty'>This watchlist is empty. Search for a company or ticker above to add stocks.</div>",
                     unsafe_allow_html=True,
                 )
             else:
+                st.caption(f"{len(stock_rows)} stocks")
+                for row in stock_rows:
+                    _watch_quote_row(row)
+
                 export_rows = [
                     {
                         "Symbol": row["symbol"],
@@ -7367,65 +7677,15 @@ elif page == "Watchlist & Alerts":
                     }
                     for row in stock_rows
                 ]
-                export_col, count_col = st.columns([1, 5], vertical_alignment="center")
-                with export_col:
+                with st.popover("Export"):
                     st.download_button(
-                        "↓ CSV",
+                        "Download CSV",
                         data=pd.DataFrame(export_rows).to_csv(index=False).encode("utf-8-sig"),
                         file_name=(re.sub(r"[^A-Za-z0-9_-]+", "_", selected_name).strip("_") or "watchlist") + ".csv",
                         mime="text/csv",
                         key="sv_watchlist_download_csv",
                         help="Download this watchlist",
                     )
-                with count_col:
-                    st.caption(f"{len(stock_rows)} stocks")
-
-                for row_index, row in enumerate(stock_rows):
-                    if edit_mode:
-                        move_up_col, move_down_col, details_col, remove_col = st.columns([.48, .48, 4.4, .65], vertical_alignment="center")
-                        current_symbols = [stock["symbol"] for stock in stock_rows]
-                        with move_up_col:
-                            if st.button("↑", key=f"sv_watch_item_up_{_slug(row['symbol'])}", disabled=row_index == 0, help="Move up"):
-                                reordered = current_symbols.copy()
-                                reordered[row_index - 1], reordered[row_index] = reordered[row_index], reordered[row_index - 1]
-                                db_reorder_watchlist_items(selected_name, reordered)
-                                st.rerun()
-                        with move_down_col:
-                            if st.button("↓", key=f"sv_watch_item_down_{_slug(row['symbol'])}", disabled=row_index == len(stock_rows) - 1, help="Move down"):
-                                reordered = current_symbols.copy()
-                                reordered[row_index + 1], reordered[row_index] = reordered[row_index], reordered[row_index + 1]
-                                db_reorder_watchlist_items(selected_name, reordered)
-                                st.rerun()
-                        with details_col:
-                            st.markdown(
-                                f"<div class='sv-watch-edit-symbol'>{html_escape(row['label'])}</div>"
-                                f"<div class='sv-watch-edit-exchange'>{row['exchange']}</div>",
-                                unsafe_allow_html=True,
-                            )
-                        with remove_col:
-                            if st.button("×", key=f"sv_watch_remove_{_slug(row['symbol'])}", help="Remove stock"):
-                                db_remove_watch(row["symbol"], selected_name)
-                                st.rerun()
-                    else:
-                        details_col, open_col = st.columns([5, .65], vertical_alignment="center")
-                        with details_col:
-                            color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["red"]
-                            delta_text = inr(row["delta"])
-                            change_text = pct(row["change"])
-                            st.markdown(
-                                f"<div class='sv-watch-quote'>"
-                                f"<div><div class='sv-watch-quote-main'>{html_escape(row['label'])}</div>"
-                                f"<div class='sv-watch-quote-exchange'>{row['exchange']}</div></div>"
-                                f"<div><div class='sv-watch-quote-price'>{inr(row['last'])}</div>"
-                                f"<div class='sv-watch-quote-change' style='color:{color}'>{delta_text} ({change_text})</div></div></div>",
-                                unsafe_allow_html=True,
-                            )
-                        with open_col:
-                            if st.button("↗", key=f"sv_watch_open_{_slug(row['symbol'])}", help="Open stock research"):
-                                st.session_state.sv_global_symbol = row["symbol"].replace(".NS", "").replace(".BO", "")
-                                st.session_state.sv_page = "Explore Stocks"
-                                st.session_state.sv_primary_tab = "Stocks"
-                                st.rerun()
 
     with alert_tab:
         section("Create a threshold alert", "Checked when this page refreshes.")
