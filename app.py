@@ -957,14 +957,25 @@ div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
  background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
 }}
-/* Candlestick / Line uses two identical fixed-size controls. */
+/* Compact Candlestick / Line selector: group both labels without stretching. */
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stElementContainer"] {{
+ display:flex!important;flex:0 0 auto!important;width:max-content!important;max-width:100%!important;
+}}
 div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] {{
- width:max-content!important;max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
+ display:inline-flex!important;flex:0 0 auto!important;width:max-content!important;max-width:100%!important;
+ overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
 }}
-div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button {{
- flex:0 0 168px!important;width:168px!important;min-width:168px!important;max-width:168px!important;height:40px!important;min-height:40px!important;white-space:nowrap!important;
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] > div {{
+ display:flex!important;flex:0 0 auto!important;flex-wrap:nowrap!important;width:max-content!important;min-width:0!important;
 }}
-div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button,
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] [role="radio"] {{
+ box-sizing:border-box!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;
+ flex:0 0 auto!important;width:auto!important;min-width:0!important;max-width:none!important;
+ height:40px!important;min-height:40px!important;padding:0 20px!important;white-space:nowrap!important;
+}}
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
  background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
 }}
 [data-testid="stPlotlyChart"] {{
@@ -2850,9 +2861,10 @@ def segmented_choice(label: str, options: list[str], default: str, key: str) -> 
     segmented = getattr(st, "segmented_control", None)
     if callable(segmented):
         try:
+            # Keep the segmented control only as wide as its labels and padding.
             selected = segmented(
                 label, options=clean_options, default=current, key=key,
-                label_visibility="collapsed", width="stretch",
+                label_visibility="collapsed", width="content",
             )
         except TypeError:
             # Older Streamlit releases expose segmented_control without width.
