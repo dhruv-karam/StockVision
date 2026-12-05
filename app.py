@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.5"
+APP_VERSION = "4.31.6"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2137,10 +2137,16 @@ def render_searched_index_overview_chart(index_name: str) -> None:
                 yaxis_title="Index level",
                 hovermode="x unified",
             )
+            # Explicitly bound the Y-axis to this selection's observed range.
+            # Without this, Plotly's "tozeroy" area fill can pull the lower axis
+            # down to zero and make a 60k-80k index series look almost flat.
+            index_y_range = _dynamic_price_range(close.to_numpy(dtype=float), pad_fraction=0.06)
             fig.update_yaxes(
                 tickformat=",.0f",
                 gridcolor=C["grid"],
                 zeroline=False,
+                range=index_y_range,
+                autorange=False if index_y_range else True,
                 rangemode="normal",
             )
             fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
