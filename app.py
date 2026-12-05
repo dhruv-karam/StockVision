@@ -2354,7 +2354,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
 
 
 def render_searched_index_overview_chart(index_name: str) -> None:
-    """Show one selected-index chart on Market Overview with full period controls."""
+    """Show one selected-index chart at a time on Market Overview."""
     index_name = str(index_name or "").strip()
     ticker = INDEXES.get(index_name)
     if not ticker:
@@ -2371,13 +2371,9 @@ def render_searched_index_overview_chart(index_name: str) -> None:
                 const target = window.parent.document.getElementById("{_index_anchor_id}");
                 if (target) {{
                     target.scrollIntoView({{behavior: "smooth", block: "start"}});
-                    // Move a little further so the chart itself, not only its heading,
-                    // is comfortably visible after selecting an index in search.
-                    window.setTimeout(() => {{
-                        window.parent.scrollBy({{top: 125, behavior: "smooth"}});
-                    }}, 220);
+                    window.parent.setTimeout(() => window.parent.scrollBy({{top: 110, behavior: "smooth"}}), 180);
                 }} else {{
-                    window.parent.scrollTo({{top: 125, behavior: "smooth"}});
+                    window.parent.scrollTo({{top: 110, behavior: "smooth"}});
                 }}
             }})();
             </script>
@@ -2393,85 +2389,61 @@ def render_searched_index_overview_chart(index_name: str) -> None:
 
     st.markdown("---")
     section(f"{index_name} · Index chart", "Historical index levels from the selected benchmark.")
-
     chart_placeholder = st.empty()
     controls_placeholder = st.empty()
     period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
     period_key = f"sv_search_index_chart_period_{_slug(index_name)}"
     custom_dates_key = f"sv_search_index_chart_custom_dates_{_slug(index_name)}"
+    period = st.session_state.get(period_key, "1Y")
+    if period not in period_options:
+        period = "1Y"
+        st.session_state[period_key] = period
+
+    period_map = {
+        "1D": ("1d", "5m"), "1W": ("5d", "15m"), "1M": ("1mo", "1d"),
+        "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
+        "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
+    }
+    history_range, interval = (
+        ("max", "1d") if period == "Custom Range"
+        else period_map.get(period, period_map["1Y"])
+    )
+    frame = get_history(ticker, history_range, interval)
     default_custom_end = datetime.now().date()
     default_custom_start = default_custom_end - timedelta(days=365)
     st.session_state.setdefault(custom_dates_key, (default_custom_start, default_custom_end))
-
-    # Controls are placed after the chart by using placeholders in visual order.
-    with controls_placeholder.container():
-        period = segmented_choice("Index chart period", period_options, "1Y", period_key)
-
-    period_map = {
-        "1D": ("1d", "5m"),
-        "1W": ("5d", "15m"),
-        "1M": ("1mo", "1d"),
-        "3M": ("3mo", "1d"),
-        "6M": ("6mo", "1d"),
-        "1Y": ("1y", "1d"),
-        "3Y": ("3y", "1wk"),
-        "5Y": ("5y", "1wk"),
-        "All": ("max", "1wk"),
-    }
-    if period == "Custom Range":
-        history_range, interval = "max", "1d"
-    else:
-        history_range, interval = period_map.get(period, period_map["1Y"])
-    frame = get_history(ticker, history_range, interval)
-
-    selected_custom_dates = st.session_state.get(
-        custom_dates_key, (default_custom_start, default_custom_end)
-    )
-    custom_range_error = False
-    if period == "Custom Range":
-        if isinstance(selected_custom_dates, (tuple, list)) and len(selected_custom_dates) == 2:
-            custom_start, custom_end = selected_custom_dates
-            if custom_start and custom_end and custom_start <= custom_end:
-                if frame is not None and not frame.empty:
-                    frame_index = pd.DatetimeIndex(pd.to_datetime(frame.index, errors="coerce"))
-                    if frame_index.tz is not None:
-                        frame_index = frame_index.tz_localize(None)
-                    frame = frame.copy()
-                    frame.index = frame_index
-                    frame = frame.loc[
-                        ~frame.index.isna()
-                        & (frame.index.date >= custom_start)
-                        & (frame.index.date <= custom_end)
-                    ]
-            else:
-                custom_range_error = True
-        else:
-            custom_range_error = True
+    custom_dates = st.session_state.get(custom_dates_key, (default_custom_start, default_custom_end))
 
     if frame is None or frame.empty or "Close" not in frame:
         with chart_placeholder.container():
-            if custom_range_error:
-                st.warning("Choose a valid start and end date for the custom chart range.")
-            else:
-                st.info(f"Historical index data is currently unavailable for {index_name} in the selected range.")
+            st.info(f"Historical index data is currently unavailable for {index_name}.")
     else:
         chart_frame = frame.copy()
+        if period == "Custom Range":
+            if isinstance(custom_dates, (tuple, list)) and len(custom_dates) == 2:
+                _custom_start, _custom_end = custom_dates
+                _chart_dates = pd.DatetimeIndex(pd.to_datetime(chart_frame.index, errors="coerce"))
+                if _chart_dates.tz is not None:
+                    _chart_dates = _chart_dates.tz_localize(None)
+                chart_frame.index = _chart_dates
+                chart_frame = chart_frame.loc[
+                    ~chart_frame.index.isna()
+                    & (chart_frame.index.date >= _custom_start)
+                    & (chart_frame.index.date <= _custom_end)
+                ]
+            else:
+                chart_frame = chart_frame.iloc[0:0]
         close = pd.to_numeric(chart_frame["Close"], errors="coerce")
         valid = close.notna() & np.isfinite(close.to_numpy(dtype=float)) & (close > 0)
         chart_frame = chart_frame.loc[valid].copy()
         close = close.loc[valid]
 
         with chart_placeholder.container():
-            if custom_range_error:
-                st.warning("Choose a valid start and end date for the custom chart range.")
-            elif chart_frame.empty:
+            if chart_frame.empty:
                 st.info(f"No valid index observations were returned for {index_name}.")
             else:
                 close_values = close.to_numpy(dtype=float)
-                period_return = (
-                    float(close_values[-1] / close_values[0] - 1.0)
-                    if len(close_values) > 1 and close_values[0] > 0 else np.nan
-                )
+                period_return = float(close_values[-1] / close_values[0] - 1.0) if len(close_values) > 1 and close_values[0] > 0 else np.nan
                 trend_colour = "#32B58D" if not np.isfinite(period_return) or period_return >= 0 else "#EF777D"
                 fill_colour = "rgba(50,181,141,0.15)" if trend_colour == "#32B58D" else "rgba(239,119,125,0.14)"
                 fig = go.Figure(go.Scatter(
@@ -2483,10 +2455,7 @@ def render_searched_index_overview_chart(index_name: str) -> None:
                     fill="tozeroy",
                     fillcolor=fill_colour,
                     connectgaps=False,
-                    hovertemplate=(
-                        f"<b>{index_name}</b><br>%{{x|%d %b %Y %H:%M}}"
-                        "<br>Index level: %{y:,.2f}<extra></extra>"
-                    ),
+                    hovertemplate=f"<b>{index_name}</b><br>%{{x|%d %b %Y %H:%M}}<br>Index level: %{{y:,.2f}}<extra></extra>",
                 ))
                 fig.add_annotation(
                     x=0.99, y=1.08, xref="paper", yref="paper",
@@ -2498,45 +2467,29 @@ def render_searched_index_overview_chart(index_name: str) -> None:
                     borderpad=4,
                 )
                 fig.update_layout(
-                    title=None,
-                    height=330,
-                    showlegend=False,
+                    title=None, height=330, showlegend=False,
                     margin=dict(l=12, r=14, t=42, b=18),
-                    xaxis_title=None,
-                    yaxis_title=None,
-                    hovermode="x unified",
+                    xaxis_title=None, yaxis_title=None, hovermode="x unified",
                 )
                 y_range = _dynamic_price_range(close_values, pad_fraction=0.06)
                 fig.update_yaxes(
-                    tickformat=",.0f",
-                    gridcolor=C["grid"],
-                    zeroline=False,
-                    range=y_range,
-                    autorange=False if y_range else True,
+                    tickformat=",.0f", gridcolor=C["grid"], zeroline=False,
+                    range=y_range, autorange=False if y_range else True,
                     rangemode="normal",
                 )
                 fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
                 render_chart(chart_layout(fig, 330, False), width="stretch", config={"displayModeBar": False})
 
-    # All and Custom Range live in the same compact strip below the chart.
-    selected_period = _render_intrinsic_tabs(
-        options=period_options,
-        selected=st.session_state.get(period_key, period),
-        key=period_key,
-        tab_height=32,
-    )
-    if selected_period in period_options and selected_period != st.session_state.get(period_key, period):
-        st.session_state[period_key] = selected_period
-        st.rerun()
-
-    if st.session_state.get(period_key, period) == "Custom Range":
-        st.date_input(
-            "Custom chart range",
-            value=st.session_state.get(
-                custom_dates_key, (default_custom_start, default_custom_end)
-            ),
-            key=custom_dates_key,
+    with controls_placeholder.container():
+        selected_period = segmented_choice(
+            "Index chart period", period_options, period, period_key,
         )
+        if selected_period == "Custom Range":
+            st.date_input(
+                "Custom chart range",
+                value=st.session_state.get(custom_dates_key, (default_custom_start, default_custom_end)),
+                key=custom_dates_key,
+            )
 
     st.button(
         "Detailed chart",
