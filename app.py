@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.29.4"
+APP_VERSION = "4.29.5"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -330,8 +330,8 @@ sv_index_quote_select_component = components.declare_component("stockvision_inde
 
 
 # Company detail and chart-period navigation share a dedicated HTML component.
-# The overall strip always fills its parent width; each segment receives width
-# proportional to its label length, with a minimum width for its text and padding.
+# The strip is intrinsic-width; each segment is sized to its label plus padding.
+# The viewport scrolls horizontally on narrow screens without stretching tabs.
 _CONTENT_FIT_STOCK_TABS_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -341,13 +341,14 @@ _CONTENT_FIT_STOCK_TABS_HTML = r"""<!doctype html>
 :root { color-scheme: dark; font-family: Manrope, Arial, sans-serif; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: transparent; color: #e9eff7; }
-.viewport { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 1px 1px 4px; scrollbar-width: thin; scrollbar-color: #435064 transparent; }
-/* The strip has a fixed overall length (100% of its parent). Segment widths are
-   assigned in proportion to measured label width by the script below. */
-.tabs { display: flex; flex-flow: row nowrap; align-items: stretch; width: 100%; min-width: 100%; max-width: 100%; gap: 0; }
+.viewport { display: block; width: 100%; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 1px 1px 4px; scrollbar-width: thin; scrollbar-color: #435064 transparent; }
+/* The strip is content-sized: its total length is the sum of the tab widths,
+   never 100% of the browser window. The viewport alone fills the parent and
+   scrolls horizontally when the content-sized strip is wider than the screen. */
+.tabs { display: flex; flex: 0 0 auto; flex-flow: row nowrap; align-items: stretch; width: max-content; min-width: max-content; max-width: none; gap: 0; }
 .tab {
   appearance: none; -webkit-appearance: none; box-sizing: border-box;
-  display: flex; flex: 1 0 0px; width: auto; min-width: max-content; max-width: none;
+  display: flex; flex: 0 0 auto; width: max-content; min-width: max-content; max-width: none;
   height: 40px; min-height: 40px; max-height: 40px;
   align-items: center; justify-content: center; margin: 0; padding: 0 16px;
   border: 1px solid #39404b; border-right-width: 0; border-radius: 0;
@@ -422,14 +423,13 @@ html, body { margin: 0; padding: 0; width: 100%; overflow: hidden; background: t
       button.setAttribute('aria-pressed', value === selected ? 'true' : 'false');
       button.tabIndex = 0;
       const preferredWidth = labelWidth(value);
-      // Keep the complete tab strip exactly the width of its parent while
-      // allocating each segment proportionally to its own text length.
-      // If labels cannot fit on a narrow screen, their natural widths remain
-      // intact and the outer viewport scrolls horizontally.
-      button.style.flex = `${preferredWidth} 0 0px`;
-      button.style.width = 'auto';
+      // Each cell is only as wide as its own label plus fixed horizontal
+      // padding. The strip itself stays intrinsic-width instead of stretching
+      // to the iframe/window width; the outer viewport handles narrow screens.
+      button.style.flex = '0 0 auto';
+      button.style.width = `${preferredWidth}px`;
       button.style.minWidth = `${preferredWidth}px`;
-      button.style.maxWidth = 'none';
+      button.style.maxWidth = `${preferredWidth}px`;
       button.style.height = `${tabHeight}px`;
       button.style.minHeight = `${tabHeight}px`;
       button.style.maxHeight = `${tabHeight}px`;
