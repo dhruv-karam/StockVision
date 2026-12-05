@@ -489,6 +489,70 @@ sv_content_fit_stock_tabs_component = components.declare_component(
     "stockvision_content_fit_stock_tabs", path=str(_CONTENT_FIT_STOCK_TABS_DIR)
 )
 
+
+def _render_intrinsic_tabs(options, selected, key, tab_height=40):
+    """Render label-sized Streamlit buttons in one horizontal row.
+
+    Unlike a v1 custom component iframe, native horizontal-layout widgets do
+    not force the visible tab strip to the iframe/container width.
+    """
+    clean = [str(x) for x in options]
+    if not clean:
+        return selected
+
+    st.markdown(
+        f"""
+        <style>
+        div[data-testid="stButton"] > button {{
+            width: auto !important;
+            min-width: 0 !important;
+            max-width: max-content !important;
+            height: {int(tab_height)}px !important;
+            min-height: {int(tab_height)}px !important;
+            padding: 0 16px !important;
+            white-space: nowrap !important;
+            flex: 0 0 auto !important;
+            border-radius: 0 !important;
+            font-size: 12px !important;
+            font-weight: 600 !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    current = selected if selected in clean else clean[0]
+    try:
+        row = st.container(horizontal=True, gap="none")
+    except TypeError:
+        # Streamlit versions without horizontal containers cannot reliably
+        # provide intrinsic-width adjacent widgets; fail clearly rather than
+        # silently reverting to equal-width columns.
+        st.error("Intrinsic-width tabs require a Streamlit version with horizontal containers.")
+        return current
+
+    with row:
+        for i, option in enumerate(clean):
+            try:
+                clicked = st.button(
+                    option,
+                    key=f"{key}__{i}",
+                    type="primary" if option == current else "secondary",
+                    help=f"Select {option}",
+                    width="content",
+                )
+            except TypeError:
+                clicked = st.button(
+                    option,
+                    key=f"{key}__{i}",
+                    type="primary" if option == current else "secondary",
+                    help=f"Select {option}",
+                )
+            if clicked and option != current:
+                st.session_state[key] = option
+                st.rerun()
+    return st.session_state.get(key, current)
+
 DEFAULT_UNIVERSE = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS",
     "INFY.NS", "ITC.NS", "SBIN.NS", "LT.NS", "BHARTIARTL.NS",
@@ -4682,12 +4746,11 @@ elif page == "Explore Stocks":
             st.session_state.sv_stock_detail_tab = "Overview"
         # The navigation strip is intrinsic-width; each tab follows its own label.
         current_detail_tab = st.session_state.get("sv_stock_detail_tab", "Overview")
-        selected_detail_tab = sv_content_fit_stock_tabs_component(
+        selected_detail_tab = _render_intrinsic_tabs(
             options=stock_sections,
             selected=current_detail_tab,
-            default=current_detail_tab,
-            key="sv_stock_detail_tabs_fixed",
-            tab_height=40, frame_height=51,
+            key="sv_stock_detail_tab",
+            tab_height=40,
         )
         if selected_detail_tab in stock_sections:
             st.session_state["sv_stock_detail_tab"] = selected_detail_tab
@@ -4756,12 +4819,11 @@ elif page == "Explore Stocks":
                 st.info("Historical price chart is unavailable for this exchange/symbol.")
             # Intrinsic overall strip length; each period segment is sized by its label.
             overview_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
-            selected_overview_period = sv_content_fit_stock_tabs_component(
+            selected_overview_period = _render_intrinsic_tabs(
                 options=overview_period_options,
                 selected=st.session_state.get(overview_period_key, chart_period),
-                default=st.session_state.get(overview_period_key, chart_period),
-                key="sv_stock_overview_period_fixed",
-                tab_height=32, frame_height=43,
+                key=overview_period_key,
+                tab_height=32,
             )
             if selected_overview_period in overview_period_options and selected_overview_period != st.session_state.get(overview_period_key, chart_period):
                 st.session_state[overview_period_key] = selected_overview_period
@@ -4960,12 +5022,11 @@ elif page == "Explore Stocks":
                 st.info("Detailed historical chart is unavailable for this symbol and timeframe.")
             # Intrinsic overall strip length; each period segment is sized by its label.
             detailed_period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All", "Custom Range"]
-            selected_detailed_period = sv_content_fit_stock_tabs_component(
+            selected_detailed_period = _render_intrinsic_tabs(
                 options=detailed_period_options,
                 selected=st.session_state.get(chart_period_key, detailed_period),
-                default=st.session_state.get(chart_period_key, detailed_period),
-                key=f"{chart_period_key}_fixed",
-                tab_height=32, frame_height=43,
+                key=chart_period_key,
+                tab_height=32,
             )
             if selected_detailed_period in detailed_period_options and selected_detailed_period != st.session_state.get(chart_period_key, detailed_period):
                 st.session_state[chart_period_key] = selected_detailed_period
