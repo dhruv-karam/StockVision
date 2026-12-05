@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
 import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
@@ -44,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.28.3"
+APP_VERSION = "4.29.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -475,7 +476,7 @@ COMPANY_DIRECTORY = {
 PAGES = [
     "Market Dashboard", "Explore Stocks", "Technical Analysis",
     "Fundamental Analysis", "Company Comparison", "AI Forecasting",
-    "Valuation Centre", "Risk Analysis", "Trading Planner",
+    "Risk Analysis", "Trading Planner",
     "AI Stock Scanner", "Watchlist & Alerts", "News & Sentiment", "Settings",
 ]
 
@@ -645,6 +646,13 @@ div[class*="st-key-sv_market_pin_move_"] button,div[class*="st-key-sv_market_pin
 .sv-forecast-section-label {{font-size:.7rem;color:var(--sv-muted);font-weight:800;letter-spacing:.08em;text-transform:uppercase;}}
 .sv-forecast-target-value {{font-family:'DM Mono',monospace;font-size:1.5rem;font-weight:850;color:var(--sv-text);line-height:1.25;margin:8px 0 5px;}}
 .sv-scenario-row {{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--sv-border);}}
+/* Forecast scenario cards have physical fixed dimensions; narrower viewports scroll horizontally. */
+.sv-fixed-scenario-strip {{display:flex;flex-flow:row nowrap;align-items:stretch;gap:14px;width:100%;max-width:100%;overflow-x:auto;padding:3px 2px 14px;scrollbar-width:thin;}}
+.sv-fixed-scenario-card {{box-sizing:border-box;flex:0 0 320px;width:320px;min-width:320px;max-width:320px;height:236px;min-height:236px;max-height:236px;overflow:hidden;background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:15px 16px;}}
+.sv-fixed-scenario-card-title {{font-size:.70rem;color:var(--sv-muted);font-weight:850;letter-spacing:.085em;text-transform:uppercase;margin-bottom:10px;}}
+.sv-fixed-scenario-row {{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:51px;padding:7px 0;border-bottom:1px solid var(--sv-border);}}
+.sv-fixed-scenario-row:last-child {{border-bottom:0;}}
+
 /* Fixed-width, horizontally scrollable period selectors. */
 div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"],
 div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"],
@@ -653,11 +661,11 @@ div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"]
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] {{
  width:max-content!important;max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
 }}
-div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"] button {{flex:0 0 138px!important;width:138px!important;min-width:138px!important;height:36px!important;}}
-div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;height:36px!important;}}
-div[class*="st-key-sv_tech_ma_type_"] [data-testid="stSegmentedControl"] button {{flex:0 0 132px!important;width:132px!important;min-width:132px!important;height:38px!important;}}
+div[class*="st-key-market_heatmap_source"] [data-testid="stSegmentedControl"] button {{flex:0 0 138px!important;width:138px!important;min-width:138px!important;max-width:138px!important;height:36px!important;}}
+div[class*="st-key-market_heatmap_period"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:36px!important;}}
+div[class*="st-key-sv_tech_ma_type_"] [data-testid="stSegmentedControl"] button {{flex:0 0 132px!important;width:132px!important;min-width:132px!important;max-width:132px!important;height:38px!important;}}
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button,
-div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 88px!important;width:88px!important;min-width:88px!important;height:38px!important;}}
+div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button {{flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:38px!important;}}
 
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
@@ -681,8 +689,35 @@ div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem; border-radius:10p
 div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:#079fe3 !important; border-color:#079fe3 !important; color:#ffffff !important; box-shadow:0 3px 12px rgba(7,159,227,.22); }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:#111a26 !important; border-color:#26384c !important; color:#aebdce !important; }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"]:hover {{ background:#17283a !important; border-color:#078dca !important; color:#e7f5ff !important; }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] {{ width:100%!important; }}
-div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] button {{ min-height:2.65rem!important; padding:7px 12px!important; }}
+/* Company workspace tabs use fixed-size segments; narrow screens scroll instead of resizing. */
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] {{
+ width:max-content!important;max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
+}}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] button {{
+ flex:0 0 132px!important;width:132px!important;min-width:132px!important;max-width:132px!important;height:40px!important;min-height:40px!important;padding:7px 10px!important;white-space:nowrap!important;
+}}
+div[class*="st-key-sv_stock_detail_tab"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
+ background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
+}}
+/* Fixed-size stock-chart range buttons. */
+div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button,
+div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button {{
+ flex:0 0 104px!important;width:104px!important;min-width:104px!important;max-width:104px!important;height:38px!important;min-height:38px!important;white-space:nowrap!important;
+}}
+div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
+div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
+ background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
+}}
+/* Candlestick / Line uses two identical fixed-size controls. */
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] {{
+ width:max-content!important;max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin!important;
+}}
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button {{
+ flex:0 0 168px!important;width:168px!important;min-width:168px!important;max-width:168px!important;height:40px!important;min-height:40px!important;white-space:nowrap!important;
+}}
+div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
+ background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
+}}
 [data-testid="stPlotlyChart"] {{
  display:block !important; width:100% !important; min-width:0 !important;
  position:relative !important; top:auto !important; bottom:auto !important;
@@ -2513,7 +2548,7 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
 # native DeltaGenerator method directly: a previous app version may have left a
 # monkey-patched st.dataframe alias in the long-lived Streamlit process. Calling
 # the module alias would then re-enter the old wrapper and recurse indefinitely.
-_NATIVE_ST_DATAFRAME = get_native_dataframe_api(st)
+_NATIVE_ST_DATAFRAME = get_native_dataframe_api(st, DeltaGenerator)
 
 def sv_dataframe(data: Any, *args: Any, **kwargs: Any) -> Any:
     if isinstance(data, pd.DataFrame):
@@ -3486,74 +3521,6 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     return rec
 
 
-def automatic_valuation(info: dict[str, Any], spot: float, history: pd.DataFrame,
-                        cashflow: pd.DataFrame | None = None,
-                        balance: pd.DataFrame | None = None) -> dict[str, Any]:
-    """Estimate bear/base/bull P/E values and DCF automatically from provider data."""
-    scenarios, notes = estimate_long_term_scenarios(info, spot, history)
-    eps = safe_num(info.get("trailingEps"))
-    current_pe = safe_num(info.get("trailingPE"))
-    industry_pe = safe_num(info.get("industryPE"))
-    pe_candidates = [x for x in (current_pe, industry_pe) if np.isfinite(x) and 3 <= x <= 80]
-    base_pe = float(np.median(pe_candidates)) if pe_candidates else 18.0
-    earnings_values: dict[int, list[dict[str, float | str]]] = {}
-    if np.isfinite(eps) and eps > 0 and np.isfinite(spot) and spot > 0:
-        for years, cases in scenarios.items():
-            year_rows = []
-            for case, growth in cases.items():
-                exit_pe = float(np.clip(base_pe * ({"Bear": .78, "Base": 1.0, "Bull": 1.15}[case]), 5.0, 60.0))
-                projected_eps = eps * ((1 + growth) ** years)
-                target = projected_eps * exit_pe
-                year_rows.append({"case": case, "cagr": float(growth), "price": float(target),
-                                  "return": float(target / spot - 1), "exit_pe": exit_pe,
-                                  "projected_eps": float(projected_eps)})
-            earnings_values[years] = year_rows
-    else:
-        notes.append("Positive trailing EPS unavailable; P/E scenario valuation omitted")
-
-    fcf = safe_num(info.get("freeCashflow"))
-    if (not np.isfinite(fcf) or fcf <= 0) and cashflow is not None:
-        fcf_series = statement_row(cashflow, ["Free Cash Flow"])
-        if fcf_series is not None and not fcf_series.dropna().empty:
-            fcf = safe_num(fcf_series.dropna().iloc[0])
-    total_debt = safe_num(info.get("totalDebt"))
-    total_cash = safe_num(info.get("totalCash"))
-    if (not np.isfinite(total_debt) or not np.isfinite(total_cash)) and balance is not None:
-        debt_series = statement_row(balance, ["Total Debt"])
-        cash_series = statement_row(balance, ["Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"])
-        if debt_series is not None and not debt_series.dropna().empty: total_debt = safe_num(debt_series.dropna().iloc[0])
-        if cash_series is not None and not cash_series.dropna().empty: total_cash = safe_num(cash_series.dropna().iloc[0])
-    shares = safe_num(info.get("sharesOutstanding"))
-    beta = safe_num(info.get("beta"))
-    base_growth = scenarios.get(5, {}).get("Base", 0.06)
-    discount_base = float(np.clip(.11 + (max(beta - 1, 0) * .025 if np.isfinite(beta) else .01), .10, .18))
-    terminal_growth = min(.035, discount_base - .025)
-    dcf_rows: list[dict[str, float | str]] = []
-    if np.isfinite(fcf) and fcf > 0 and np.isfinite(shares) and shares > 0 and np.isfinite(spot) and spot > 0:
-        if not np.isfinite(total_debt): total_debt = 0.0
-        if not np.isfinite(total_cash): total_cash = 0.0
-        net_debt = total_debt - total_cash
-        for case, growth_adj, discount_adj, terminal_adj in [
-            ("Bear", -.04, .025, -.01), ("Base", 0.0, 0.0, 0.0), ("Bull", .03, -.01, .005)
-        ]:
-            growth = float(np.clip(base_growth + growth_adj, -.10, .25))
-            discount = float(np.clip(discount_base + discount_adj, .09, .22))
-            terminal = float(np.clip(terminal_growth + terminal_adj, .01, discount - .025))
-            years = 5
-            cfs = [fcf * (1 + growth) ** y for y in range(1, years + 1)]
-            pv_forecast = sum(cf / ((1 + discount) ** y) for y, cf in enumerate(cfs, start=1))
-            terminal_value = cfs[-1] * (1 + terminal) / (discount - terminal)
-            pv_terminal = terminal_value / ((1 + discount) ** years)
-            equity_value = pv_forecast + pv_terminal - net_debt
-            per_share = equity_value / shares
-            dcf_rows.append({"case": case, "price": float(per_share), "growth": growth,
-                             "discount": discount, "terminal_growth": terminal})
-        notes.append("DCF uses provider free cash flow, debt, cash and shares outstanding")
-    else:
-        notes.append("DCF unavailable: positive free cash flow and a valid share count were not both supplied")
-    return {"earnings": earnings_values, "dcf": dcf_rows, "notes": notes,
-            "base_pe": base_pe, "spot": spot, "eps": eps, "fcf": fcf}
-
 def ratio_history_from_statements(income: pd.DataFrame, balance: pd.DataFrame, info: dict[str, Any]) -> pd.DataFrame:
     """Build a limited historical ratio series only where provider statement rows exist."""
     candidates = {
@@ -3601,6 +3568,39 @@ def safe_num(value: Any) -> float:
         return np.nan
 
 
+def render_fixed_long_term_scenario_cards(
+    scenarios: dict[int, dict[str, float]],
+    spot: float,
+    years: tuple[int, ...] = (3, 5),
+) -> None:
+    """Render fixed 320x236px scenario cards in a horizontal scroll strip."""
+    cards: list[str] = []
+    case_colors = {"Bear": C["red"], "Base": C["blue"], "Bull": C["green"]}
+    for horizon_years in years:
+        case_values = scenarios.get(horizon_years, {})
+        rows: list[str] = []
+        for case in ("Bear", "Base", "Bull"):
+            if case not in case_values:
+                continue
+            cagr_value = safe_num(case_values[case])
+            projected_price = spot * ((1 + cagr_value) ** horizon_years) if np.isfinite(spot) and np.isfinite(cagr_value) else np.nan
+            color = case_colors[case]
+            rows.append(
+                "<div class='sv-fixed-scenario-row'>"
+                f"<span style='color:{color};font-weight:800'>{case}</span>"
+                "<span style='text-align:right'>"
+                f"<b style='color:{C['text']}'>{pct(cagr_value, False)} CAGR</b><br>"
+                f"<span style='font-size:12px;color:{C['muted']}'>{inr(projected_price)}</span>"
+                "</span></div>"
+            )
+        cards.append(
+            "<section class='sv-fixed-scenario-card'>"
+            f"<div class='sv-fixed-scenario-card-title'>{horizon_years}-YEAR SCENARIO</div>"
+            + "".join(rows)
+            + "</section>"
+        )
+    if cards:
+        st.markdown("<div class='sv-fixed-scenario-strip'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
 
 
 # -------------------- INLINE COMPANY RESEARCH RENDERERS --------------------
@@ -3728,44 +3728,10 @@ def render_research_forecasting(symbol: str) -> None:
             st.info("Intraday forecast unavailable: the provider did not return enough 5-minute observations for validation.")
 
         st.markdown("---")
-        st.markdown("### Mid-term price targets")
-        mid_cols = st.columns(3)
-        for col, label in zip(mid_cols, ["1 Month", "3 Months", "6 Months"]):
-            result = results.get(label)
-            view = verdicts.get(label)
-            with col:
-                with st.container(border=True):
-                    st.markdown(f"<div class='sv-forecast-section-label'>{label.upper()} FORECAST</div>", unsafe_allow_html=True)
-                    if not result or not view:
-                        st.caption("Forecast unavailable with current provider history")
-                        continue
-                    raw = view["raw_tilt"]
-                    target_price = safe_num(result.get("estimate"))
-                    return_vs_entry = target_price / entry_price - 1 if entry_price > 0 else np.nan
-                    color = C["green"] if return_vs_entry >= 0 else C["red"]
-                    display_verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "Not validated"
-                    st.markdown(f"<div class='sv-forecast-target-value'>{inr(target_price)}</div>", unsafe_allow_html=True)
-                    st.markdown(f"<span style='color:{color};font-weight:800'>{pct(return_vs_entry)} vs AI entry</span>", unsafe_allow_html=True)
-                    st.caption(f"{display_verdict} · Range {inr(result.get('empirical_low'))} – {inr(result.get('empirical_high'))}")
-
-        st.markdown("---")
         st.markdown("### Long-term projections")
         history5 = get_history(symbol, "5y")
         scenarios, notes = estimate_long_term_scenarios(info, spot, history5)
-        horizon_cols = st.columns(3)
-        for col, years in zip(horizon_cols, [1, 3, 5]):
-            with col:
-                with st.container(border=True):
-                    st.markdown(f"<div class='sv-forecast-section-label'>{years}-YEAR SCENARIO</div>", unsafe_allow_html=True)
-                    for case, cagr_value in scenarios[years].items():
-                        projected_price = spot * ((1 + cagr_value) ** years)
-                        colour = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
-                        st.markdown(
-                            f"<div class='sv-scenario-row'>"
-                            f"<span style='color:{colour};font-weight:850'>{case}</span>"
-                            f"<span style='text-align:right'><b style='color:{C['text']}'>{pct(cagr_value,False)} CAGR</b><br><span style='font-size:12px;color:{C['muted']}'>{inr(projected_price)}</span></span></div>",
-                            unsafe_allow_html=True,
-                        )
+        render_fixed_long_term_scenario_cards(scenarios, spot, years=(3, 5))
         with st.expander("How these scenarios were estimated"):
             st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
         with st.expander("Forecast validation details"):
@@ -3787,70 +3753,7 @@ def render_research_forecasting(symbol: str) -> None:
         st.info("The selected stock changed. Run the complete forecast again to refresh its projections.")
 
 # =============================================================================
-# 8. VALUATION CENTRE
-# =============================================================================
-
-def render_research_valuation(symbol: str) -> None:
-    """Render automated earnings-multiple and DCF valuation inline in Research."""
-    st.markdown("### Valuation")
-    info = get_company_info(symbol) if symbol else {}
-    price_frame = get_history(symbol, "5d") if symbol else pd.DataFrame()
-    history = get_history(symbol, "5y") if symbol else pd.DataFrame()
-    spot = float(price_frame.Close.iloc[-1]) if not price_frame.empty else np.nan
-    statements = get_statements(symbol, "annual") if symbol else {"Income statement": pd.DataFrame(), "Balance sheet": pd.DataFrame(), "Cash flow": pd.DataFrame()}
-    valuation = automatic_valuation(info, spot, history, statements.get("Cash flow"), statements.get("Balance sheet"))
-
-    top_cols = st.columns(3)
-    top_cols[0].metric("Latest market price", inr(spot))
-    top_cols[1].metric("Trailing EPS", inr(info.get("trailingEps")))
-    top_cols[2].metric("Trailing P/E", nfmt(info.get("trailingPE")))
-
-    st.markdown("---")
-    st.markdown("### Earnings-multiple valuation")
-    if valuation["earnings"]:
-        horizon_cols = st.columns(3)
-        for col, years in zip(horizon_cols, [1, 3, 5]):
-            with col:
-                st.markdown(f"**{years}-YEAR VALUE**")
-                for row in valuation["earnings"].get(years, []):
-                    case = str(row["case"])
-                    color = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
-                    st.markdown(
-                        f"<div style='display:flex;justify-content:space-between;gap:8px;margin:8px 0;padding-bottom:6px;border-bottom:1px solid {C['border']}'>"
-                        f"<span style='color:{color};font-weight:700'>{case}</span>"
-                        f"<span style='text-align:right'><b>{inr(row['price'])}</b><br><span style='font-size:11px;color:{C['muted']}'>{pct(row['cagr'],False)} CAGR · {pct(row['return'])}</span></span></div>",
-                        unsafe_allow_html=True,
-                    )
-    else:
-        st.info("Earnings-multiple valuation is unavailable because the provider did not supply a positive trailing EPS.")
-
-    st.markdown("---")
-    st.markdown("### Automated discounted cash-flow valuation")
-    if valuation["dcf"]:
-        dcf_cols = st.columns(3)
-        for col, row in zip(dcf_cols, valuation["dcf"]):
-            case = str(row["case"])
-            color = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
-            with col:
-                st.markdown(f"<div style='color:{color};font-weight:800'>{case.upper()}</div><div style='font-size:25px;font-weight:800'>{inr(row['price'])}</div><div style='font-size:11px;color:{C['muted']}'>Implied value per share</div>", unsafe_allow_html=True)
-                if np.isfinite(spot) and spot > 0:
-                    st.caption(f"{pct(row['price'] / spot - 1)} vs current price")
-        base_dcf = next((r for r in valuation["dcf"] if r["case"] == "Base"), None)
-        if base_dcf and np.isfinite(spot) and spot > 0:
-            upside = base_dcf["price"] / spot - 1
-            conclusion = "Below estimated base value" if upside >= .15 else "Above estimated base value" if upside <= -.15 else "Near estimated base value"
-            color = C["green"] if upside >= .15 else C["red"] if upside <= -.15 else C["gold"]
-            st.markdown(f"<div style='margin-top:12px;color:{color};font-weight:800'>Valuation view: {conclusion} · {pct(upside)} implied upside/downside</div>", unsafe_allow_html=True)
-    else:
-        st.info("DCF valuation is unavailable because positive free cash flow and a valid share count were not both supplied by the provider.")
-
-    with st.expander("How AI estimated this valuation"):
-        st.write("The earnings-multiple scenarios use provider trailing EPS, available current/industry P/E, and automatically estimated growth scenarios. The DCF uses provider free cash flow, cash, debt, shares outstanding and a volatility-adjusted discount assumption. No editable financial assumptions are required.")
-        st.write("Inputs and availability: " + "; ".join(valuation["notes"]) + ". Values are approximate research scenarios; they can be incomplete when provider fundamentals are missing or reported on inconsistent bases.")
-    st.caption("Automated valuation is a model-based estimate, not an analyst target or guarantee. Verify financial statement currency, share count and reporting basis before relying on per-share values.")
-
-# =============================================================================
-# 9. RISK ANALYSIS
+# 8. RISK ANALYSIS
 # =============================================================================
 
 def render_research_risk(symbol: str) -> None:
@@ -3918,7 +3821,6 @@ PAGE_TO_PRIMARY = {
     "Fundamental Analysis": "Stocks",
     "Company Comparison": "Stocks",
     "AI Forecasting": "Stocks",
-    "Valuation Centre": "Stocks",
     "Risk Analysis": "Stocks",
     "Trading Planner": "Stocks",
     "AI Stock Scanner": "Stocks",
@@ -3943,6 +3845,9 @@ def _set_primary_tab(primary: str) -> None:
 
 
 # Keep the selected top-level tab synchronized with global search and company links.
+# The old Valuation Centre route was removed with its earnings-multiple/DCF cards.
+if st.session_state.get("sv_page") == "Valuation Centre":
+    st.session_state.sv_page = "Fundamental Analysis"
 current_page = st.session_state.get("sv_page", "Market Dashboard")
 st.session_state.sv_primary_tab = PAGE_TO_PRIMARY.get(current_page, "Markets")
 
@@ -4801,32 +4706,8 @@ elif page == "Explore Stocks":
                         increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
                         whiskerwidth=0.5, uid="stockvision-detailed-ohlc-v4170",
                     ))
-                    st.markdown("<div class='sv-compare-heading' style='margin:10px 0 6px'>Moving averages · Select overlays</div>", unsafe_allow_html=True)
-                    show_mas = st.multiselect(
-                        "Moving averages",
-                        ["SMA 20", "SMA 50", "SMA 100", "SMA 200"],
-                        default=["SMA 20", "SMA 50"],
-                        key=f"sv_detailed_chart_mas_{_slug(exchange_symbol)}",
-                        placeholder="Choose one or more moving averages…",
-                        label_visibility="collapsed",
-                    )
-                    ma_colors = {"SMA 20": C["gold"], "SMA 50": C["blue"], "SMA 100": C["purple"], "SMA 200": C["accent"]}
-                    for ma_name in show_mas:
-                        column_name = ma_name.replace(" ", "")
-                        if column_name in chart_data and chart_data[column_name].notna().any():
-                            detailed_fig.add_trace(go.Scatter(
-                                x=_chart_x_values, y=chart_data[column_name].astype(float).to_numpy(),
-                                name=ma_name, mode="lines",
-                                line=dict(width=1.5, color=ma_colors[ma_name]), connectgaps=False,
-                            ))
                     detailed_fig.update_layout(xaxis_rangeslider_visible=False, title=None, hovermode="x unified")
-                    chart_value_series = [detailed_frame.Low, detailed_frame.High]
-                    chart_value_series.extend(
-                        chart_data[name.replace(" ", "")]
-                        for name in show_mas
-                        if name.replace(" ", "") in chart_data
-                    )
-                    chart_values = pd.concat(chart_value_series, axis=0)
+                    chart_values = pd.concat([detailed_frame.Low, detailed_frame.High], axis=0)
                 else:
                     line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
                     detailed_fig = go.Figure(go.Scatter(
@@ -4838,20 +4719,50 @@ elif page == "Explore Stocks":
                     ))
                     detailed_fig.update_layout(title=None, hovermode="x unified")
                     chart_values = detailed_frame.Close
+
+                # Moving averages are selected directly from the Plotly legend.
+                # SMA 20/50 are initially visible; SMA 100/200 start hidden in
+                # the legend and can be switched on with a click.
+                ma_configs = [
+                    ("SMA 20", "SMA20", C["gold"], True),
+                    ("SMA 50", "SMA50", C["blue"], True),
+                    ("SMA 100", "SMA100", C["purple"], False),
+                    ("SMA 200", "SMA200", C["accent"], False),
+                ]
+                visible_ma_values = []
+                for ma_label, ma_column, ma_color, initially_visible in ma_configs:
+                    if ma_column in chart_data and chart_data[ma_column].notna().any():
+                        detailed_fig.add_trace(go.Scatter(
+                            x=_chart_x_values,
+                            y=chart_data[ma_column].astype(float).to_numpy(),
+                            name=ma_label,
+                            mode="lines",
+                            line=dict(width=1.6, color=ma_color),
+                            connectgaps=False,
+                            visible=True if initially_visible else "legendonly",
+                            legendgroup="moving-averages",
+                            legendrank=20 + int(ma_column.replace("SMA", "")),
+                        ))
+                        if initially_visible:
+                            visible_ma_values.append(chart_data[ma_column])
+                if visible_ma_values:
+                    chart_values = pd.concat([chart_values, *visible_ma_values], axis=0)
+
                 chart_range = _dynamic_price_range(chart_values)
                 if chart_range:
                     detailed_fig.update_yaxes(range=chart_range, autorange=False, rangemode="normal")
                 detailed_fig.update_layout(
                     height=650, margin=dict(l=56, r=28, t=28, b=48),
                     xaxis_rangeslider_visible=False,
-                    showlegend=(chart_type == "Candlestick" and bool(show_mas) if chart_type == "Candlestick" else False),
+                    showlegend=True,
+                    legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", itemclick="toggle", itemdoubleclick="toggleothers"),
                     uirevision=f"detail-v4170-{_slug(exchange_symbol)}-{detailed_period}-{len(detailed_frame)}-{float(detailed_frame.Close.iloc[-1]):.4f}",
                 )
                 # Let Plotly calculate the date domain from the actual returned
                 # points instead of retaining an old pan/zoom range or rangebreak.
                 detailed_fig.update_xaxes(type="date", autorange=True, rangeslider_visible=False, showgrid=False)
                 detailed_fig.update_yaxes(autorange=False if chart_range else True, zeroline=False)
-                detailed_fig = chart_layout(detailed_fig, 650, chart_type == "Candlestick" and bool(show_mas))
+                detailed_fig = chart_layout(detailed_fig, 650, True)
                 detailed_fig.update_xaxes(type="date", autorange=True, rangeslider_visible=False, showgrid=False)
                 render_chart(
                     detailed_fig,
@@ -4874,7 +4785,7 @@ elif page == "Explore Stocks":
                 )
 
         elif detail_tab == "Research":
-            # Research combines the recommendation, forecasting, valuation and risk modules inline.
+            # Research combines the recommendation, forecasting and risk modules inline.
             research_history = get_history(exchange_symbol, "5y")
             if not research_history.empty:
                 research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
@@ -4916,8 +4827,6 @@ elif page == "Explore Stocks":
 
             st.markdown("---")
             render_research_forecasting(exchange_symbol)
-            st.markdown("---")
-            render_research_valuation(exchange_symbol)
             st.markdown("---")
             render_research_risk(exchange_symbol)
 
@@ -5380,7 +5289,7 @@ elif page == "Company Comparison":
 # 6. AI FORECASTING
 # =============================================================================
 elif page == "AI Forecasting":
-    page_header("QUANT RESEARCH / MACHINE LEARNING", "AI forecasting", "Price, technical and timestamped news signals for 1/3/6-month forecasts, with 1/3/5-year heuristic scenarios.")
+    page_header("QUANT RESEARCH / MACHINE LEARNING", "AI forecasting", "Price, technical and timestamped news signals for 1/3/6-month forecasts, with 3/5-year heuristic scenarios.")
     symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
     daily = fetch_or_warn(symbol, "10y") if symbol else None
     intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
@@ -5492,39 +5401,10 @@ elif page == "AI Forecasting":
             st.info("Intraday forecast unavailable: the provider did not return enough 5-minute observations for validation.")
 
         st.markdown("---")
-        st.markdown("### Mid-term price targets")
-        mid_cols = st.columns(3)
-        for col, label in zip(mid_cols, ["1 Month", "3 Months", "6 Months"]):
-            result = results[label]
-            view = verdicts[label]
-            raw = view["raw_tilt"]
-            target_price = safe_num(result.get("estimate"))
-            return_vs_entry = target_price / entry_price - 1 if entry_price > 0 else np.nan
-            color = C["green"] if return_vs_entry >= 0 else C["red"]
-            display_verdict = raw if view["validation_passed"] or raw == "NEUTRAL" else "Not validated"
-            with col:
-                st.markdown(f"**{label.upper()}**")
-                st.markdown(f"<div style='font-size:26px;font-weight:800;color:{C['text']}'>{inr(target_price)}</div>", unsafe_allow_html=True)
-                st.markdown(f"<span style='color:{color};font-weight:750'>{pct(return_vs_entry)} vs AI entry</span>", unsafe_allow_html=True)
-                st.caption(f"{display_verdict} · Range {inr(result.get('empirical_low'))} – {inr(result.get('empirical_high'))}")
-
-        st.markdown("---")
         st.markdown("### Long-term projections")
         history5 = get_history(symbol, "5y")
         scenarios, notes = estimate_long_term_scenarios(info, spot, history5)
-        horizon_cols = st.columns(3)
-        for col, years in zip(horizon_cols, [1, 3, 5]):
-            with col:
-                st.markdown(f"**{years}-YEAR SCENARIO**")
-                for case, cagr_value in scenarios[years].items():
-                    projected_price = spot * ((1 + cagr_value) ** years)
-                    colour = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
-                    st.markdown(
-                        f"<div style='display:flex;justify-content:space-between;gap:8px;margin:8px 0;padding-bottom:6px;border-bottom:1px solid {C['border']}'>"
-                        f"<span style='color:{colour};font-weight:700'>{case}</span>"
-                        f"<span style='text-align:right'><b>{pct(cagr_value,False)} CAGR</b><br><span style='font-size:12px;color:{C['muted']}'>{inr(projected_price)}</span></span></div>",
-                        unsafe_allow_html=True,
-                    )
+        render_fixed_long_term_scenario_cards(scenarios, spot, years=(3, 5))
         with st.expander("How these scenarios were estimated"):
             st.write("Inputs used: " + "; ".join(notes) + ". Provider earnings growth, revenue growth, historical price CAGR and available quality/risk metrics are blended. These are heuristic scenarios, not analyst consensus or calibrated probabilities.")
         with st.expander("Forecast validation details"):
@@ -5546,68 +5426,6 @@ elif page == "AI Forecasting":
 
 # =============================================================================
 # 8. VALUATION CENTRE
-# =============================================================================
-elif page == "Valuation Centre":
-    page_header("INVESTMENT RESEARCH / AUTOMATED VALUATION", "Valuation centre", "Automatically estimated earnings-multiple and discounted-cash-flow scenarios from available company data.")
-    symbol = symbol_input("valuation_symbol", DEFAULT_SYMBOL)
-    info = get_company_info(symbol) if symbol else {}
-    price_frame = get_history(symbol, "5d") if symbol else pd.DataFrame()
-    history = get_history(symbol, "5y") if symbol else pd.DataFrame()
-    spot = float(price_frame.Close.iloc[-1]) if not price_frame.empty else np.nan
-    statements = get_statements(symbol, "annual") if symbol else {"Income statement": pd.DataFrame(), "Balance sheet": pd.DataFrame(), "Cash flow": pd.DataFrame()}
-    valuation = automatic_valuation(info, spot, history, statements.get("Cash flow"), statements.get("Balance sheet"))
-
-    top_cols = st.columns(3)
-    top_cols[0].metric("Latest market price", inr(spot))
-    top_cols[1].metric("Trailing EPS", inr(info.get("trailingEps")))
-    top_cols[2].metric("Trailing P/E", nfmt(info.get("trailingPE")))
-
-    st.markdown("---")
-    st.markdown("### Earnings-multiple valuation")
-    if valuation["earnings"]:
-        horizon_cols = st.columns(3)
-        for col, years in zip(horizon_cols, [1, 3, 5]):
-            with col:
-                st.markdown(f"**{years}-YEAR VALUE**")
-                for row in valuation["earnings"].get(years, []):
-                    case = str(row["case"])
-                    color = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
-                    st.markdown(
-                        f"<div style='display:flex;justify-content:space-between;gap:8px;margin:8px 0;padding-bottom:6px;border-bottom:1px solid {C['border']}'>"
-                        f"<span style='color:{color};font-weight:700'>{case}</span>"
-                        f"<span style='text-align:right'><b>{inr(row['price'])}</b><br><span style='font-size:11px;color:{C['muted']}'>{pct(row['cagr'],False)} CAGR · {pct(row['return'])}</span></span></div>",
-                        unsafe_allow_html=True,
-                    )
-    else:
-        st.info("Earnings-multiple valuation is unavailable because the provider did not supply a positive trailing EPS.")
-
-    st.markdown("---")
-    st.markdown("### Automated discounted cash-flow valuation")
-    if valuation["dcf"]:
-        dcf_cols = st.columns(3)
-        for col, row in zip(dcf_cols, valuation["dcf"]):
-            case = str(row["case"])
-            color = C["red"] if case == "Bear" else C["green"] if case == "Bull" else C["blue"]
-            with col:
-                st.markdown(f"<div style='color:{color};font-weight:800'>{case.upper()}</div><div style='font-size:25px;font-weight:800'>{inr(row['price'])}</div><div style='font-size:11px;color:{C['muted']}'>Implied value per share</div>", unsafe_allow_html=True)
-                if np.isfinite(spot) and spot > 0:
-                    st.caption(f"{pct(row['price'] / spot - 1)} vs current price")
-        base_dcf = next((r for r in valuation["dcf"] if r["case"] == "Base"), None)
-        if base_dcf and np.isfinite(spot) and spot > 0:
-            upside = base_dcf["price"] / spot - 1
-            conclusion = "Below estimated base value" if upside >= .15 else "Above estimated base value" if upside <= -.15 else "Near estimated base value"
-            color = C["green"] if upside >= .15 else C["red"] if upside <= -.15 else C["gold"]
-            st.markdown(f"<div style='margin-top:12px;color:{color};font-weight:800'>Valuation view: {conclusion} · {pct(upside)} implied upside/downside</div>", unsafe_allow_html=True)
-    else:
-        st.info("DCF valuation is unavailable because positive free cash flow and a valid share count were not both supplied by the provider.")
-
-    with st.expander("How AI estimated this valuation"):
-        st.write("The earnings-multiple scenarios use provider trailing EPS, available current/industry P/E, and automatically estimated growth scenarios. The DCF uses provider free cash flow, cash, debt, shares outstanding and a volatility-adjusted discount assumption. No editable financial assumptions are required.")
-        st.write("Inputs and availability: " + "; ".join(valuation["notes"]) + ". Values are approximate research scenarios; they can be incomplete when provider fundamentals are missing or reported on inconsistent bases.")
-    st.caption("Automated valuation is a model-based estimate, not an analyst target or guarantee. Verify financial statement currency, share count and reporting basis before relying on per-share values.")
-
-# =============================================================================
-# 9. RISK ANALYSIS
 # =============================================================================
 elif page == "Risk Analysis":
     page_header(
