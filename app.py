@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.7"
+APP_VERSION = "4.31.8"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -2071,19 +2071,158 @@ def selected_period_return(frame: pd.DataFrame, period_label: str, previous_clos
 
 
 def _open_searched_index_detailed_chart(index_name: str) -> None:
-    """Callback: switch to detailed index performance before widgets are rebuilt."""
+    """Callback: expand the detailed index chart inline without changing dashboard view."""
     index_name = str(index_name or "").strip()
     if index_name not in INDEXES:
         return
-    st.session_state["sv_dashboard_index_pick"] = [index_name]
     st.session_state["sv_dashboard_index_search_name"] = index_name
-    st.session_state["sv_index_compare_slot_1"] = index_name
-    st.session_state["sv_index_compare_slot_2"] = ""
-    st.session_state["sv_index_compare_slot_3"] = ""
-    st.session_state["sv_overview_selected_indices"] = [index_name]
-    # This is called by Streamlit before the next script run, so it is safe to
-    # update the segmented_control widget's key before that widget is created.
-    st.session_state["sv_dashboard_view"] = "Index performance"
+    st.session_state["sv_searched_index_detail_open"] = True
+
+
+def _close_searched_index_detailed_chart() -> None:
+    """Callback: collapse the detailed index chart and remain on Market Overview."""
+    st.session_state["sv_searched_index_detail_open"] = False
+
+
+def render_searched_index_detailed_chart(index_name: str) -> None:
+    """Render a detailed OHLC/volume chart inline on Market Overview."""
+    index_name = str(index_name or "").strip()
+    ticker = INDEXES.get(index_name)
+    if not ticker:
+        st.warning("The selected index does not have a supported chart symbol.")
+        return
+
+    st.markdown("---")
+    st.markdown(f"### {index_name} · Detailed chart")
+    st.caption("Expanded index chart with candlestick/line view and traded volume where supplied by the data provider.")
+
+    period_options = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y", "All"]
+    period_key = f"sv_search_index_detail_period_{_slug(index_name)}"
+    chart_type_key = f"sv_search_index_detail_type_{_slug(index_name)}"
+    period = segmented_choice("Detailed chart period", period_options, "6M", period_key)
+    chart_type = segmented_choice("Chart type", ["Candlestick", "Line"], "Candlestick", chart_type_key)
+
+    period_map = {
+        "1D": ("1d", "5m"), "1W": ("5d", "15m"),
+        "1M": ("1mo", "1d"), "3M": ("3mo", "1d"),
+        "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
+        "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
+    }
+    history_range, interval = period_map.get(period, period_map["6M"])
+    frame = get_history(ticker, history_range, interval)
+
+    if frame is None or frame.empty or "Close" not in frame:
+        st.info(f"Detailed historical data is currently unavailable for {index_name}.")
+    else:
+        chart_frame = frame.copy()
+        for column in ("Open", "High", "Low", "Close"):
+            if column in chart_frame:
+                chart_frame[column] = pd.to_numeric(chart_frame[column], errors="coerce")
+        chart_frame = chart_frame.dropna(subset=["Close"])
+        chart_frame = chart_frame.loc[
+            np.isfinite(chart_frame["Close"].to_numpy(dtype=float))
+            & (chart_frame["Close"].to_numpy(dtype=float) > 0)
+        ]
+        if chart_frame.empty:
+            st.info(f"No valid observations were returned for {index_name}.")
+        else:
+            _has_ohlc = all(column in chart_frame.columns for column in ("Open", "High", "Low", "Close"))
+            if chart_type == "Candlestick" and _has_ohlc:
+                price_trace = go.Candlestick(
+                    x=chart_frame.index,
+                    open=chart_frame["Open"],
+                    high=chart_frame["High"],
+                    low=chart_frame["Low"],
+                    close=chart_frame["Close"],
+                    name=index_name,
+                    increasing_line_color="#32B58D",
+                    decreasing_line_color="#EF777D",
+                    increasing_fillcolor="rgba(50,181,141,0.72)",
+                    decreasing_fillcolor="rgba(239,119,125,0.72)",
+                    whiskerwidth=0.45,
+                )
+            else:
+                if chart_type == "Candlestick" and not _has_ohlc:
+                    st.caption("OHLC candles are not available for this provider response; showing the close-price line instead.")
+                _close_colour = "#32B58D"
+                if len(chart_frame) > 1 and float(chart_frame["Close"].iloc[-1]) < float(chart_frame["Close"].iloc[0]):
+                    _close_colour = "#EF777D"
+                price_trace = go.Scatter(
+                    x=chart_frame.index,
+                    y=chart_frame["Close"],
+                    mode="lines",
+                    name=index_name,
+                    line=dict(color=_close_colour, width=2),
+                    connectgaps=False,
+                    hovertemplate="<b>" + index_name + "</b><br>%{x|%d %b %Y %H:%M}<br>Index level: %{y:,.2f}<extra></extra>",
+                )
+
+            _volume = (
+                pd.to_numeric(chart_frame["Volume"], errors="coerce").fillna(0)
+                if "Volume" in chart_frame.columns else pd.Series(0, index=chart_frame.index)
+            )
+            _volume_colours = [
+                "#32B58D" if pd.notna(_o) and pd.notna(_c) and _c >= _o else "#EF777D"
+                for _o, _c in zip(
+                    chart_frame["Open"] if "Open" in chart_frame.columns else chart_frame["Close"],
+                    chart_frame["Close"],
+                )
+            ]
+            fig = make_subplots(
+                rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.035,
+                row_heights=[0.76, 0.24], specs=[[{"secondary_y": False}], [{"secondary_y": False}]],
+            )
+            fig.add_trace(price_trace, row=1, col=1)
+            if "Volume" in chart_frame.columns:
+                fig.add_trace(
+                    go.Bar(
+                        x=chart_frame.index, y=_volume, name="Volume",
+                        marker_color=_volume_colours, opacity=0.72,
+                        hovertemplate="Volume: %{y:,.0f}<extra></extra>",
+                    ),
+                    row=2, col=1,
+                )
+            fig.update_layout(
+                title=None, height=480, showlegend=False, hovermode="x unified",
+                margin=dict(l=12, r=14, t=16, b=18),
+                xaxis_rangeslider_visible=False,
+            )
+            _range_values = (
+                np.concatenate([
+                    chart_frame["Low"].to_numpy(dtype=float),
+                    chart_frame["High"].to_numpy(dtype=float),
+                ]) if _has_ohlc else chart_frame["Close"].to_numpy(dtype=float)
+            )
+            _detail_y_range = _dynamic_price_range(_range_values, pad_fraction=0.06)
+            fig.update_yaxes(
+                title_text="Index level", tickformat=",.0f",
+                gridcolor=C["grid"], zeroline=False,
+                range=_detail_y_range, autorange=False if _detail_y_range else True,
+                row=1, col=1,
+            )
+            fig.update_yaxes(
+                title_text="Volume", tickformat="~s", gridcolor=C["grid"],
+                zeroline=False, row=2, col=1,
+            )
+            fig.update_xaxes(gridcolor="rgba(0,0,0,0)", zeroline=False, row=1, col=1)
+            fig.update_xaxes(gridcolor=C["grid"], zeroline=False, row=2, col=1)
+            render_chart(chart_layout(fig, 480, False), width="stretch", config={"displayModeBar": False})
+
+            last_level = safe_num(chart_frame["Close"].iloc[-1])
+            first_level = safe_num(chart_frame["Close"].iloc[0])
+            _detail_change = last_level / first_level - 1 if np.isfinite(last_level) and np.isfinite(first_level) and first_level > 0 else np.nan
+            detail_stats = st.columns(3)
+            detail_stats[0].metric("Latest level", nfmt(last_level))
+            detail_stats[1].metric("Period change", pct(_detail_change))
+            detail_stats[2].metric("Observations", f"{len(chart_frame):,}")
+
+    st.button(
+        "← Back to overview chart",
+        key=f"sv_searched_index_detail_close_{_slug(index_name)}",
+        on_click=_close_searched_index_detailed_chart,
+        width="content",
+        type="secondary",
+    )
 
 
 def render_searched_index_overview_chart(index_name: str) -> None:
@@ -2175,16 +2314,19 @@ def render_searched_index_overview_chart(index_name: str) -> None:
                 f"Source: {DATA_SOURCE}. Latest observation: {pd.Timestamp(chart_frame.index[-1]).strftime('%d %b %Y')}."
             )
 
+    _detail_is_open = bool(st.session_state.get("sv_searched_index_detail_open", False))
     detail_cols = st.columns([1, 4], vertical_alignment="center")
     with detail_cols[0]:
         st.button(
-            "Detailed chart",
+            "Detailed chart" if not _detail_is_open else "Hide detailed chart",
             key=f"sv_searched_index_detailed_{_slug(index_name)}",
             width="content",
             type="secondary",
-            on_click=_open_searched_index_detailed_chart,
-            args=(index_name,),
+            on_click=_open_searched_index_detailed_chart if not _detail_is_open else _close_searched_index_detailed_chart,
+            args=(index_name,) if not _detail_is_open else (),
         )
+    if _detail_is_open:
+        render_searched_index_detailed_chart(index_name)
 
 
 def heatmap_period_return(close_series: pd.Series, period_label: str) -> float:
@@ -4383,6 +4525,7 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
         if index_name in INDEXES:
             st.session_state["sv_dashboard_index_pick"] = [index_name]
             st.session_state["sv_dashboard_index_search_name"] = index_name
+            st.session_state["sv_searched_index_detail_open"] = False
             st.session_state.sv_page = "Market Dashboard"
             st.session_state.sv_dashboard_view = "Overview"
     else:
