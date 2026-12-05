@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.31.0"
+APP_VERSION = "4.31.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -1041,7 +1041,8 @@ def db_init() -> None:
                 operator TEXT NOT NULL,
                 threshold REAL NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS research_notes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1091,6 +1092,11 @@ def db_init() -> None:
                 ON forecast_news_polls(symbol, polled_at);
             """
         )
+        # Migrate existing alert tables without disturbing saved alerts.
+        alert_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(alerts)").fetchall()}
+        if "note" not in alert_columns:
+            con.execute("ALTER TABLE alerts ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+
         # Ensure a default list exists and migrate legacy single-list entries once.
         con.execute(
             "INSERT OR IGNORE INTO saved_watchlists(name, created_at) VALUES(?, ?)",
@@ -1249,11 +1255,14 @@ def db_get_watchlist(watchlist_name: str = "Watchlist 1") -> pd.DataFrame:
         )
 
 
-def db_create_alert(symbol: str, alert_type: str, operator: str, threshold: float) -> None:
+def db_create_alert(
+    symbol: str, alert_type: str, operator: str, threshold: float, note: str = ""
+) -> None:
+    clean_note = str(note or "").strip()[:42]
     with db_connection() as con:
         con.execute(
-            "INSERT INTO alerts(symbol,alert_type,operator,threshold,created_at) VALUES(?,?,?,?,?)",
-            (symbol, alert_type, operator, float(threshold), datetime.now(timezone.utc).isoformat()),
+            "INSERT INTO alerts(symbol,alert_type,operator,threshold,created_at,note) VALUES(?,?,?,?,?,?)",
+            (symbol, alert_type, operator, float(threshold), datetime.now(timezone.utc).isoformat(), clean_note),
         )
 
 
@@ -3283,15 +3292,37 @@ def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, A
 
 
 
-def evaluate_alert(alert: pd.Series, price: float, rsi_value: float | None) -> bool:
+def evaluate_alert(
+    alert: pd.Series,
+    price: float,
+    rsi_value: float | None,
+    quantity: float | None = None,
+    previous_price: float | None = None,
+    previous_quantity: float | None = None,
+) -> bool:
+    """Evaluate price, traded-quantity or legacy RSI alerts against latest data."""
     if not bool(alert.get("active", 1)):
         return False
     alert_type = str(alert.get("alert_type", "price")).lower()
     operator = str(alert.get("operator", "above")).lower()
     threshold = float(alert.get("threshold", np.nan))
-    value = price if alert_type == "price" else rsi_value
+
+    if alert_type == "price":
+        value, previous = price, previous_price
+        tolerance = max(abs(threshold) * 1e-6, 0.005)
+    elif alert_type == "quantity":
+        value, previous = quantity, previous_quantity
+        tolerance = 0.5
+    else:  # Preserve previously created RSI alerts.
+        value, previous = rsi_value, None
+        tolerance = 0.01
+
     if value is None or not np.isfinite(value) or not np.isfinite(threshold):
         return False
+    if operator == "hits":
+        if previous is not None and np.isfinite(previous):
+            return min(float(previous), float(value)) - tolerance <= threshold <= max(float(previous), float(value)) + tolerance
+        return abs(float(value) - threshold) <= tolerance
     return value >= threshold if operator == "above" else value <= threshold
 
 
@@ -4867,17 +4898,137 @@ elif page == "Explore Stocks":
             if st.session_state.get(overview_period_key) == "Custom Range":
                 st.date_input("Custom chart range", value=custom_overview_dates, key=overview_custom_key)
 
-            with st.popover("Set alert", use_container_width=False):
-                with st.form("sv_stock_quick_alert_form"):
-                    alert_measure = st.selectbox("Alert type", ["price", "rsi"], key="sv_stock_alert_measure")
-                    alert_condition = st.selectbox("Condition", ["above", "below"], key="sv_stock_alert_condition")
-                    alert_value = st.number_input("Threshold", min_value=0.01, value=float(header_price) if np.isfinite(header_price) and header_price > 0 else 100.0, key="sv_stock_alert_value")
-                    if st.form_submit_button("Save alert", type="primary"):
-                        db_create_alert(exchange_symbol, alert_measure, alert_condition, float(alert_value))
-                        st.success("Alert saved to Watchlist.")
-
             latest_daily = get_history(exchange_symbol, "1d", "5m")
             one_year = get_history(exchange_symbol, "1y", "1d")
+            current_traded_quantity = (
+                float(latest_daily.Volume.sum())
+                if not latest_daily.empty and "Volume" in latest_daily.columns
+                else safe_num(info.get("regularMarketVolume"))
+            )
+            with st.popover("Set alert", use_container_width=False):
+                alert_scope_key = _slug(exchange_symbol)
+                alert_panel_key = f"sv_quick_alert_panel_{alert_scope_key}"
+                st.markdown(
+                    f"""
+                    <style>
+                    .st-key-{alert_panel_key} {{ width:390px!important;max-width:min(90vw,390px)!important; }}
+                    .st-key-{alert_panel_key} .sv-alert-title {{
+                        font-size:18px;font-weight:750;color:#eef3f8;padding:2px 0 13px;
+                        border-bottom:1px solid #35404c;margin-bottom:12px;
+                    }}
+                    .st-key-{alert_panel_key} .sv-alert-symbol {{
+                        background:#111820;border:1px solid #46515e;border-radius:9px;
+                        padding:9px 12px;margin:0 0 16px;line-height:1.5;
+                    }}
+                    .st-key-{alert_panel_key} .sv-alert-section {{
+                        font-size:13px;font-weight:700;color:#e4eaf0;margin:12px 0 8px;
+                    }}
+                    .st-key-{alert_panel_key} [data-testid="stSelectbox"],
+                    .st-key-{alert_panel_key} [data-testid="stNumberInput"],
+                    .st-key-{alert_panel_key} [data-testid="stTextInput"] {{ margin-bottom:4px; }}
+                    .st-key-{alert_panel_key} [data-testid="stButton"]>button {{
+                        min-height:42px;border-radius:9px;font-weight:700;
+                    }}
+                    .st-key-{alert_panel_key} [data-testid="stSegmentedControl"] {{
+                        width:100%!important;max-width:100%!important;
+                    }}
+                    </style>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                with st.container(key=alert_panel_key):
+                    st.markdown("<div class='sv-alert-title'>Create new alert</div>", unsafe_allow_html=True)
+                    _alert_symbol_short = exchange_symbol.replace(".NS", "").replace(".BO", "")
+                    _alert_exchange = "NSE" if exchange_symbol.endswith(".NS") else "BSE" if exchange_symbol.endswith(".BO") else "EQ"
+                    _alert_change_color = "#31c48d" if np.isfinite(header_change) and header_change >= 0 else "#f06b78"
+                    st.markdown(
+                        f"<div class='sv-alert-symbol'><b>{company_name}</b> <span style='color:#94a3b3;font-size:11px'>{_alert_symbol_short} · {_alert_exchange} · EQ</span><br>"
+                        f"<span style='color:#bdc7d2;font-size:12px'>{inr(header_price)}</span> "
+                        f"<span style='color:{_alert_change_color};font-size:12px;font-weight:700'>{pct(header_change)}</span></div>",
+                        unsafe_allow_html=True,
+                    )
+
+                    st.markdown("<div class='sv-alert-section'>Based on</div>", unsafe_allow_html=True)
+                    _alert_segmented = getattr(st, "segmented_control", None)
+                    if callable(_alert_segmented):
+                        _alert_basis = _alert_segmented(
+                            "Based on", ["Price", "Quantity"], default="Price",
+                            key=f"sv_alert_basis_{alert_scope_key}",
+                            label_visibility="collapsed", width="stretch",
+                        )
+                    else:
+                        _alert_basis = st.radio(
+                            "Based on", ["Price", "Quantity"], horizontal=True,
+                            key=f"sv_alert_basis_{alert_scope_key}", label_visibility="collapsed",
+                        )
+                    _alert_type = "price" if _alert_basis == "Price" else "quantity"
+                    _alert_current = header_price if _alert_type == "price" else current_traded_quantity
+                    _alert_current_text = inr(_alert_current) if _alert_type == "price" else (
+                        f"{int(_alert_current):,}" if _alert_current is not None and np.isfinite(_alert_current) else "Not available"
+                    )
+
+                    st.markdown("<div class='sv-alert-section'>Notify me when</div>", unsafe_allow_html=True)
+                    _alert_notify_label = "Last traded price" if _alert_type == "price" else "Traded quantity"
+                    st.selectbox(
+                        "Notify me when", [_alert_notify_label],
+                        key=f"sv_alert_notify_{alert_scope_key}_{_alert_type}",
+                        label_visibility="collapsed",
+                    )
+                    st.caption(f"Currently at: {_alert_current_text}")
+
+                    _alert_condition_options = ["Moves above", "Moves below", "Hits"]
+                    if callable(_alert_segmented):
+                        _alert_condition_label = _alert_segmented(
+                            "Condition", _alert_condition_options, default="Moves above",
+                            key=f"sv_alert_condition_{alert_scope_key}_{_alert_type}",
+                            label_visibility="collapsed", width="stretch",
+                        )
+                    else:
+                        _alert_condition_label = st.radio(
+                            "Condition", _alert_condition_options, horizontal=True,
+                            key=f"sv_alert_condition_{alert_scope_key}_{_alert_type}",
+                            label_visibility="collapsed",
+                        )
+                    _alert_operator = {
+                        "Moves above": "above", "Moves below": "below", "Hits": "hits"
+                    }[_alert_condition_label]
+
+                    st.markdown("<div class='sv-alert-section'>Value</div>", unsafe_allow_html=True)
+                    _alert_threshold_default = (
+                        float(header_price) if _alert_type == "price" and np.isfinite(header_price) and header_price > 0
+                        else float(current_traded_quantity) if _alert_type == "quantity" and current_traded_quantity is not None and np.isfinite(current_traded_quantity) and current_traded_quantity > 0
+                        else 100.0 if _alert_type == "price" else 1.0
+                    )
+                    _alert_threshold = st.number_input(
+                        "Value",
+                        min_value=0.01 if _alert_type == "price" else 1.0,
+                        value=_alert_threshold_default,
+                        step=0.05 if _alert_type == "price" else 1.0,
+                        format="%.2f" if _alert_type == "price" else "%.0f",
+                        key=f"sv_alert_threshold_{alert_scope_key}_{_alert_type}",
+                        label_visibility="collapsed",
+                    )
+                    st.caption(
+                        f"{abs((_alert_threshold / header_price - 1) * 100):.2f}% from LTP"
+                        if _alert_type == "price" and np.isfinite(header_price) and header_price > 0
+                        else "Quantity threshold is based on reported traded volume."
+                    )
+                    _alert_note = st.text_input(
+                        "Add a note", placeholder="Add a note (optional)", max_chars=42,
+                        key=f"sv_alert_note_{alert_scope_key}", label_visibility="collapsed",
+                    )
+                    st.caption("Alerts are checked when market data is refreshed.")
+                    if st.button("Create alert", key=f"sv_create_quick_alert_{alert_scope_key}", type="primary", width="stretch"):
+                        if _alert_type == "quantity" and (_alert_current is None or not np.isfinite(_alert_current)):
+                            st.error("Traded quantity is not currently available for this symbol.")
+                        else:
+                            db_create_alert(
+                                exchange_symbol, _alert_type, _alert_operator,
+                                float(_alert_threshold), note=_alert_note,
+                            )
+                            st.success("Alert created and saved to Watchlist.")
+
+
             day_frame = latest_daily if not latest_daily.empty else price_frame.tail(1)
             today_high = float(day_frame.High.max()) if not day_frame.empty else np.nan
             today_low = float(day_frame.Low.min()) if not day_frame.empty else np.nan
@@ -5897,7 +6048,7 @@ elif page == "Watchlist & Alerts":
     page_header(
         "PERSONAL WORKSPACE / SAVED RESEARCH",
         "Watchlist & alerts",
-        "Manage tracked equities, price/RSI thresholds and saved research notes.",
+        "Manage tracked equities, price/quantity/RSI alerts and saved research notes.",
     )
     watch_tab, alert_tab, notes_tab = st.tabs(["Watchlist", "Alerts", "Research notes"])
 
@@ -6083,8 +6234,8 @@ elif page == "Watchlist & Alerts":
         with st.form("sv_create_alert_form"):
             col_a, col_b, col_c = st.columns(3)
             alert_symbol = col_a.text_input("Ticker", "TCS")
-            alert_type = col_b.selectbox("Measure", ["price", "rsi"])
-            operator = col_c.selectbox("Condition", ["above", "below"])
+            alert_type = col_b.selectbox("Measure", ["price", "quantity", "rsi"])
+            operator = col_c.selectbox("Condition", ["above", "below", "hits"])
             threshold = st.number_input("Threshold", value=1000.0)
             submitted = st.form_submit_button("Save alert", type="primary")
         if submitted:
@@ -6103,18 +6254,31 @@ elif page == "Watchlist & Alerts":
                 symbol = str(alert.symbol)
                 history = get_history(symbol, "3mo")
                 price = float(history.Close.iloc[-1]) if not history.empty else np.nan
+                previous_price = float(history.Close.iloc[-2]) if len(history) > 1 else None
+                quantity = float(history.Volume.iloc[-1]) if not history.empty and "Volume" in history.columns and pd.notna(history.Volume.iloc[-1]) else None
+                previous_quantity = float(history.Volume.iloc[-2]) if len(history) > 1 and "Volume" in history.columns and pd.notna(history.Volume.iloc[-2]) else None
                 rsi = None
                 if not history.empty and len(history) >= 20:
                     latest = add_indicators(history).iloc[-1]
                     rsi = float(latest.RSI) if pd.notna(latest.RSI) else None
                 is_active = bool(alert.active)
-                triggered = evaluate_alert(alert, price, rsi)
+                triggered = evaluate_alert(
+                    alert, price, rsi, quantity=quantity,
+                    previous_price=previous_price, previous_quantity=previous_quantity,
+                )
                 alert_status = "INACTIVE" if not is_active else "TRIGGERED" if triggered else "NOT TRIGGERED"
                 with st.container(border=True):
                     col_one, col_two, col_three = st.columns([3, 2, 1])
                     with col_one:
-                        st.markdown(f"**{symbol}** · {alert.alert_type.upper()} {alert.operator} {nfmt(alert.threshold)}")
-                        st.caption(f"Current close: {inr(price)} · Created {str(alert.created_at)[:10]}")
+                        _alert_type_text = str(alert.alert_type).upper()
+                        _alert_current_text = inr(price) if str(alert.alert_type).lower() == "price" else (
+                            f"{quantity:,.0f}" if quantity is not None and np.isfinite(quantity) else "Not available"
+                        )
+                        _alert_note_text = str(alert.get("note", "") or "").strip()
+                        st.markdown(f"**{symbol}** · {_alert_type_text} {str(alert.operator).upper()} {nfmt(alert.threshold)}")
+                        if _alert_note_text:
+                            st.caption(_alert_note_text)
+                        st.caption(f"Current: {_alert_current_text} · Created {str(alert.created_at)[:10]}")
                     with col_two:
                         st.markdown(f"<span class='sv-pill'>{alert_status}</span>", unsafe_allow_html=True)
                         st.caption("Threshold checks run when this page is opened or refreshed." if is_active else "Disabled — threshold is not being evaluated.")
