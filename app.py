@@ -45,7 +45,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.33.3"
+APP_VERSION = "4.33.4"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 DATA_SOURCE = "Yahoo Finance via yfinance"
 DB_PATH = Path(os.getenv("STOCKVISION_DB", "stockvision.db"))
@@ -883,6 +883,22 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-return {{font-family:'DM Mono',monospace;font-size:clamp(1.75rem,3vw,2.35rem);font-weight:950;letter-spacing:-.055em;line-height:1;color:#fff;text-align:right;white-space:nowrap;}}
 .sv-rec-return-label {{font-size:.62rem;color:#aebdca;font-weight:850;letter-spacing:.11em;text-transform:uppercase;text-align:right;margin-bottom:6px;}}
 .sv-rec-meta {{font-size:.72rem;color:#b5c7d6;font-weight:650;margin-top:6px;}}
+.sv-rec-panel-shell,.sv-intraday-panel-shell {{width:100%;max-width:760px;box-sizing:border-box;margin:0 0 14px 0;}}
+.sv-rec-panel-title {{color:#39a9e8;font-weight:800;font-size:.95rem;margin:5px 0 10px;}}
+.sv-rec-main-card {{box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:88px;padding:14px 16px;border-radius:11px;border-left:4px solid var(--sv-rec-accent);background:var(--sv-rec-bg);box-shadow:0 7px 18px rgba(0,0,0,.16);}}
+.sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
+.sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
+.sv-rec-action {{font-size:25px;font-weight:900;color:var(--sv-rec-accent);line-height:1.12;}}
+.sv-rec-return-box {{flex:0 0 auto;min-width:112px;}}
+.sv-rec-price-row {{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:9px;}}
+.sv-rec-price-box:last-child {{text-align:right;}}
+.sv-rec-foot {{color:#91a0b4;font-size:10px;margin-top:6px;line-height:1.5;}}
+.sv-rec-divider {{border:0;border-top:1px solid #2c394b;margin:10px 0 9px;}}
+.sv-intraday-panel-shell {{padding:0;}}
+.sv-intraday-panel-shell .sv-trade-signal,.sv-intraday-panel-shell .sv-trade-grid {{width:100%;}}
+.sv-intraday-panel-shell .sv-trade-level {{width:100%;}}
+@media (max-width:560px) {{.sv-rec-main-card {{gap:10px;padding:12px;}}.sv-rec-symbol {{width:30px;height:30px;flex-basis:30px;}}.sv-rec-action {{font-size:21px;}}.sv-rec-return {{font-size:1.65rem;}}.sv-rec-price-row {{gap:10px;}}}}
+
 .sv-trade-signal {{display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;gap:8px;padding:14px 16px;border:1px solid var(--sv-border);border-left:4px solid var(--sv-trade-accent);border-radius:13px;background:linear-gradient(120deg,rgba(27,43,59,.98),rgba(17,26,38,.98));margin:4px 0 12px;}}
 .sv-trade-signal > div:last-child {{text-align:left!important;}}
 .sv-trade-signal.buy {{background:linear-gradient(115deg,rgba(24,75,65,.62),rgba(17,26,38,.98));}}
@@ -903,7 +919,7 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-metric-grid {{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:10px 0 17px;}}
 .sv-risk-metric-card {{position:relative;overflow:visible;min-height:112px;padding:14px 15px 13px;border-radius:13px;border:1px solid #344153;border-left:3px solid var(--sv-risk-accent);background:linear-gradient(140deg,rgba(35,49,66,.96),rgba(18,26,38,.98));box-shadow:0 7px 18px rgba(0,0,0,.16);}}
 .sv-risk-metric-card:has(.sv-risk-info-wrap[open]) {{z-index:30;}}
-.sv-risk-metric-card::after {{content:"";position:absolute;width:105px;height:105px;right:-40px;bottom:-54px;border-radius:50%;background:var(--sv-risk-glow);filter:blur(2px);pointer-events:none;}}
+
 .sv-risk-card-top {{display:grid;grid-template-columns:minmax(0,1fr) 18px;align-items:start;gap:8px;position:relative;z-index:1;}}
 .sv-risk-card-label {{font-size:.63rem;color:#a8b6c7;font-weight:850;letter-spacing:.085em;text-transform:uppercase;line-height:1.35;}}
 .sv-risk-info-wrap {{position:relative;display:inline-flex;align-items:center;justify-content:center;grid-column:2;grid-row:1;justify-self:end;width:18px;height:20px;outline:none;cursor:help;}}
@@ -3967,7 +3983,7 @@ def render_intraday_forecast_panel(
     forecast_result: dict[str, Any] | None,
     verdict: dict[str, Any] | None,
 ) -> None:
-    """Render validated intraday action plus ATR-based 1R/2R reference levels."""
+    """Render a compact fixed-width intraday action and ATR-based 1R/2R levels."""
     if frame is None or frame.empty or forecast_result is None or not verdict:
         st.info("Intraday forecast unavailable: insufficient recent price history.")
         return
@@ -4013,16 +4029,6 @@ def render_intraday_forecast_panel(
     else:
         tone, accent, glyph = "wait", "#a3afbf", "—"
 
-    st.markdown(
-        f"<div class='sv-trade-signal {tone}' style='--sv-trade-accent:{accent}'>"
-        f"<div><div class='sv-trade-eyebrow'>INTRADAY SIGNAL</div>"
-        f"<div class='sv-trade-action'>{glyph} {action}</div>"
-        f"<div class='sv-trade-reason'>{reason}</div></div>"
-        f"<div><div class='sv-trade-eyebrow' style='text-align:right'>MODEL ESTIMATED MOVE</div>"
-        f"<div class='sv-trade-move'>{projected_move:+.2%}</div></div></div>",
-        unsafe_allow_html=True,
-    )
-
     levels = [
         ("ENTRY", inr(entry), "entry"),
         ("TARGET 1 · 1R", "—", "target"),
@@ -4046,15 +4052,25 @@ def render_intraday_forecast_panel(
         f"<div class='sv-trade-level-value'>{value}</div></div>"
         for label, value, kind in levels
     )
-    st.markdown(f"<div class='sv-trade-grid'>{cards}</div>", unsafe_allow_html=True)
     latest = f"Latest {inr(spot)} · ~1-hour horizon"
     if action == "NOT RECOMMENDED":
-        st.caption(latest + " · Targets withheld until validation and momentum are sufficient.")
+        note = latest + " · Targets withheld until validation and momentum are sufficient."
     else:
-        st.caption(latest + f" · ATR-based levels; model estimate {inr(estimate)}.")
+        note = latest + f" · ATR-based levels; model estimate {inr(estimate)}."
 
-
-
+    st.markdown(
+        f"<div class='sv-intraday-panel-shell'>"
+        f"<div class='sv-trade-signal {tone}' style='--sv-trade-accent:{accent}'>"
+        f"<div><div class='sv-trade-eyebrow'>INTRADAY SIGNAL</div>"
+        f"<div class='sv-trade-action'>{glyph} {action}</div>"
+        f"<div class='sv-trade-reason'>{reason}</div></div>"
+        f"<div><div class='sv-trade-eyebrow'>MODEL ESTIMATED MOVE</div>"
+        f"<div class='sv-trade-move'>{projected_move:+.2%}</div></div></div>"
+        f"<div class='sv-trade-grid'>{cards}</div>"
+        f"<div class='sv-trade-note'>{html_escape(note, quote=True)}</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
 
 def evaluate_alert(
     alert: pd.Series,
@@ -4532,7 +4548,7 @@ def apply_forecast_to_recommendation(
     return recommendation
 
 def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation", symbol: str = "") -> dict[str, Any]:
-    """Render a concise research recommendation with the essential price levels."""
+    """Render a compact, fixed-width research recommendation panel."""
     rec = recommendation_for_stock(frame)
     timeline = estimate_target_timeline_months(frame, rec, symbol) if rec.get("action") != "UNAVAILABLE" else {
         "months": None, "target_date": None, "status": "No validated timeframe available"
@@ -4541,21 +4557,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     rec["target_timeframe_months"] = timeline.get("months")
     rec["target_timeframe_date"] = timeline.get("target_date")
     rec["target_timeframe_status"] = timeline.get("status")
-    timeframe_months = timeline.get("months")
-    timeframe_text = (
-        f"{timeframe_months} month{'s' if timeframe_months != 1 else ''}"
-        if timeframe_months else "Timeframe unavailable"
-    )
-    target_date = timeline.get("target_date")
-    target_date_text = (
-        f" · Target {target_date.strftime('%d %b %Y')}"
-        if target_date is not None and hasattr(target_date, "strftime") else ""
-    )
 
-    st.markdown(
-        f"<div style='color:#39a9e8;font-weight:700;margin:5px 0 10px'>{title}</div>",
-        unsafe_allow_html=True,
-    )
     if rec.get("action") == "UNAVAILABLE":
         st.info(rec.get("reason") or "A reliable research view is unavailable for this stock.")
         return rec
@@ -4570,42 +4572,40 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     }
     bg, accent, glyph = palette[action]
 
+    timeframe_months = timeline.get("months")
+    timeframe_text = (
+        f"{timeframe_months} month{'s' if timeframe_months != 1 else ''}"
+        if timeframe_months else "Timeframe unavailable"
+    )
+    target_date = timeline.get("target_date")
+    target_date_text = (
+        f" · Target {target_date.strftime('%d %b %Y')}"
+        if target_date is not None and hasattr(target_date, "strftime") else ""
+    )
+
+    safe_title = html_escape(str(title), quote=True)
+    safe_action = html_escape(str(action), quote=True)
     st.markdown(
-        f"<div style='background:{bg};border-radius:11px;padding:14px 16px;"
-        f"border-left:4px solid {accent};display:flex;align-items:center;justify-content:space-between;"
-        f"gap:18px;min-height:88px;box-shadow:0 8px 22px rgba(0,0,0,.18)'>"
-        f"<div style='display:flex;align-items:center;gap:12px;min-width:0'>"
-        f"<div style='width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;"
-        f"display:flex;align-items:center;justify-content:center;color:{accent};"
-        f"font-size:22px;font-weight:800'>{glyph}</div>"
+        f"<div class='sv-rec-panel-shell'>"
+        f"<div class='sv-rec-panel-title'>{safe_title}</div>"
+        f"<div class='sv-rec-main-card' style='--sv-rec-bg:{bg};--sv-rec-accent:{accent}'>"
+        f"<div class='sv-rec-main-left'><div class='sv-rec-symbol'>{glyph}</div>"
         f"<div><div style='font-size:10px;color:#aeb9c8;font-weight:800;letter-spacing:.09em'>AI RESEARCH VIEW</div>"
-        f"<div style='font-size:25px;font-weight:900;color:{accent};line-height:1.12'>{action}</div>"
+        f"<div class='sv-rec-action'>{safe_action}</div>"
         f"<div class='sv-rec-meta'>{timeframe_text}{target_date_text}</div></div></div>"
-        f"<div style='flex:0 0 auto;min-width:112px'>"
-        f"<div class='sv-rec-return-label'>Expected return</div>"
-        f"<div class='sv-rec-return'>{pct(rec['expected_return'], True)}</div></div></div>",
-        unsafe_allow_html=True,
-    )
-
-    a, b = st.columns(2)
-    a.markdown(
-        f"<div class='sv-rec-label'>Recommended price</div>"
-        f"<div class='sv-rec-value'>{inr(rec['entry'])}</div>",
-        unsafe_allow_html=True,
-    )
-    b.markdown(
-        f"<div class='sv-rec-label' style='text-align:right'>Target price</div>"
-        f"<div class='sv-rec-value' style='text-align:right'>{inr(rec['target'])}</div>",
-        unsafe_allow_html=True,
-    )
-    st.markdown(
+        f"<div class='sv-rec-return-box'><div class='sv-rec-return-label'>Expected return</div>"
+        f"<div class='sv-rec-return'>{pct(rec['expected_return'], True)}</div></div></div>"
+        f"<div class='sv-rec-price-row'>"
+        f"<div class='sv-rec-price-box'><div class='sv-rec-label'>Recommended price</div>"
+        f"<div class='sv-rec-value'>{inr(rec['entry'])}</div></div>"
+        f"<div class='sv-rec-price-box'><div class='sv-rec-label'>Target price</div>"
+        f"<div class='sv-rec-value'>{inr(rec['target'])}</div></div></div>"
         f"<div class='sv-rec-foot'>Entry range {inr(rec['entry_low'])}–{inr(rec['entry_high'])}"
-        f" · Stop {inr(rec['stop'])} · Latest {inr(rec['spot'])}</div>",
+        f" · Stop {inr(rec['stop'])} · Latest {inr(rec['spot'])}</div>"
+        f"<hr class='sv-rec-divider'></div>",
         unsafe_allow_html=True,
     )
-    st.markdown("<hr style='margin:9px 0;border-color:#2c394b'>", unsafe_allow_html=True)
     return rec
-
 
 def ratio_history_from_statements(income: pd.DataFrame, balance: pd.DataFrame, info: dict[str, Any]) -> pd.DataFrame:
     """Build a limited historical ratio series only where provider statement rows exist."""
