@@ -491,24 +491,20 @@ sv_content_fit_stock_tabs_component = components.declare_component(
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render all tabs in one compact, content-width horizontal strip."""
+    """Render compact, text-width buttons in a single horizontal tab strip."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
 
     current = selected if selected in clean else clean[0]
-
-    # A keyed container lets CSS lay the Streamlit button elements out as a
-    # single intrinsic-width flex row. This avoids st.columns(), whose columns
-    # always occupy and distribute across the full available page width.
     strip_key = "sv_tabstrip_" + re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
+
     st.markdown(
         f"""
         <style>
-        .st-key-{strip_key} {{
-            width: max-content !important;
-            max-width: 100% !important;
-        }}
+        /* Streamlit may put the key class on the vertical block itself,
+           rather than on a parent. Target both DOM arrangements. */
+        .st-key-{strip_key},
         .st-key-{strip_key} [data-testid="stVerticalBlock"] {{
             display: flex !important;
             flex-direction: row !important;
@@ -520,19 +516,29 @@ def _render_intrinsic_tabs(options, selected, key, tab_height=40):
             max-width: 100% !important;
             overflow-x: auto !important;
         }}
+
+        /* Each Streamlit element wrapper should take only its own content width. */
         .st-key-{strip_key} [data-testid="stElementContainer"] {{
+            display: flex !important;
             flex: 0 0 auto !important;
-            width: auto !important;
+            align-items: center !important;
+            width: max-content !important;
             min-width: 0 !important;
             max-width: none !important;
+            margin: 0 !important;
         }}
+
         .st-key-{strip_key} [data-testid="stButton"] {{
-            width: auto !important;
+            display: inline-flex !important;
+            flex: 0 0 auto !important;
+            width: max-content !important;
             min-width: 0 !important;
             max-width: none !important;
         }}
+
         .st-key-{strip_key} [data-testid="stButton"] > button {{
             display: inline-flex !important;
+            flex: 0 0 auto !important;
             width: max-content !important;
             min-width: 0 !important;
             max-width: none !important;
@@ -540,7 +546,6 @@ def _render_intrinsic_tabs(options, selected, key, tab_height=40):
             min-height: {int(tab_height)}px !important;
             padding: 0 14px !important;
             white-space: nowrap !important;
-            flex: 0 0 auto !important;
             border-radius: 8px !important;
             font-size: 12px !important;
             font-weight: 600 !important;
