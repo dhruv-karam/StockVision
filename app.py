@@ -51,7 +51,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.18"
+APP_VERSION = "4.34.19"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -443,6 +443,76 @@ _INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(P
 _INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
 sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Stock editor component: handle, stock details and red remove button in one row.
+_WATCH_EDIT_ROW_HTML = r"""<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;background:transparent;color:#e9eff7;overflow:hidden}
+.wrap{width:100%;padding:0 1px 3px}.list{display:flex;flex-direction:column;width:100%;gap:0}
+.row{display:grid;grid-template-columns:32px minmax(0,1fr) 44px;align-items:center;gap:10px;width:100%;height:70px;min-height:70px;max-height:70px;padding:0 10px;border-bottom:1px solid rgba(140,158,180,.22);background:#171716;transition:background .12s,opacity .12s}
+.row:hover{background:#1c1d1c}.row.dragging{opacity:.42;background:#1c2b36}.row.drop-target{background:#1c2b36;box-shadow:inset 0 0 0 1px rgba(58,200,165,.48)}
+.handle{width:28px;height:42px;display:flex;align-items:center;justify-content:center;color:#8998aa;font-size:22px;line-height:1;letter-spacing:-4px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.handle:active{cursor:grabbing}.details{min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;text-align:center;overflow:hidden}
+.name{width:100%;color:#edf2f8;font-size:13px;font-weight:760;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.exchange{width:100%;color:#9aa7b7;font-size:12px;font-weight:650;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.remove{justify-self:end;width:38px;height:38px;min-width:38px;border:0;border-radius:50%;background:#ed5965;color:#210d12;display:grid;place-items:center;font-size:22px;font-weight:800;line-height:1;cursor:pointer;padding:0}
+.remove:hover{background:#ff707a}.remove:focus-visible,.handle:focus-visible{outline:2px solid #63c5ee;outline-offset:2px}
+.empty{padding:18px 12px;color:#9aa7b7;text-align:center;font-size:12px;border:1px dashed #3a4655;border-radius:9px}
+</style></head><body><div class="wrap"><div class="list" id="list"></div></div>
+<script>
+(function(){
+ const list=document.getElementById('list');let items=[],argsItems=[],dragFrom=-1,sequence=0;
+ function send(value){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:value,dataType:'json'},'*')}
+ function eventId(){return String(Date.now())+'-'+(++sequence)}
+ function setHeight(){const height=Math.max(48,Math.ceil(document.querySelector('.wrap').getBoundingClientRect().height+6));window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:height},'*')}
+ function splitLabel(raw){const parts=String(raw||'').split('\n');return{name:parts.shift()||'',exchange:parts.join(' · ')}}
+ function clearDrag(){dragFrom=-1;document.querySelectorAll('.row').forEach(row=>row.classList.remove('dragging','drop-target'))}
+ function moveItem(from,to,after){
+   if(from<0||to<0||from>=items.length||to>=items.length||from===to)return;
+   const next=items.slice(),moved=next.splice(from,1)[0];let at=to+(after?1:0);if(from<at)at--;
+   at=Math.max(0,Math.min(at,next.length));next.splice(at,0,moved);
+   if(next.every((v,i)=>v===items[i]))return;
+   items=next;render();send({action:'reorder',items:items.slice(),event_id:eventId()});
+ }
+ function render(){
+   list.innerHTML='';
+   if(!items.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='No stocks in this watchlist.';list.appendChild(empty);requestAnimationFrame(setHeight);return}
+   items.forEach((raw,index)=>{
+     const row=document.createElement('div');row.className='row';row.dataset.index=String(index);row.draggable=true;
+     const handle=document.createElement('span');handle.className='handle';handle.textContent='⠿';handle.title='Drag to reorder';handle.setAttribute('role','button');handle.setAttribute('tabindex','0');handle.setAttribute('aria-label','Drag to reorder');
+     const details=document.createElement('div');details.className='details';const split=splitLabel(raw);
+     const name=document.createElement('div');name.className='name';name.textContent=split.name;
+     const exchange=document.createElement('div');exchange.className='exchange';exchange.textContent=split.exchange;details.append(name);if(split.exchange)details.append(exchange);
+     const remove=document.createElement('button');remove.type='button';remove.className='remove';remove.textContent='×';remove.title='Remove stock';remove.setAttribute('aria-label','Remove '+split.name);
+     remove.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();const removed=items[index];items=items.filter((_,i)=>i!==index);render();send({action:'remove',item:removed,items:items.slice(),event_id:eventId()})});
+     row.append(handle,details,remove);
+     row.addEventListener('dragstart',event=>{if(event.target.closest('button.remove')){event.preventDefault();return}dragFrom=index;row.classList.add('dragging');event.dataTransfer.effectAllowed='move';try{event.dataTransfer.setData('text/plain',String(index))}catch(_){}});
+     row.addEventListener('dragend',clearDrag);row.addEventListener('dragover',event=>{event.preventDefault();row.classList.add('drop-target')});row.addEventListener('dragleave',()=>row.classList.remove('drop-target'));
+     row.addEventListener('drop',event=>{event.preventDefault();row.classList.remove('drop-target');let from=dragFrom;if(from<0){try{from=Number(event.dataTransfer.getData('text/plain'))}catch(_){}}const rect=row.getBoundingClientRect();moveItem(from,index,event.clientY>rect.top+rect.height/2);clearDrag()});
+     handle.addEventListener('pointerdown',event=>{if(event.pointerType==='mouse')return;dragFrom=index;handle.setPointerCapture(event.pointerId);row.classList.add('dragging');event.preventDefault()});
+     handle.addEventListener('pointermove',event=>{if(dragFrom<0||event.pointerType==='mouse')return;const target=document.elementFromPoint(event.clientX,event.clientY),targetRow=target&&target.closest('.row');document.querySelectorAll('.row').forEach(candidate=>candidate.classList.toggle('drop-target',candidate===targetRow))});
+     handle.addEventListener('pointerup',event=>{if(dragFrom<0||event.pointerType==='mouse')return;const target=document.elementFromPoint(event.clientX,event.clientY),targetRow=target&&target.closest('.row'),from=dragFrom,to=targetRow?Number(targetRow.dataset.index):-1,rect=targetRow?targetRow.getBoundingClientRect():null,after=!!(rect&&event.clientY>rect.top+rect.height/2);clearDrag();if(to>=0)moveItem(from,to,after)});
+     handle.addEventListener('pointercancel',clearDrag);
+     handle.addEventListener('keydown',event=>{if((event.key==='ArrowUp'||event.key==='ArrowDown')&&items.length>1){event.preventDefault();const to=Math.max(0,Math.min(items.length-1,index+(event.key==='ArrowUp'?-1:1)));if(to!==index){const next=items.slice(),moved=next.splice(index,1)[0];next.splice(to,0,moved);items=next;render();send({action:'reorder',items:items.slice(),event_id:eventId()})}}});
+     list.appendChild(row);
+   });requestAnimationFrame(setHeight);
+ }
+ window.addEventListener('message',event=>{const data=event.data||{};if(data.type!=='streamlit:render')return;const args=data.args||{},next=Array.isArray(args.items)?args.items.map(String):[];if(JSON.stringify(next)!==JSON.stringify(argsItems)){argsItems=next.slice();items=next.slice();render()}else requestAnimationFrame(setHeight)});
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');render();
+})();
+</script></body></html>"""
+_WATCH_EDIT_ROW_DIR = Path(os.getenv(
+    "STOCKVISION_WATCH_EDIT_ROW_COMPONENT_DIR",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_watch_edit_row_component_v1")
+))
+_WATCH_EDIT_ROW_DIR.mkdir(parents=True, exist_ok=True)
+(_WATCH_EDIT_ROW_DIR / "index.html").write_text(_WATCH_EDIT_ROW_HTML, encoding="utf-8")
+sv_watch_edit_row_component = components.declare_component(
+    "stockvision_watch_edit_rows_v1",
+    path=str(_WATCH_EDIT_ROW_DIR),
+)
 
 # Quote-aware dropdown used by the market heatmap index picker. Positive and
 # negative price movement is styled independently in every option row.
@@ -1163,8 +1233,8 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 .sv-watch-list-name {{font-size:1.05rem;font-weight:650;color:var(--sv-text);}}
 .sv-watch-list-namebar button {{height:40px!important;min-height:40px!important;width:42px!important;min-width:42px!important;border-radius:11px!important;}}
 .sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
-div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button,div[class*="st-key-sv_watch_edit_remove_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:0 auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
-div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover,div[class*="st-key-sv_watch_edit_remove_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:0 auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
 div[class*="st-key-sv_watch_manager_delete_column"] > [data-testid="stVerticalBlock"] {{gap:0!important;padding:0!important;margin:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) {{display:flex!important;align-items:center!important;justify-content:center!important;height:62px!important;min-height:62px!important;max-height:62px!important;box-sizing:border-box!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) > [data-testid="stVerticalBlock"] {{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;height:62px!important;min-height:62px!important;padding:0!important;margin:0!important;}}
@@ -7774,39 +7844,47 @@ elif page == "Watchlist & Alerts":
             ]
             st.markdown("<div class='sv-watch-sort-note'>Drag the handle to reorder stocks. Remove stocks with ×.</div>", unsafe_allow_html=True)
 
-            if pending_display_order and SV_SORTABLES_AVAILABLE:
-                sort_col, remove_col = st.columns([10, .78], gap="small", vertical_alignment="top")
-                with sort_col:
-                    sorted_display_order = sv_sort_items(
-                        pending_display_order,
-                        direction="vertical",
-                        custom_style=SORTABLE_WATCHLIST_STYLE,
-                        key=f"sv_watch_stock_sorter_{_slug(selected_name)}_{st.session_state.get(edit_revision_key, 0)}",
-                    )
-                    sorted_display_order = sorted_display_order or pending_display_order
-                with remove_col:
-                    for row_index, display in enumerate(sorted_display_order):
-                        with st.container(key=f"sv_watch_edit_remove_{row_index}"):
-                            if st.button("×", key=f"sv_watch_edit_remove_button_{row_index}", help="Remove stock"):
-                                st.session_state[edit_order_key] = [
-                                    label for label in sorted_display_order if label != display
-                                ]
-                                st.session_state[edit_revision_key] = int(st.session_state.get(edit_revision_key, 0)) + 1
-                                st.rerun()
-                st.session_state[edit_order_key] = list(sorted_display_order)
-            elif pending_display_order:
-                st.info("Install `streamlit-sortables==0.3.1` to drag stocks into a new order.")
-                for row_index, display in enumerate(pending_display_order):
-                    remove_col, label_col = st.columns([.7, 5], vertical_alignment="center")
-                    with remove_col:
-                        if st.button("×", key=f"sv_watch_edit_remove_fallback_{row_index}", help="Remove stock"):
+            if pending_display_order:
+                row_component_key = (
+                    f"sv_watch_edit_rows_{_slug(selected_name)}_"
+                    f"{st.session_state.get(edit_revision_key, 0)}"
+                )
+                row_event = sv_watch_edit_row_component(
+                    items=pending_display_order,
+                    key=row_component_key,
+                    default=None,
+                )
+                if isinstance(row_event, dict):
+                    event_id = str(row_event.get("event_id") or "")
+                    event_state_key = f"sv_watch_edit_row_event_{_slug(selected_name)}"
+                    if event_id and st.session_state.get(event_state_key) != event_id:
+                        st.session_state[event_state_key] = event_id
+                        action = str(row_event.get("action") or "")
+                        event_items = row_event.get("items")
+                        if not isinstance(event_items, list):
+                            event_items = pending_display_order
+                        allowed = set(display_to_symbol)
+                        cleaned_order = []
+                        for item_label in event_items:
+                            item_label = str(item_label)
+                            if item_label in allowed and item_label not in cleaned_order:
+                                cleaned_order.append(item_label)
+                        if action == "reorder":
+                            cleaned_order.extend(
+                                item_label for item_label in pending_display_order
+                                if item_label not in cleaned_order
+                            )
+                            st.session_state[edit_order_key] = cleaned_order
+                        elif action == "remove":
+                            removed_label = str(row_event.get("item") or "")
                             st.session_state[edit_order_key] = [
-                                label for label in pending_display_order if label != display
+                                item_label for item_label in cleaned_order
+                                if item_label != removed_label
                             ]
+                            st.session_state[edit_revision_key] = int(
+                                st.session_state.get(edit_revision_key, 0)
+                            ) + 1
                             st.rerun()
-                    with label_col:
-                        st.markdown(f"<div class='sv-watch-edit-symbol'>{html_escape(display)}</div>", unsafe_allow_html=True)
-
             st.markdown("---")
             with st.container(key="sv_watch_edit_save"):
                 save_edit = st.button("Save", key="sv_watch_edit_save_button", type="primary", width="stretch")
