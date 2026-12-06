@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.45"
+APP_VERSION = "4.34.46"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -7231,47 +7231,56 @@ elif page == "Explore Stocks":
             f"""
             <style>
             div[class*="st-key-sv_stock_detail_tabs_native"] {{
-                width:100%!important;max-width:100%!important;overflow:hidden!important;
+                display:block!important;width:100%!important;max-width:100%!important;overflow:hidden!important;
             }}
             div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stHorizontalBlock"] {{
                 display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;
-                gap:0!important;width:100%!important;min-width:0!important;max-width:100%!important;
-                overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:thin!important;
-                border-bottom:1px solid rgba(125,145,168,.26)!important;
+                justify-content:flex-start!important;column-gap:22px!important;row-gap:0!important;
+                width:max-content!important;min-width:100%!important;max-width:100%!important;
+                overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:none!important;
+                padding:0 4px!important;margin:0!important;border:0!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stHorizontalBlock"]::-webkit-scrollbar {{
+                display:none!important;
             }}
             div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stHorizontalBlock"] > [data-testid="column"] {{
-                flex:0 0 auto!important;width:max-content!important;min-width:max-content!important;
-                max-width:max-content!important;padding:0!important;
+                display:block!important;flex:0 0 auto!important;width:max-content!important;
+                min-width:max-content!important;max-width:max-content!important;
+                padding:0!important;margin:0!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stVerticalBlock"] {{
+                display:flex!important;flex-direction:column!important;gap:0!important;
+                width:max-content!important;min-width:max-content!important;
             }}
             div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stElementContainer"],
             div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stButton"] {{
-                flex:0 0 auto!important;width:max-content!important;min-width:max-content!important;
+                display:block!important;flex:0 0 auto!important;width:max-content!important;
+                min-width:max-content!important;max-width:max-content!important;padding:0!important;margin:0!important;
             }}
             div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stButton"] > button {{
                 display:inline-flex!important;align-items:center!important;justify-content:center!important;
                 width:max-content!important;min-width:max-content!important;max-width:none!important;
-                height:40px!important;min-height:40px!important;padding:0 16px!important;
-                border:1px solid rgba(125,145,168,.30)!important;border-right-width:0!important;
-                border-radius:0!important;background:transparent!important;background-color:transparent!important;
+                height:40px!important;min-height:40px!important;padding:0 4px!important;
+                border:0!important;border-bottom:2px solid transparent!important;border-radius:0!important;
+                background:transparent!important;background-color:transparent!important;
                 color:#aebdce!important;font-size:12px!important;font-weight:650!important;
-                white-space:nowrap!important;box-shadow:none!important;
+                white-space:nowrap!important;box-shadow:none!important;outline:none!important;
             }}
             div[class*="st-key-sv_stock_detail_tabs_native"] div[class*="st-key-sv_stock_detail_tab_item_{active_detail_slug}"] [data-testid="stButton"] > button {{
                 background:transparent!important;background-color:transparent!important;
-                color:#66c5f4!important;border:1px solid #168FE0!important;
-                box-shadow:inset 0 -2px 0 #168FE0,0 0 0 1px rgba(22,143,224,.10)!important;
-                font-weight:800!important;
+                color:#66c5f4!important;border:0!important;border-bottom:2px solid #168FE0!important;
+                box-shadow:none!important;font-weight:800!important;
             }}
             div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stButton"] > button:hover {{
-                background:rgba(22,143,224,.055)!important;border-color:rgba(22,143,224,.60)!important;
-                color:#eaf6ff!important;
+                background:rgba(22,143,224,.045)!important;border:0!important;
+                border-bottom:2px solid rgba(22,143,224,.55)!important;color:#eaf6ff!important;
             }}
             </style>
             """,
             unsafe_allow_html=True,
         )
 
-        tab_widths = [max(1, len(tab_name) + 3) for tab_name in stock_sections]
+        tab_widths = [max(6, len(tab_name)) for tab_name in stock_sections]
         with st.container(key="sv_stock_detail_tabs_native"):
             tab_columns = st.columns(tab_widths, gap="small")
             for tab_column, tab_name in zip(tab_columns, stock_sections):
