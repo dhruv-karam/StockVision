@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.36"
+APP_VERSION = "4.34.37"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1173,8 +1173,27 @@ p,label {{ color:var(--sv-text); }}
 .st-key-sv_bottom_navigation {{position:fixed!important;left:50%!important;bottom:12px!important;transform:translateX(-50%)!important;width:min(620px,calc(100vw - 24px))!important;z-index:999990!important;background:rgba(17,26,38,.98)!important;border:1px solid var(--sv-border)!important;border-radius:16px!important;padding:7px 9px!important;box-shadow:0 12px 36px rgba(0,0,0,.42)!important;}}
 .st-key-sv_bottom_navigation [data-testid="stHorizontalBlock"] {{gap:7px!important;}}
 .st-key-sv_bottom_navigation .stButton>button {{min-height:44px!important;border-radius:11px!important;border:1px solid transparent!important;background:transparent!important;color:var(--sv-muted)!important;font-weight:750!important;}}
-.st-key-sv_bottom_navigation .stButton>button[kind="primary"] {{background:var(--sv-accent)!important;color:#06140f!important;border-color:var(--sv-accent)!important;}}
-.st-key-sv_bottom_navigation .stButton>button:hover {{border-color:var(--sv-accent)!important;color:var(--sv-text)!important;}}
+.st-key-sv_bottom_navigation .stButton>button[kind="primary"],
+.st-key-sv_bottom_navigation .stButton>button[data-testid="stBaseButton-primary"] {{
+  background:#168FE0!important;
+  color:#FFFFFF!important;
+  border-color:#168FE0!important;
+  box-shadow:0 3px 12px rgba(22,143,224,.22)!important;
+}}
+.st-key-sv_bottom_navigation .stButton>button[kind="primary"] svg,
+.st-key-sv_bottom_navigation .stButton>button[data-testid="stBaseButton-primary"] svg {{
+  color:#FFFFFF!important;
+  fill:currentColor!important;
+}}
+.st-key-sv_bottom_navigation .stButton>button:not([kind="primary"]):not([data-testid="stBaseButton-primary"]) {{
+  background:#171E29!important;
+  color:#D5DFEA!important;
+  border:1px solid #35465B!important;
+}}
+.st-key-sv_bottom_navigation .stButton>button:hover {{
+  border-color:#168FE0!important;
+  color:#FFFFFF!important;
+}}
 /* Cleaner, roomy moving-average multi-select */
 div[class*="st-key-sv_detailed_chart_mas_"] [data-testid="stMultiSelect"] {{width:100%!important;}}
 div[class*="st-key-sv_detailed_chart_mas_"] [data-baseweb="select"] > div {{min-height:48px!important;background:var(--sv-surface)!important;border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:5px 8px!important;box-shadow:none!important;}}
