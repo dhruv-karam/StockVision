@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.31"
+APP_VERSION = "4.34.32"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -445,6 +445,119 @@ _INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(P
 _INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
 sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Watchlist navigation uses plain HTML buttons (not Streamlit radio widgets),
+# with a scrollable tab rail and the Manage button in one stable component.
+_WATCHLIST_TABS_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;color:#e9eff7;overflow:hidden}
+.wrap{width:100%;height:48px;display:flex;align-items:stretch;gap:10px;overflow:hidden;border-bottom:1px solid rgba(140,158,180,.22)}
+.viewport{flex:1 1 auto;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.viewport::-webkit-scrollbar{display:none}
+.tabs{display:inline-flex;align-items:stretch;flex-flow:row nowrap;width:max-content;min-width:max-content;height:48px;gap:0}
+.tab{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:max-content;min-width:max-content;height:48px;min-height:48px;max-height:48px;margin:0;padding:0 13px;border:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;color:#9aa8ba;font:650 12px Manrope,Arial,sans-serif;line-height:1;white-space:nowrap;cursor:pointer;outline:none}
+.tab:hover{color:#e7eef7;background:rgba(21,159,224,.045)}
+.tab[aria-selected="true"]{color:#23b5f0;border-bottom-color:#159fe8;font-weight:800}
+.tab:focus-visible,.manage:focus-visible{outline:2px solid #3ac8a5;outline-offset:-3px}
+.manage{flex:0 0 48px;width:48px;height:40px;align-self:flex-start;margin:3px 0 0;padding:0;border:1px solid #3c4655;border-radius:12px;background:#211f1d;color:#e8eef6;font-size:17px;line-height:1;display:grid;place-items:center;cursor:pointer}
+.manage:hover{background:#2a2c30;border-color:#627187}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="viewport" id="viewport">
+    <div class="tabs" id="tabs" role="tablist" aria-label="Watchlists"></div>
+  </div>
+  <button class="manage" id="manage" type="button" aria-label="Manage watchlists" title="Manage watchlists">☷</button>
+</div>
+<script>
+(function(){
+ const tabsRoot=document.getElementById('tabs');
+ const viewport=document.getElementById('viewport');
+ const manageButton=document.getElementById('manage');
+ let options=[],selected='',sequence=0,lastArgs='';
+ function send(action,name){
+   const id=String(Date.now())+'-'+(++sequence);
+   window.parent.postMessage({
+     isStreamlitMessage:true,
+     type:'streamlit:setComponentValue',
+     value:{action:action,name:name||'',event_id:id},
+     dataType:'json'
+   },'*');
+ }
+ function setHeight(){
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:50},'*');
+ }
+ function render(){
+   tabsRoot.replaceChildren();
+   options.forEach((name,index)=>{
+     const button=document.createElement('button');
+     button.type='button';
+     button.className='tab';
+     button.textContent=name;
+     button.setAttribute('role','tab');
+     button.setAttribute('aria-selected',name===selected?'true':'false');
+     button.tabIndex=name===selected?0:-1;
+     button.addEventListener('click',()=>{
+       if(name===selected)return;
+       selected=name;
+       render();
+       send('select',name);
+     });
+     button.addEventListener('keydown',event=>{
+       if(event.key!=='ArrowRight'&&event.key!=='ArrowLeft')return;
+       event.preventDefault();
+       const next=(index+(event.key==='ArrowRight'?1:-1)+options.length)%options.length;
+       const target=options[next];
+       selected=target;
+       render();
+       send('select',target);
+       const active=[...tabsRoot.children].find(x=>x.textContent===target);
+       if(active){active.focus();active.scrollIntoView({block:'nearest',inline:'nearest'});}
+     });
+     tabsRoot.appendChild(button);
+   });
+   const active=[...tabsRoot.children].find(x=>x.textContent===selected);
+   if(active)active.scrollIntoView({block:'nearest',inline:'nearest'});
+   setHeight();
+ }
+ manageButton.addEventListener('click',()=>send('manage',''));
+ window.addEventListener('message',event=>{
+   const data=event.data||{};
+   if(data.type!=='streamlit:render')return;
+   const args=data.args||{};
+   const nextOptions=Array.isArray(args.options)?args.options.map(String):[];
+   const nextSelected=String(args.selected||'');
+   const signature=JSON.stringify([nextOptions,nextSelected]);
+   if(signature!==lastArgs){
+     lastArgs=signature;
+     options=nextOptions;
+     selected=options.includes(nextSelected)?nextSelected:(options[0]||'');
+     render();
+   }else setHeight();
+ });
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
+ setHeight();
+})();
+</script>
+</body>
+</html>"""
+_WATCHLIST_TABS_DIR = Path(os.getenv(
+    "STOCKVISION_WATCHLIST_TABS_COMPONENT_DIR",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_watchlist_tabs_component_v2")
+))
+_WATCHLIST_TABS_DIR.mkdir(parents=True, exist_ok=True)
+(_WATCHLIST_TABS_DIR / "index.html").write_text(_WATCHLIST_TABS_HTML, encoding="utf-8")
+sv_watchlist_tabs_component = components.declare_component(
+    "stockvision_watchlist_tabs_v2",
+    path=str(_WATCHLIST_TABS_DIR),
+)
 
 # Dedicated filter bottom sheet matching the supplied mobile trading-app reference.
 _WATCH_FILTER_SHEET_HTML = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<style>\n:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0;width:100%;background:transparent;color:#f0f3f8;overflow:hidden}\n.sheet{width:100%;height:620px;min-height:620px;background:#0e1119;color:#f0f3f8;padding:16px 28px 18px;display:flex;flex-direction:column}\n.close-row{height:40px;display:flex;align-items:flex-start;justify-content:flex-end;flex:0 0 40px}\n.close{width:34px;height:34px;border:0;background:transparent;color:#dce2eb;font-size:31px;font-weight:300;line-height:1;cursor:pointer;padding:0;display:grid;place-items:center}\n.head{height:55px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex:0 0 55px}\n.title{font-size:19px;font-weight:760;letter-spacing:-.02em;color:#f1f4f8}\n.clear{border:0;background:transparent;color:#159fe8;font-size:17px;font-weight:650;cursor:pointer;padding:7px 0}\n.exchange-row{display:flex;align-items:center;gap:13px;flex-wrap:wrap;min-height:54px;padding:3px 0 8px}\n.pill{height:50px;min-width:108px;padding:0 18px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#cbd7e5;font-size:16px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.pill.active{border:1.5px solid #17b7f2;background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22);text-shadow:0 1px 1px rgba(0,0,0,.18)}\n.pill:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}\n.sort-head{height:74px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 74px;margin-top:6px}\n.sort-title{font-size:17px;font-weight:650;color:#f1f4f8}\n.default-pill{min-width:128px;height:54px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#d4deea;font-size:16px;font-weight:600;padding:0 18px;cursor:pointer;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.default-pill.active{background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);border:1.5px solid #17b7f2;color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22)}\n.sort-list{display:flex;flex-direction:column;flex:1;min-height:0}\n.sort-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:84px;border-bottom:1px solid rgba(145,160,180,.20)}\n.sort-label{font-size:16px;font-weight:550;color:#e6ebf2;white-space:nowrap}\n.choices{display:flex;align-items:center;justify-content:flex-end;gap:10px}\n.choice{height:51px;min-width:128px;padding:0 16px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#d4deea;font-size:15px;font-weight:600;white-space:nowrap;cursor:pointer;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.choice.active{background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);border:1.5px solid #17b7f2;color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22);text-shadow:0 1px 1px rgba(0,0,0,.18)}\n.choice:focus-visible,.default-pill:focus-visible,.clear:focus-visible,.close:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}\n@media(max-width:760px){\n .sheet{padding-left:28px;padding-right:28px}\n .sort-row{grid-template-columns:minmax(0,1fr) auto;gap:7px}\n .choices{gap:8px}\n .choice{min-width:0;padding:0 14px;font-size:14px}\n}\n@media(max-width:560px){\n .sheet{padding-left:20px;padding-right:20px}\n .exchange-row{gap:9px}\n .pill{min-width:0;height:44px;padding:0 18px;font-size:15px}\n .sort-head{height:68px;flex-basis:68px}\n .default-pill{height:46px;min-width:108px}\n .sort-row{min-height:80px}\n .sort-label{font-size:14px}\n .choice{height:44px;padding:0 10px;font-size:12px}\n .choices{gap:6px}\n}\n@media(max-width:380px){\n .sheet{padding-left:15px;padding-right:15px}\n .choice{padding:0 7px;font-size:11px}\n .choices{gap:4px}\n .pill{padding:0 14px}\n}\n</style>\n</head>\n<body>\n<div class="sheet" id="sheet">\n  <div class="close-row"><button class="close" id="close" aria-label="Close filters">×</button></div>\n  <div class="head">\n    <div class="title">Filters</div>\n    <button class="clear" id="clear">Clear</button>\n  </div>\n  <div class="exchange-row" id="exchanges"></div>\n  <div class="sort-head">\n    <div class="sort-title">Sort by</div>\n    <button class="default-pill" id="defaultSort">Default</button>\n  </div>\n  <div class="sort-list" id="sortRows"></div>\n</div>\n<script>\n(function(){\n const exchangeChoices=[\'NSE\',\'BSE\',\'MCX\'];\n const sortChoices=[\n   {key:\'% Change\',label:\'% Change\',low:\'Low to high\',high:\'High to low\'},\n   {key:\'Alphabetically\',label:\'Alphabetically\',low:\'A to Z\',high:\'Z to A\'},\n   {key:\'Last traded price\',label:\'Last Traded Price\',low:\'Low to high\',high:\'High to low\'}\n ];\n const root=document.getElementById(\'sheet\');\n const exchangesNode=document.getElementById(\'exchanges\');\n const rowsNode=document.getElementById(\'sortRows\');\n let state={exchanges:[\'NSE\',\'BSE\',\'MCX\'],sort_by:\'Default\',sort_direction:\'Saved order\'};\n let lastArgs=null,seq=0;\n\n function send(action,extra){\n   const eventId=String(Date.now())+\'-\'+(++seq);\n   window.parent.postMessage({\n     isStreamlitMessage:true,\n     type:\'streamlit:setComponentValue\',\n     value:Object.assign({action:action,event_id:eventId},extra||{}),\n     dataType:\'json\'\n   },\'*\');\n }\n function frameHeight(){\n   const h=Math.ceil(root.getBoundingClientRect().height+2);\n   window.parent.postMessage({isStreamlitMessage:true,type:\'streamlit:setFrameHeight\',height:h},\'*\');\n }\n function exchangeButton(name){\n   const button=document.createElement(\'button\');\n   button.type=\'button\';\n   button.className=\'pill\'+(state.exchanges.includes(name)?\' active\':\'\');\n   button.textContent=name;\n   button.setAttribute(\'aria-pressed\',state.exchanges.includes(name)?\'true\':\'false\');\n   button.addEventListener(\'click\',()=>{\n     const next=new Set(state.exchanges);\n     if(next.has(name))next.delete(name);else next.add(name);\n     state.exchanges=exchangeChoices.filter(x=>next.has(x));\n     render();\n     send(\'update\',state);\n   });\n   return button;\n }\n function render(){\n   exchangesNode.innerHTML=\'\';\n   exchangeChoices.forEach(name=>exchangesNode.appendChild(exchangeButton(name)));\n   const defaultButton=document.getElementById(\'defaultSort\');\n   defaultButton.classList.toggle(\'active\',state.sort_by===\'Default\');\n   defaultButton.setAttribute(\'aria-pressed\',state.sort_by===\'Default\'?\'true\':\'false\');\n   defaultButton.onclick=()=>{\n     state.sort_by=\'Default\';\n     state.sort_direction=\'Saved order\';\n     render();\n     send(\'update\',state);\n   };\n   rowsNode.innerHTML=\'\';\n   sortChoices.forEach(option=>{\n     const row=document.createElement(\'div\');row.className=\'sort-row\';\n     const label=document.createElement(\'div\');label.className=\'sort-label\';label.textContent=option.label;\n     const choices=document.createElement(\'div\');choices.className=\'choices\';\n     const low=document.createElement(\'button\');low.type=\'button\';low.className=\'choice\';\n     low.textContent=option.low;\n     const high=document.createElement(\'button\');high.type=\'button\';high.className=\'choice\';\n     high.textContent=option.high;\n     const activeForRow=state.sort_by===option.key;\n     const lowActive=activeForRow&&(state.sort_direction=== \'Low to high\'||state.sort_direction===\'A to Z\');\n     const highActive=activeForRow&&(state.sort_direction===\'High to low\'||state.sort_direction===\'Z to A\');\n     low.classList.toggle(\'active\',lowActive);high.classList.toggle(\'active\',highActive);\n     low.setAttribute(\'aria-pressed\',lowActive?\'true\':\'false\');\n     high.setAttribute(\'aria-pressed\',highActive?\'true\':\'false\');\n     low.addEventListener(\'click\',()=>{\n       state.sort_by=option.key;\n       state.sort_direction=option.low;\n       render();send(\'update\',state);\n     });\n     high.addEventListener(\'click\',()=>{\n       state.sort_by=option.key;\n       state.sort_direction=option.high;\n       render();send(\'update\',state);\n     });\n     choices.append(low,high);row.append(label,choices);rowsNode.appendChild(row);\n   });\n   requestAnimationFrame(frameHeight);\n }\n document.getElementById(\'close\').addEventListener(\'click\',()=>send(\'close\'));\n document.getElementById(\'clear\').addEventListener(\'click\',()=>{\n   state={exchanges:exchangeChoices.slice(),sort_by:\'Default\',sort_direction:\'Saved order\'};\n   render();send(\'clear\',state);\n });\n window.addEventListener(\'message\',event=>{\n   const data=event.data||{};\n   if(data.type!==\'streamlit:render\')return;\n   const args=data.args||{};\n   const incoming={\n     exchanges:Array.isArray(args.exchanges)?args.exchanges.slice():exchangeChoices.slice(),\n     sort_by:args.sort_by||\'Default\',\n     sort_direction:args.sort_direction||\'Saved order\'\n   };\n   const json=JSON.stringify(incoming);\n   if(json!==lastArgs){state=incoming;lastArgs=json;render();}\n   else requestAnimationFrame(frameHeight);\n });\n window.parent.postMessage({isStreamlitMessage:true,type:\'streamlit:componentReady\',apiVersion:1},\'*\');\n render();\n})();\n</script>\n</body>\n</html>'
@@ -1234,44 +1347,7 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 .sv-watch-toolbar {{display:grid;grid-template-columns:minmax(0,1fr) 48px 48px;gap:9px;align-items:center;margin:8px 0 13px;}}
 .sv-watch-toolbar button {{height:46px!important;min-height:46px!important;border-radius:13px!important;}}
 
-/* Watchlist categories: one real horizontal strip, never a grid of shrinking columns. */
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div[role="radiogroup"] {{
- display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;gap:0!important;
- width:100%!important;max-width:100%!important;overflow-x:auto!important;overflow-y:hidden!important;
- scrollbar-width:thin!important;padding:0 0 2px!important;border-bottom:1px solid rgba(140,158,180,.20)!important;
-}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{
- flex:0 0 auto!important;width:auto!important;min-width:max-content!important;max-width:none!important;
- padding:10px 14px 11px!important;margin:0!important;border:0!important;border-bottom:2px solid transparent!important;
- border-radius:0!important;background:transparent!important;color:#9aa8ba!important;font-weight:650!important;
- white-space:nowrap!important;justify-content:center!important;
-}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked) {{
- color:#e9eff7!important;border-bottom-color:#159fe8!important;background:transparent!important;
-}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label p {{white-space:nowrap!important;}}
-/* Text-only watchlist tabs: hide Streamlit/BaseWeb radio indicators, retain labels and active underline. */
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label > div:first-child,
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label input[type="radio"],
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label [role="radio"],
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label svg {{
-  display:none!important;
-  visibility:hidden!important;
-  width:0!important;
-  min-width:0!important;
-  max-width:0!important;
-  height:0!important;
-  min-height:0!important;
-  margin:0!important;
-  padding:0!important;
-  border:0!important;
-  opacity:0!important;
-}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{
-  gap:0!important;
-  padding-left:14px!important;
-  padding-right:14px!important;
-}}
+/* Watchlist navigation is rendered by stockvision_watchlist_tabs_v2. */
 div[class*="st-key-sv_watch_manager_item_"] {{padding:0 8px!important;border-bottom:1px solid rgba(140,158,180,.18)!important;}}
 div[class*="st-key-sv_watch_manager_item_"] [data-testid="stMarkdownContainer"] p {{margin:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_button_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;
@@ -1334,16 +1410,6 @@ div[class*="st-key-sv_watch_edit_save"] button {{width:100%!important;min-height
 div[class*="st-key-sv_watch_manage_new_form"] {{border-top:1px solid rgba(140,158,180,.20)!important;padding-top:12px!important;margin-top:12px!important;}}
  div[data-testid="stDialog"] [role="dialog"] {{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;margin:0!important;border-radius:22px 22px 0 0!important;max-height:82vh!important;overflow-y:auto!important;}}
 }}
-div[class*="st-key-sv_watchlist_tabs"] {{width:100%!important;max-width:100%!important;overflow:hidden!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"] {{display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;gap:18px!important;overflow-x:auto!important;overflow-y:hidden!important;width:100%!important;min-width:0!important;max-width:100%!important;padding:2px 1px 0!important;border-bottom:1px solid rgba(136,153,174,.24)!important;scrollbar-width:thin!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"]::-webkit-scrollbar {{height:3px!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stHorizontalBlock"] > [data-testid="column"] {{flex:0 0 max-content!important;width:max-content!important;min-width:max-content!important;max-width:max-content!important;}}
-div[class*="st-key-sv_watchlist_tabs"] [data-testid="stButton"] {{width:max-content!important;min-width:max-content!important;}}
-div[class*="st-key-sv_watch_tab_"] {{width:max-content!important;min-width:max-content!important;}}
-div[class*="st-key-sv_watch_tab_"] button {{display:inline-flex!important;align-items:center!important;justify-content:center!important;min-height:42px!important;height:42px!important;width:max-content!important;min-width:max-content!important;max-width:none!important;padding:8px 5px 10px!important;border:0!important;border-bottom:3px solid transparent!important;border-radius:0!important;background:transparent!important;color:#9aa8ba!important;box-shadow:none!important;font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
-div[class*="st-key-sv_watch_tab_"] button p {{font-size:.82rem!important;font-weight:750!important;white-space:nowrap!important;}}
-div[class*="st-key-sv_watch_tab_"] button[kind="primary"],div[class*="st-key-sv_watch_tab_"] button[data-testid="stBaseButton-primary"] {{border-bottom-color:#159fe0!important;background:transparent!important;color:#25b5f2!important;}}
-div[class*="st-key-sv_watch_tab_"] button:hover {{background:rgba(21,159,224,.06)!important;color:#54c4f2!important;}}
 div[class*="st-key-sv_watch_add_query"] input {{min-height:2.9rem!important;border-radius:14px!important;background:#141c28!important;border-color:#3a485a!important;}}
 div[class*="st-key-sv_watchlist_filters"] button,div[class*="st-key-sv_watchlist_edit_toggle"] button {{min-height:2.9rem!important;min-width:2.9rem!important;border-radius:13px!important;}}
 div[data-testid="stDialog"] [role="dialog"] {{border:1px solid #34465b!important;border-radius:20px!important;background:#111923!important;}}
@@ -8677,30 +8743,32 @@ elif page == "Watchlist & Alerts":
                 st.toast("Watchlist saved.")
                 st.rerun()
         else:
-            # Main watchlist: a true horizontally scrollable tab strip. A radio
-            # group avoids the text collision caused by dividing the screen into
-            # one Streamlit column per list name.
-            selected_col, manage_col = st.columns([6, .72], gap="small", vertical_alignment="center")
-            with selected_col:
-                if st.session_state.get("sv_watchlist_tab_radio") not in names:
-                    st.session_state.pop("sv_watchlist_tab_radio", None)
-                with st.container(key="sv_watchlist_tabs"):
-                    active_watchlist = st.radio(
-                        "Watchlists", names, index=names.index(selected_name),
-                        horizontal=True, label_visibility="collapsed",
-                        key="sv_watchlist_tab_radio",
-                    )
-                if active_watchlist != selected_name:
-                    st.session_state["sv_watchlist_selected_name"] = active_watchlist
-                    st.session_state["sv_selected_watchlist"] = active_watchlist
-                    st.rerun()
-                selected_name = active_watchlist
-                st.session_state["sv_watchlist_selected_name"] = selected_name
-                st.session_state["sv_selected_watchlist"] = selected_name
-            with manage_col:
-                if st.button("☷", key="sv_watch_manage_open", help="Manage watchlists", width="stretch"):
-                    st.session_state["sv_watch_manage_screen"] = True
-                    st.rerun()
+            # Text-only Watchlist tabs: each tab and the Manage control share
+            # one HTML component. No radio widgets or circular indicators exist.
+            st.session_state.pop("sv_watchlist_tab_radio", None)
+            tab_event = sv_watchlist_tabs_component(
+                options=names,
+                selected=selected_name,
+                key="sv_watchlist_tabs_component",
+                default=None,
+            )
+            if isinstance(tab_event, dict):
+                event_id = str(tab_event.get("event_id") or "")
+                if event_id and st.session_state.get("sv_watchlist_tabs_last_event") != event_id:
+                    st.session_state["sv_watchlist_tabs_last_event"] = event_id
+                    if tab_event.get("action") == "select":
+                        requested_name = str(tab_event.get("name") or "")
+                        if requested_name in names:
+                            selected_name = requested_name
+                            st.session_state["sv_watchlist_selected_name"] = selected_name
+                            st.session_state["sv_selected_watchlist"] = selected_name
+                            st.rerun()
+                    elif tab_event.get("action") == "manage":
+                        st.session_state["sv_watch_manage_screen"] = True
+                        st.rerun()
+
+            st.session_state["sv_watchlist_selected_name"] = selected_name
+            st.session_state["sv_selected_watchlist"] = selected_name
 
             watch = db_get_watchlist(selected_name)
             watch_count = len(watch)
