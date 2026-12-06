@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.46"
+APP_VERSION = "4.34.47"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -474,13 +474,12 @@ _BLUE_SEGMENTED_HTML = r"""<!doctype html>
 html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}
 .viewport{width:max-content;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .viewport::-webkit-scrollbar{display:none}
-.group{display:inline-flex;align-items:stretch;flex-flow:row nowrap;width:max-content;min-width:max-content;height:40px;border:1px solid #465365;border-radius:9px;overflow:hidden;background:#111923}
-.segment{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:max-content;min-width:max-content;height:38px;min-height:38px;margin:0;padding:0 15px;border:0;border-right:1px solid #384657;border-radius:0;background:#171f2a;color:#d4deea;font:650 12px Manrope,Arial,sans-serif;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:background .12s,border-color .12s,color .12s}
-.segment:last-child{border-right:0}
-.segment:hover:not([aria-pressed="true"]){background:#202d3d;color:#fff}
-.segment[aria-pressed="true"]{position:relative;z-index:1;background:#168FE0!important;color:#fff!important;border-right-color:#168FE0!important;font-weight:800;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.group{display:inline-flex;align-items:stretch;flex-flow:row nowrap;width:max-content;min-width:max-content;min-height:40px;gap:22px;border:0;border-radius:0;overflow:visible;background:transparent}
+.segment{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:max-content;min-width:max-content;height:40px;min-height:40px;margin:0;padding:0 4px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:#aebdce;font:650 12px Manrope,Arial,sans-serif;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:color .12s,border-color .12s}
+.segment:hover:not([aria-pressed="true"]){background:transparent;color:#eaf6ff;border-bottom-color:rgba(22,143,224,.45)}
+.segment[aria-pressed="true"]{position:relative;z-index:1;background:transparent!important;color:#66c5f4!important;border:0!important;border-bottom:2px solid #168FE0!important;font-weight:800;box-shadow:none!important}
 .segment:focus-visible{outline:2px solid #7ac7f5;outline-offset:-3px}
-@media(max-width:520px){.segment{padding:0 13px;font-size:11.5px}}
+@media(max-width:520px){.group{gap:18px}.segment{padding:0 3px;font-size:11.5px}}
 </style>
 </head>
 <body>
@@ -556,13 +555,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
 </body>
 </html>"""
 _BLUE_SEGMENTED_DIR = Path(os.getenv(
-    "STOCKVISION_BLUE_SEGMENTED_COMPONENT_DIR",
-    str(Path(__import__("tempfile").gettempdir()) / "stockvision_blue_segmented_component_v1")
+    "STOCKVISION_BLUE_SEGMENTED_COMPONENT_DIR_V2",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_blue_segmented_component_v2")
 ))
 _BLUE_SEGMENTED_DIR.mkdir(parents=True, exist_ok=True)
 (_BLUE_SEGMENTED_DIR / "index.html").write_text(_BLUE_SEGMENTED_HTML, encoding="utf-8")
 sv_blue_segmented_component = components.declare_component(
-    "stockvision_blue_segmented_v1",
+    "stockvision_blue_segmented_v2",
     path=str(_BLUE_SEGMENTED_DIR),
 )
 
@@ -807,28 +806,25 @@ html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width:
    Every wrapper is intrinsic-width; only the individual buttons determine the
    overall strip length. On narrow screens the page can scroll horizontally. */
 .viewport { display: inline-block; width: max-content; min-width: 0; max-width: none; overflow: visible; padding: 1px 1px 4px; }
-.tabs { display: inline-flex; flex: 0 0 auto; flex-flow: row nowrap; align-items: stretch; width: max-content; min-width: 0; max-width: none; gap: 0; }
+.tabs { display: inline-flex; flex: 0 0 auto; flex-flow: row nowrap; align-items: stretch; width: max-content; min-width: 0; max-width: none; gap: 22px; }
 .tab {
   appearance: none; -webkit-appearance: none; box-sizing: border-box;
   display: flex; flex: 0 0 auto; width: max-content; min-width: max-content; max-width: none;
   height: 40px; min-height: 40px; max-height: 40px;
-  align-items: center; justify-content: center; margin: 0; padding: 0 16px;
-  border: 1px solid rgba(125,145,168,.30); border-right-width: 0; border-radius: 0;
+  align-items: center; justify-content: center; margin: 0; padding: 0 4px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
   background: transparent; color: #aebdce; font: 600 12px Manrope, Arial, sans-serif;
   line-height: 1; letter-spacing: 0; text-align: center; white-space: nowrap;
   overflow: visible; text-overflow: clip; cursor: pointer;
 }
-.tab:first-child { border-radius: 8px 0 0 8px; }
-.tab:last-child { border-right-width: 1px; border-radius: 0 8px 8px 0; }
-.tab:only-child { border-radius: 8px; }
-.tab:hover { background: rgba(22,143,224,.055); border-color: rgba(22,143,224,.55); color:#eaf6ff; }
+.tab:hover { background: transparent; border: 0; border-bottom: 2px solid rgba(22,143,224,.45); color:#eaf6ff; }
 .tab[aria-pressed="true"] {
   position: relative; z-index: 1; color: #66c5f4!important;
-  background: transparent!important; border: 1px solid #168FE0!important;
-  box-shadow: inset 0 -2px 0 #168FE0, 0 0 0 1px rgba(22,143,224,.10);
-  font-weight: 800;
+  background: transparent!important; border: 0!important;
+  border-bottom: 2px solid #168FE0!important;
+  box-shadow: none!important; font-weight: 800;
 }
-.tab:focus-visible { outline: 2px solid #3ac8a5; outline-offset: -3px; }
+.tab:focus-visible { outline: 2px solid #7ac7f5; outline-offset: -3px; }
 </style>
 </head>
 <body>
@@ -945,14 +941,14 @@ html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width:
 </html>"""
 _CONTENT_FIT_STOCK_TABS_DIR = Path(
     os.getenv(
-        "STOCKVISION_CONTENT_FIT_TABS_COMPONENT_DIR_V2",
-        str(Path(__import__("tempfile").gettempdir()) / "stockvision_content_fit_tabs_component_v2"),
+        "STOCKVISION_CONTENT_FIT_TABS_COMPONENT_DIR_V3",
+        str(Path(__import__("tempfile").gettempdir()) / "stockvision_content_fit_tabs_component_v3"),
     )
 )
 _CONTENT_FIT_STOCK_TABS_DIR.mkdir(parents=True, exist_ok=True)
 (_CONTENT_FIT_STOCK_TABS_DIR / "index.html").write_text(_CONTENT_FIT_STOCK_TABS_HTML, encoding="utf-8")
 sv_content_fit_stock_tabs_component = components.declare_component(
-    "stockvision_content_fit_stock_tabs_v2", path=str(_CONTENT_FIT_STOCK_TABS_DIR)
+    "stockvision_content_fit_stock_tabs_v3", path=str(_CONTENT_FIT_STOCK_TABS_DIR)
 )
 
 
@@ -1286,21 +1282,66 @@ div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(-
 [data-testid="stCaptionContainer"] p {{ color:var(--sv-muted); font-size:.72rem; }}
 /* Blue is the navigation/segmented-control accent; financial gain/loss colours remain semantic. */
 input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
+/* All native segmented selectors share the transparent app-tab treatment. */
+[data-testid="stSegmentedControl"] {{
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}}
+[data-testid="stSegmentedControl"] > div {{
+  display:flex!important;align-items:stretch!important;gap:22px!important;
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}}
+[data-testid="stSegmentedControl"] button,
+[data-testid="stSegmentedControl"] [role="radio"] {{
+  background:transparent!important;background-color:transparent!important;
+  color:#aebdce!important;border:0!important;border-radius:0!important;
+  border-bottom:2px solid transparent!important;box-shadow:none!important;
+  padding-left:4px!important;padding-right:4px!important;
+}}
 [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 [data-testid="stSegmentedControl"] button[aria-checked="true"],
 [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
-  background:#168FE0!important;
-  background-color:#168FE0!important;
-  color:#FFFFFF!important;
-  border-color:#168FE0!important;
-  box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
+  background:transparent!important;background-color:transparent!important;
+  color:#66c5f4!important;border:0!important;
+  border-bottom:2px solid #168FE0!important;box-shadow:none!important;font-weight:800!important;
 }}
 [data-testid="stSegmentedControl"] button[aria-pressed="true"] *,
 [data-testid="stSegmentedControl"] button[aria-checked="true"] *,
 [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] * {{
-  color:#FFFFFF!important;
+  color:#66c5f4!important;
 }}
 [data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-ui-accent)!important;box-shadow:0 0 0 1px var(--sv-ui-accent)!important;}}
+/* Native Streamlit tabs: transparent text tabs with a blue active underline. */
+[data-testid="stTabs"] {{
+  background:transparent!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab-list"] {{
+  display:flex!important;align-items:stretch!important;gap:22px!important;
+  background:transparent!important;border:0!important;
+  border-bottom:1px solid rgba(125,145,168,.26)!important;
+  box-shadow:none!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab"] {{
+  position:relative!important;display:inline-flex!important;align-items:center!important;
+  justify-content:center!important;padding:0 4px!important;margin:0!important;
+  min-height:40px!important;height:40px!important;
+  background:transparent!important;color:#aebdce!important;
+  border:0!important;border-radius:0!important;box-shadow:none!important;
+  font-weight:650!important;white-space:nowrap!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab"][aria-selected="true"],
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] {{
+  background:transparent!important;color:#66c5f4!important;
+  border:0!important;box-shadow:inset 0 -2px 0 #168FE0!important;font-weight:800!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab-highlight"] {{
+  background:#168FE0!important;height:2px!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab-border"] {{
+  background:rgba(125,145,168,.26)!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab"]:hover {{
+  background:transparent!important;color:#eaf6ff!important;
+}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] {{background:#173d3b!important;border-color:#2b766e!important;color:#e6fbf7!important;}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] span {{color:#e6fbf7!important;}}
 .sv-sentiment {{display:inline-flex;align-items:center;padding:4px 9px;border-radius:20px;font-size:.66rem;font-weight:850;letter-spacing:.06em;text-transform:uppercase;border:1px solid transparent;}}
@@ -1671,10 +1712,10 @@ div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"
 .sv-mono {{ font-family:'DM Mono',monospace; }}
 
 .sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:8px 0 7px; }}
-div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem; border-radius:10px; font-size:.92rem; font-weight:850; letter-spacing:.025em; border:1px solid #26384c !important; transition:background .15s ease,border-color .15s ease,color .15s ease; }}
-div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:#079fe3 !important; border-color:#079fe3 !important; color:#ffffff !important; box-shadow:0 3px 12px rgba(7,159,227,.22); }}
-div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:#111a26 !important; border-color:#26384c !important; color:#aebdce !important; }}
-div[class*="st-key-sv_main_tab_"] button[kind="secondary"]:hover {{ background:#17283a !important; border-color:#078dca !important; color:#e7f5ff !important; }}
+div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem;background:transparent!important;border:0!important;border-bottom:2px solid transparent!important;border-radius:0!important;color:#aebdce!important;font-size:.92rem;font-weight:750;letter-spacing:.025em;box-shadow:none!important;transition:color .15s ease,border-color .15s ease; }}
+div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:transparent!important;border:0!important;border-bottom:2px solid #168FE0!important;color:#66c5f4!important;box-shadow:none!important; }}
+div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:transparent!important;border:0!important;border-bottom:2px solid transparent!important;color:#aebdce!important; }}
+div[class*="st-key-sv_main_tab_"] button:hover {{ background:transparent!important;border-bottom-color:rgba(22,143,224,.50)!important;color:#eaf6ff!important; }}
 /* Stock-detail tabs use native stateful buttons; old segmented-control rules removed. */
 /* Content-width stock-chart range options. */
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button,
@@ -1683,7 +1724,8 @@ div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"]
 }}
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
- background:#168FE0!important;background-color:#168FE0!important;border-color:#168FE0!important;color:#FFFFFF!important;box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
+ background:transparent!important;background-color:transparent!important;border:0!important;
+ border-bottom:2px solid #168FE0!important;color:#66c5f4!important;box-shadow:none!important;font-weight:800!important;
 }}
 /* Compact Candlestick / Line selector: group both labels without stretching. */
 div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stElementContainer"] {{
@@ -1704,7 +1746,8 @@ div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] 
 }}
 div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
- background:#168FE0!important;background-color:#168FE0!important;border-color:#168FE0!important;color:#FFFFFF!important;box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
+ background:transparent!important;background-color:transparent!important;border:0!important;
+ border-bottom:2px solid #168FE0!important;color:#66c5f4!important;box-shadow:none!important;font-weight:800!important;
 }}
 [data-testid="stPlotlyChart"] {{
  display:block !important; width:100% !important; min-width:0 !important;
@@ -9347,17 +9390,19 @@ _active_bottom_slug = _slug(_active_bottom_name)
 st.markdown(
     f"""
     <style>
-    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] button,
-    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] [data-testid="stBaseButton-secondary"] {{
-        background:#168FE0!important;
-        background-color:#168FE0!important;
-        color:#FFFFFF!important;
-        border:1px solid #168FE0!important;
-        box-shadow:0 3px 12px rgba(22,143,224,.30)!important;
+    .st-key-sv_bottom_navigation [data-testid="stButton"] > button {{
+        background:transparent!important;background-color:transparent!important;
+        color:#aebdce!important;border:0!important;border-bottom:2px solid transparent!important;
+        border-radius:0!important;box-shadow:none!important;font-weight:650!important;
     }}
-    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] button span,
-    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] button svg {{
-        color:#FFFFFF!important;fill:currentColor!important;
+    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] [data-testid="stButton"] > button {{
+        background:transparent!important;background-color:transparent!important;
+        color:#66c5f4!important;border:0!important;border-bottom:2px solid #168FE0!important;
+        border-radius:0!important;box-shadow:none!important;font-weight:800!important;
+    }}
+    .st-key-sv_bottom_navigation [data-testid="stButton"] > button:hover {{
+        background:transparent!important;border-bottom-color:rgba(22,143,224,.50)!important;
+        color:#eaf6ff!important;
     }}
     </style>
     """,
