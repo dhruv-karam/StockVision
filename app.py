@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.44"
+APP_VERSION = "4.34.45"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1675,23 +1675,7 @@ div[class*="st-key-sv_main_tab_"] button {{ min-height:2.9rem; border-radius:10p
 div[class*="st-key-sv_main_tab_"] button[kind="primary"] {{ background:#079fe3 !important; border-color:#079fe3 !important; color:#ffffff !important; box-shadow:0 3px 12px rgba(7,159,227,.22); }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"] {{ background:#111a26 !important; border-color:#26384c !important; color:#aebdce !important; }}
 div[class*="st-key-sv_main_tab_"] button[kind="secondary"]:hover {{ background:#17283a !important; border-color:#078dca !important; color:#e7f5ff !important; }}
-div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] > div {{
- display:flex!important;align-items:stretch!important;flex-wrap:nowrap!important;
- width:max-content!important;min-width:max-content!important;gap:0!important;
-}}
-div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] button,
-div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] [role="radio"],
-div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] label {{
- box-sizing:border-box!important;display:flex!important;align-items:center!important;justify-content:center!important;
- flex:0 0 132px!important;flex-shrink:0!important;
- width:132px!important;min-width:132px!important;max-width:132px!important;
- height:40px!important;min-height:40px!important;max-height:40px!important;
- padding:7px 10px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;
-}}
-div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
-div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
- background:#168FE0!important;background-color:#168FE0!important;border-color:#168FE0!important;color:#FFFFFF!important;box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
-}}
+/* Stock-detail tabs use native stateful buttons; old segmented-control rules removed. */
 /* Content-width stock-chart range options. */
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button,
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button {{
@@ -7235,17 +7219,78 @@ elif page == "Explore Stocks":
             # Reset removed legacy destinations such as F&O when an existing
             # Streamlit session upgrades to this version.
             st.session_state.sv_stock_detail_tab = "Overview"
-        # The navigation strip is intrinsic-width; each tab follows its own label.
+        # Native Streamlit buttons keep tab highlight and page content on one
+        # canonical session-state value. No iframe/component value is involved.
         current_detail_tab = st.session_state.get("sv_stock_detail_tab", "Overview")
-        selected_detail_tab = _render_intrinsic_tabs(
-            options=stock_sections,
-            selected=current_detail_tab,
-            key="sv_stock_detail_tab",
-            tab_height=40,
+        if current_detail_tab not in stock_sections:
+            current_detail_tab = "Overview"
+            st.session_state["sv_stock_detail_tab"] = current_detail_tab
+        active_detail_slug = _slug(current_detail_tab)
+
+        st.markdown(
+            f"""
+            <style>
+            div[class*="st-key-sv_stock_detail_tabs_native"] {{
+                width:100%!important;max-width:100%!important;overflow:hidden!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stHorizontalBlock"] {{
+                display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;
+                gap:0!important;width:100%!important;min-width:0!important;max-width:100%!important;
+                overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:thin!important;
+                border-bottom:1px solid rgba(125,145,168,.26)!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stHorizontalBlock"] > [data-testid="column"] {{
+                flex:0 0 auto!important;width:max-content!important;min-width:max-content!important;
+                max-width:max-content!important;padding:0!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stElementContainer"],
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stButton"] {{
+                flex:0 0 auto!important;width:max-content!important;min-width:max-content!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stButton"] > button {{
+                display:inline-flex!important;align-items:center!important;justify-content:center!important;
+                width:max-content!important;min-width:max-content!important;max-width:none!important;
+                height:40px!important;min-height:40px!important;padding:0 16px!important;
+                border:1px solid rgba(125,145,168,.30)!important;border-right-width:0!important;
+                border-radius:0!important;background:transparent!important;background-color:transparent!important;
+                color:#aebdce!important;font-size:12px!important;font-weight:650!important;
+                white-space:nowrap!important;box-shadow:none!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] div[class*="st-key-sv_stock_detail_tab_item_{active_detail_slug}"] [data-testid="stButton"] > button {{
+                background:transparent!important;background-color:transparent!important;
+                color:#66c5f4!important;border:1px solid #168FE0!important;
+                box-shadow:inset 0 -2px 0 #168FE0,0 0 0 1px rgba(22,143,224,.10)!important;
+                font-weight:800!important;
+            }}
+            div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stButton"] > button:hover {{
+                background:rgba(22,143,224,.055)!important;border-color:rgba(22,143,224,.60)!important;
+                color:#eaf6ff!important;
+            }}
+            </style>
+            """,
+            unsafe_allow_html=True,
         )
-        if selected_detail_tab in stock_sections:
-            st.session_state["sv_stock_detail_tab"] = selected_detail_tab
+
+        tab_widths = [max(1, len(tab_name) + 3) for tab_name in stock_sections]
+        with st.container(key="sv_stock_detail_tabs_native"):
+            tab_columns = st.columns(tab_widths, gap="small")
+            for tab_column, tab_name in zip(tab_columns, stock_sections):
+                with tab_column:
+                    with st.container(key=f"sv_stock_detail_tab_item_{_slug(tab_name)}"):
+                        st.button(
+                            tab_name,
+                            key=f"sv_stock_detail_tab_btn_{_slug(tab_name)}",
+                            type="secondary",
+                            width="content",
+                            on_click=_set_stock_detail_tab,
+                            args=(tab_name,),
+                        )
+
+        # Read the value after native widget callbacks have executed.
         detail_tab = st.session_state.get("sv_stock_detail_tab", "Overview")
+        if detail_tab not in stock_sections:
+            detail_tab = "Overview"
+            st.session_state["sv_stock_detail_tab"] = detail_tab
         st.markdown("<div style='height:3px;border-bottom:1px solid #2c394b;margin:-5px 0 12px'></div>", unsafe_allow_html=True)
 
         if detail_tab == "Overview":
