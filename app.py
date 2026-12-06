@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.34"
+APP_VERSION = "4.34.35"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -409,7 +409,7 @@ _INDEX_ORDER_HTML = r'''<!doctype html>
 .handle{width:22px;flex:0 0 22px;display:flex;align-items:center;justify-content:center;color:#91a0b4;font-size:19px;line-height:1;cursor:grab;touch-action:none;user-select:none}
 .handle:active{cursor:grabbing}.name{min-width:0;flex:1;font-size:13px;font-weight:750;letter-spacing:.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .remove{border:1px solid #39475a;background:#111a26;color:#aeb9c8;width:29px;height:29px;border-radius:8px;font-size:17px;line-height:1;cursor:pointer;display:grid;place-items:center}
-.remove:hover{border-color:#ef777d;color:#ef777d}.empty{border:1px dashed #39475a;border-radius:10px;padding:16px;color:#91a0b4;text-align:center;font-size:12px}
+.remove:hover{border-color:#72B7FF;color:#72B7FF}.empty{border:1px dashed #39475a;border-radius:10px;padding:16px;color:#91a0b4;text-align:center;font-size:12px}
 </style></head><body><div class="wrap"><div class="hint">Drag a row by its grip to change the dashboard order. The homepage and ticker follow this order.</div><div class="list" id="list"></div></div>
 <script>
 (function(){
@@ -585,8 +585,8 @@ html,body{margin:0;padding:0;width:100%;background:transparent;color:#e9eff7;ove
 .handle:active{cursor:grabbing}.details{min-width:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;text-align:left;overflow:hidden}
 .name{width:100%;color:#edf2f8;font-size:13px;font-weight:760;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .exchange{width:100%;color:#9aa7b7;font-size:12px;font-weight:650;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.remove{justify-self:end;width:38px;height:38px;min-width:38px;border:0;border-radius:50%;background:#ed5965;color:#210d12;display:grid;place-items:center;font-size:22px;font-weight:800;line-height:1;cursor:pointer;padding:0}
-.remove:hover{background:#ff707a}.remove:focus-visible,.handle:focus-visible{outline:2px solid #63c5ee;outline-offset:2px}
+.remove{justify-self:end;width:38px;height:38px;min-width:38px;border:0;border-radius:50%;background:#168FE0;color:#061523;display:grid;place-items:center;font-size:22px;font-weight:800;line-height:1;cursor:pointer;padding:0}
+.remove:hover{background:#35A9E8}.remove:focus-visible,.handle:focus-visible{outline:2px solid #63c5ee;outline-offset:2px}
 .empty{padding:18px 12px;color:#9aa7b7;text-align:center;font-size:12px;border:1px dashed #3a4655;border-radius:9px}
 </style></head><body><div class="wrap"><div class="list" id="list"></div></div>
 <script>
@@ -650,7 +650,7 @@ _INDEX_QUOTE_SELECT_HTML = r'''<!doctype html>
 :root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}*{box-sizing:border-box}
 html,body{margin:0;padding:0;background:transparent;color:#e9eff7;overflow:hidden}
 .wrap{position:relative;width:100%;padding:1px 0 3px}.trigger{width:100%;min-height:44px;border:1px solid #3b4657;border-radius:10px;background:#141c28;color:#e9eff7;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 13px;text-align:left;font:inherit;cursor:pointer}
-.trigger:hover,.trigger.open{border-color:#3ac8a5}.trigger-main{min-width:0;display:flex;align-items:center;gap:13px;flex-wrap:wrap}.trigger-name{font-size:13px;font-weight:800;white-space:nowrap}.trigger-value{font:700 13px 'DM Mono',monospace;white-space:nowrap}.trigger-change{font:600 12px 'DM Mono',monospace;white-space:nowrap}.positive{color:#32b58d!important}.negative{color:#ef777d!important}.neutral{color:#91a0b4!important}.caret{color:#91a0b4;font-size:14px;flex:0 0 auto}
+.trigger:hover,.trigger.open{border-color:#3ac8a5}.trigger-main{min-width:0;display:flex;align-items:center;gap:13px;flex-wrap:wrap}.trigger-name{font-size:13px;font-weight:800;white-space:nowrap}.trigger-value{font:700 13px 'DM Mono',monospace;white-space:nowrap}.trigger-change{font:600 12px 'DM Mono',monospace;white-space:nowrap}.positive{color:#32b58d!important}.negative{color:#72B7FF!important}.neutral{color:#91a0b4!important}.caret{color:#91a0b4;font-size:14px;flex:0 0 auto}
 .menu{display:none;position:relative;margin-top:6px;z-index:20;max-height:244px;overflow:auto;border:1px solid #39475a;border-radius:10px;background:#101722;box-shadow:0 12px 30px rgba(0,0,0,.42)}.menu.open{display:block}.search{position:sticky;top:0;width:100%;height:38px;border:0;border-bottom:1px solid #293648;background:#141c28;color:#e9eff7;padding:0 12px;font:12px Manrope,Arial,sans-serif;outline:none}.option{width:100%;display:grid;grid-template-columns:minmax(120px,1.1fr) minmax(90px,.8fr) minmax(150px,1.2fr);gap:10px;align-items:center;padding:10px 12px;border:0;border-bottom:1px solid #202c3b;background:transparent;color:#e9eff7;text-align:left;cursor:pointer;font:inherit}.option:last-child{border-bottom:0}.option:hover,.option.active{background:#1b2938}.option-name{font-size:12px;font-weight:750;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.option-value{font:650 12px 'DM Mono',monospace;text-align:right;white-space:nowrap}.option-change{font:600 11px 'DM Mono',monospace;text-align:right;white-space:nowrap}.empty{padding:12px;color:#91a0b4;font-size:12px}
 @media(max-width:640px){.option{grid-template-columns:minmax(0,1fr) auto;gap:5px}.option-name{grid-column:1}.option-value{grid-column:2;grid-row:1}.option-change{grid-column:1/3;text-align:left}}
 </style></head><body><div class="wrap"><button class="trigger" id="trigger" type="button"><span class="trigger-main" id="selected"></span><span class="caret">▾</span></button><div class="menu" id="menu"><input class="search" id="search" placeholder="Search index" autocomplete="off"><div id="options"></div></div></div>
@@ -703,8 +703,8 @@ html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width:
 .tab:only-child { border-radius: 8px; }
 .tab:hover { background: #192431; border-color: #596779; }
 .tab[aria-pressed="true"] {
-  position: relative; z-index: 1; color: #ffffff; background: #21171b;
-  border: 1px solid #b44d5d; box-shadow: inset 0 0 0 1px rgba(180,77,93,.45), 0 0 0 1px rgba(180,77,93,.12);
+  position: relative; z-index: 1; color: #ffffff; background: #102B43;
+  border: 1px solid #159FE8; box-shadow: inset 0 0 0 1px rgba(21,159,232,.38), 0 0 0 1px rgba(21,159,232,.14);
 }
 .tab:focus-visible { outline: 2px solid #3ac8a5; outline-offset: -3px; }
 </style>
@@ -1105,7 +1105,7 @@ C = {
     "blue": "#76AEFF" if DARK else "#246FC0",
     "purple": "#B49AFF",
     "green": "#43C99C",
-    "red": "#EF777D",
+    "negative": "#72B7FF" if DARK else "#246FC0",
     "gold": "#E6B85F",
     "grid": "#283548" if DARK else "#E1E8F0",
 }
@@ -1154,13 +1154,13 @@ p,label {{ color:var(--sv-text); }}
  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
  font-variant-numeric:tabular-nums;
 }}
-.sv-benchmark-value.positive {{color:#32B58D}} .sv-benchmark-value.negative {{color:#EF777D}} .sv-benchmark-value.neutral {{color:var(--sv-muted)}}
+.sv-benchmark-value.positive {{color:#32B58D}} .sv-benchmark-value.negative {{color:#72B7FF}} .sv-benchmark-value.neutral {{color:var(--sv-muted)}}
 .sv-benchmark-delta {{
  display:inline-flex;align-items:center;gap:4px;max-width:100%;box-sizing:border-box;
  border-radius:20px;padding:3px 8px;margin-top:auto;font:600 .68rem 'DM Mono',monospace;
  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25;
 }}
-.sv-benchmark-delta.positive {{color:#7BE0BB;background:rgba(50,181,141,.13)}} .sv-benchmark-delta.negative {{color:#F28B98;background:rgba(239,119,125,.13)}} .sv-benchmark-delta.neutral {{color:var(--sv-muted);background:var(--sv-surface2)}}
+.sv-benchmark-delta.positive {{color:#7BE0BB;background:rgba(50,181,141,.13)}} .sv-benchmark-delta.negative {{color:#72B7FF;background:rgba(70,140,220,.13)}} .sv-benchmark-delta.neutral {{color:var(--sv-muted);background:var(--sv-surface2)}}
 .sv-benchmark-row-gap {{height:12px;width:100%;}}
 .sv-compare-heading {{font-size:.68rem;color:var(--sv-muted);font-weight:850;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px}}
 .sv-compare-card {{min-height:100%;background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:10px 12px}}
@@ -1209,7 +1209,7 @@ input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
 .sv-sentiment {{display:inline-flex;align-items:center;padding:4px 9px;border-radius:20px;font-size:.66rem;font-weight:850;letter-spacing:.06em;text-transform:uppercase;border:1px solid transparent;}}
 .sv-sentiment.positive {{color:#75dfb7;background:rgba(50,181,141,.13);border-color:rgba(50,181,141,.28);}}
 .sv-sentiment.neutral {{color:#bac5d2;background:rgba(145,160,180,.12);border-color:rgba(145,160,180,.24);}}
-.sv-sentiment.negative {{color:#f28b98;background:rgba(239,119,125,.13);border-color:rgba(239,119,125,.28);}}
+.sv-sentiment.negative {{color:#72B7FF;background:rgba(70,140,220,.13);border-color:rgba(70,140,220,.28);}}
 .sv-financial-chart-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:8px 10px 2px;min-height:350px;}}
 .sv-under-development {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:14px;padding:26px 24px;text-align:center;max-width:680px;margin:22px auto;}}
 .sv-under-development .title {{font-size:1.05rem;font-weight:850;color:var(--sv-text);}}
@@ -1244,7 +1244,7 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-trade-signal {{display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;gap:8px;padding:14px 16px;border:1px solid var(--sv-border);border-left:4px solid var(--sv-trade-accent);border-radius:13px;background:linear-gradient(120deg,rgba(27,43,59,.98),rgba(17,26,38,.98));margin:4px 0 12px;}}
 .sv-trade-signal > div:last-child {{text-align:left!important;}}
 .sv-trade-signal.buy {{background:linear-gradient(115deg,rgba(24,75,65,.62),rgba(17,26,38,.98));}}
-.sv-trade-signal.sell {{background:linear-gradient(115deg,rgba(83,39,51,.62),rgba(17,26,38,.98));}}
+.sv-trade-signal.sell {{background:linear-gradient(115deg,rgba(35,71,112,.62),rgba(17,26,38,.98));}}
 .sv-trade-signal.wait {{background:linear-gradient(115deg,rgba(62,72,86,.46),rgba(17,26,38,.98));}}
 .sv-trade-eyebrow {{font-size:.62rem;letter-spacing:.12em;font-weight:850;color:#9eacbd;text-transform:uppercase;}}
 .sv-trade-action {{font-size:1.28rem;font-weight:950;letter-spacing:.02em;color:var(--sv-trade-accent);line-height:1.2;margin-top:3px;}}
@@ -1254,7 +1254,7 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-trade-level {{display:flex;justify-content:space-between;align-items:center;gap:14px;width:100%;box-sizing:border-box;background:linear-gradient(145deg,#1b2735,#131c28);border:1px solid #35465a;border-radius:11px;padding:11px 14px;min-height:62px;}}
 .sv-trade-level.entry {{border-top:3px solid #54b9ed;}}
 .sv-trade-level.target {{border-top:3px solid #35c69a;}}
-.sv-trade-level.stop {{border-top:3px solid #ef777d;}}
+.sv-trade-level.stop {{border-top:3px solid #72B7FF;}}
 .sv-trade-level-label {{font-size:.63rem;font-weight:850;letter-spacing:.10em;text-transform:uppercase;color:#9eafc2;}}
 .sv-trade-level-value {{font:850 1.12rem 'DM Mono',monospace;color:#f0f5fb;margin:0;text-align:right;}}
 .sv-trade-note {{font-size:.68rem;color:#95a4b8;margin-top:6px;line-height:1.45;}}
@@ -1275,7 +1275,7 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 @media (max-width:560px) {{.sv-trade-signal {{align-items:stretch;}}.sv-trade-move {{font-size:1.25rem;}}.sv-trade-grid {{display:flex;flex-direction:column;}}.sv-trade-level {{width:100%;}}.sv-risk-metric-grid {{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}}.sv-risk-metric-card {{padding:11px 12px;min-height:102px;}}.sv-risk-card-value {{font-size:1.22rem;}}}}
 .sv-range-label {{color:var(--sv-muted);font-size:10px;margin:4px 0 2px;}}
 .sv-range-track {{height:5px;background:#4b515c;border-radius:8px;margin:7px 0 14px;position:relative;width:100%;box-sizing:border-box;}}
-.sv-range-marker {{position:absolute;top:50%;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #ef777d;transform:translate(-50%,-80%);}}
+.sv-range-marker {{position:absolute;top:50%;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid #72B7FF;transform:translate(-50%,-80%);}}
 .sv-watch-row {{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 8px;border-bottom:1px solid var(--sv-border);}}
 .sv-watch-symbol {{font-size:13px;font-weight:750;color:var(--sv-text);}}
 .sv-watch-exchange {{font-size:10px;color:var(--sv-muted);margin-top:3px;}}
@@ -1316,7 +1316,7 @@ div[class*='st-key-sv_watch_search_openbar'] button {{min-height:48px!important;
 .sv-watch-picker-root {{min-height:65vh;display:flex;flex-direction:column;}}
 .sv-watch-picker-title {{font-size:1.3rem;font-weight:850;color:#159fe0;letter-spacing:-.02em;}}
 .sv-watch-picker-count {{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;background:rgba(48,190,151,.18);color:#50d2ad;font:700 .76rem 'DM Mono',monospace;white-space:nowrap;}}
-.sv-watch-picker-count.full {{background:rgba(222,77,91,.17);color:#ef7d88;}}
+.sv-watch-picker-count.full {{background:rgba(21,143,224,.17);color:#72B7FF;}}
 .sv-watch-picker-name {{font-size:.94rem;font-weight:550;color:#e9eff6;line-height:1.3;}}
 div[class*="st-key-sv_watchlist_picker_row_"] {{padding:10px 0!important;border-bottom:1px solid rgba(140,158,180,.20)!important;}}
 div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] {{width:100%;}}
@@ -1351,9 +1351,9 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 div[class*="st-key-sv_watch_manager_item_"] {{padding:0 8px!important;border-bottom:1px solid rgba(140,158,180,.18)!important;}}
 div[class*="st-key-sv_watch_manager_item_"] [data-testid="stMarkdownContainer"] p {{margin:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_button_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;
- border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;
+ border-radius:50%!important;background:#168FE0!important;border:0!important;color:#061523!important;
  font-size:22px!important;font-weight:850!important;line-height:1!important;padding:0!important;}}
-div[class*="st-key-sv_watch_manager_delete_button_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
+div[class*="st-key-sv_watch_manager_delete_button_"] button:hover {{background:#35A9E8!important;color:#061523!important;}}
 
 .sv-watchlist-meta {{font-size:.68rem;color:#8291a4;margin:2px 0 9px;}}
 .sv-watch-quote {{padding:15px 8px;min-height:84px;}}
@@ -1369,9 +1369,9 @@ div[class*="st-key-sv_watch_manager_delete_button_"] button:hover {{background:#
 .sv-watch-list-namebar {{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 4px 16px;border-bottom:1px solid rgba(140,158,180,.20);margin-bottom:8px;}}
 .sv-watch-list-name {{font-size:1.05rem;font-weight:650;color:var(--sv-text);}}
 .sv-watch-list-namebar button {{height:40px!important;min-height:40px!important;width:42px!important;min-width:42px!important;border-radius:11px!important;}}
-.sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#ef5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;}}
-div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:0 auto!important;padding:0!important;border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
-div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
+.sv-watch-delete-column button {{height:42px!important;min-height:42px!important;width:42px!important;min-width:42px!important;margin:8px auto!important;padding:0!important;border-radius:50%!important;background:#168FE0!important;border:0!important;color:#061523!important;font-size:22px!important;font-weight:850!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button,div[class*="st-key-sv_watch_manager_delete_fallback_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;margin:0 auto!important;padding:0!important;border-radius:50%!important;background:#168FE0!important;border:0!important;color:#061523!important;font-size:22px!important;font-weight:850!important;line-height:1!important;}}
+div[class*="st-key-sv_watch_manager_delete_"] button:hover,div[class*="st-key-sv_watch_manager_delete_fallback_"] button:hover {{background:#35A9E8!important;color:#061523!important;}}
 div[class*="st-key-sv_watch_manager_delete_column"] > [data-testid="stVerticalBlock"] {{display:flex!important;flex-direction:column!important;gap:0!important;padding:0!important;margin:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) {{display:flex!important;align-items:center!important;justify-content:center!important;height:70px!important;min-height:70px!important;max-height:70px!important;box-sizing:border-box!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_"]:not([class*="column"]) > [data-testid="stVerticalBlock"] {{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;height:70px!important;min-height:70px!important;max-height:70px!important;padding:0!important;margin:0!important;}}
@@ -1382,12 +1382,12 @@ div[class*="st-key-sv_watch_edit_remove_"] {{display:flex!important;align-items:
 div[class*="st-key-sv_watch_edit_remove_"] > [data-testid="stVerticalBlock"] {{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;width:100%!important;height:70px!important;min-height:70px!important;max-height:70px!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_edit_remove_"] [data-testid="stButton"] {{display:flex!important;align-items:center!important;justify-content:center!important;width:40px!important;height:40px!important;margin:0!important;padding:0!important;}}
 div[class*="st-key-sv_watch_edit_remove_"] button {{display:flex!important;align-items:center!important;justify-content:center!important;width:40px!important;height:40px!important;min-height:40px!important;margin:0!important;padding:0!important;}}
-.sv-watch-delete-column button:hover {{background:#ff6974!important;color:#210d12!important;}}
+.sv-watch-delete-column button:hover {{background:#35A9E8!important;color:#061523!important;}}
 .sv-watch-sort-note {{font-size:.69rem;color:#8391a4;margin:4px 0 11px;}}
 .sv-watch-new-list-row {{display:flex;align-items:center;gap:10px;padding:15px 6px;margin-top:10px;color:#9aa8b8;font-weight:700;}}
 .sv-watch-new-list-row button {{border:0!important;background:transparent!important;color:#93a3b6!important;min-height:44px!important;padding:0 8px!important;}}
 .sv-watch-edit-save button {{position:sticky!important;bottom:8px!important;width:100%!important;min-height:54px!important;border-radius:18px!important;font-size:1rem!important;font-weight:850!important;box-shadow:0 -5px 20px rgba(6,10,17,.38)!important;}}
-.sv-watch-remove-selected button {{background:#ed5965!important;color:#210d12!important;border:0!important;}}
+.sv-watch-remove-selected button {{background:#168FE0!important;color:#061523!important;border:0!important;}}
 div[class*="st-key-sv_watch_stock_open"] button {{width:auto!important;min-height:unset!important;padding:0!important;border:0!important;background:transparent!important;color:#e9eff7!important;font-size:.97rem!important;font-weight:750!important;justify-content:flex-start!important;text-align:left!important;box-shadow:none!important;}}
 div[class*="st-key-sv_watch_stock_open"] button:hover {{color:#59c6f4!important;background:transparent!important;}}
 div[class*="st-key-sv_watch_stock_open"] button p {{font-weight:750!important;}}
@@ -1487,7 +1487,7 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watch_filt
 .sv-index-name {{font-size:1rem;font-weight:600;color:var(--sv-text);padding-top:8px;}}
 .sv-index-quote {{text-align:right;font-family:'DM Mono',monospace;font-size:1.02rem;font-weight:600;color:var(--sv-text);padding-top:2px;}}
 .sv-index-change {{text-align:right;font-family:'DM Mono',monospace;font-size:.82rem;margin-top:5px;}}
-.sv-index-change.negative {{color:#E36A80;}}
+.sv-index-change.negative {{color:#72B7FF;}}
 .sv-index-change.positive {{color:#32B58D;}}
 .sv-index-change.neutral {{color:var(--sv-muted);}}
 .sv-index-divider {{height:1px;background:var(--sv-border);margin:10px 0 8px;width:100%;}}
@@ -2695,9 +2695,9 @@ def render_market_index_ticker_ribbon() -> None:
         "border-right:1px solid #2c394b;min-width:245px;}"
         ".sv-ticker-name{font-size:.69rem;font-weight:850;letter-spacing:.055em;color:#c0ccda;text-transform:uppercase;}"
         ".sv-ticker-value{font-family:'DM Mono',monospace;font-size:.78rem;font-weight:750;}"
-        ".sv-ticker-value.positive{color:#32B58D}.sv-ticker-value.negative{color:#EF777D}.sv-ticker-value.neutral{color:#91A0B4}"
+        ".sv-ticker-value.positive{color:#32B58D}.sv-ticker-value.negative{color:#72B7FF}.sv-ticker-value.neutral{color:#91A0B4}"
         ".sv-ticker-change{font-family:'DM Mono',monospace;font-size:.69rem;font-weight:650;}"
-        ".sv-ticker-change.positive{color:#32B58D}.sv-ticker-change.negative{color:#EF777D}.sv-ticker-change.neutral{color:#91A0B4}"
+        ".sv-ticker-change.positive{color:#32B58D}.sv-ticker-change.negative{color:#72B7FF}.sv-ticker-change.neutral{color:#91A0B4}"
         "@keyframes svTickerMove{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}"
         "@media(prefers-reduced-motion:reduce){.sv-market-ticker-track{animation:none;}}"
         "</style>"
@@ -2801,7 +2801,7 @@ def render_market_performance_comparison() -> None:
 
     if overview_returns:
         comparison_fig = go.Figure()
-        palette = [C["blue"], C["red"], C["accent"]]
+        palette = [C["blue"], C["negative"], C["accent"]]
         for trace_no, (index_name, return_series) in enumerate(overview_returns.items()):
             points = overview_points[index_name].reindex(return_series.index)
             comparison_fig.add_trace(go.Scatter(
@@ -2998,7 +2998,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
                 ]
 
                 period_return = selected_period_return(chart_frame, period)
-                trend_colour = C["green"] if not np.isfinite(period_return) or period_return >= 0 else C["red"]
+                trend_colour = C["green"] if not np.isfinite(period_return) or period_return >= 0 else C["negative"]
 
                 if chart_type == "Candlestick":
                     detail_fig = go.Figure()
@@ -3023,15 +3023,15 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
                         close=chart_frame["Close"].astype(float).to_numpy(),
                         name=index_name,
                         increasing_line_color=C["green"],
-                        decreasing_line_color=C["red"],
+                        decreasing_line_color=C["negative"],
                         increasing_fillcolor=C["green"],
-                        decreasing_fillcolor=C["red"],
+                        decreasing_fillcolor=C["negative"],
                         whiskerwidth=0.5,
                     ))
                     detail_values = pd.concat([chart_frame["Low"], chart_frame["High"]], axis=0)
                     detail_fig.update_layout(xaxis_rangeslider_visible=False, hovermode="x unified")
                 else:
-                    _line_colour = C["green"] if chart_frame["Close"].iloc[-1] >= chart_frame["Close"].iloc[0] else C["red"]
+                    _line_colour = C["green"] if chart_frame["Close"].iloc[-1] >= chart_frame["Close"].iloc[0] else C["negative"]
                     detail_fig = go.Figure(go.Scatter(
                         x=_chart_x_values,
                         y=chart_frame["Close"].astype(float).to_numpy(),
@@ -3040,7 +3040,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
                         line=dict(color=_line_colour, width=2.2),
                         connectgaps=False,
                         fill="tozeroy",
-                        fillcolor="rgba(67,201,156,0.12)" if _line_colour == C["green"] else "rgba(239,119,125,0.12)",
+                        fillcolor="rgba(67,201,156,0.12)" if _line_colour == C["green"] else "rgba(70,140,220,0.12)",
                     ))
                     detail_values = chart_frame["Close"].copy()
                     detail_fig.update_layout(title=None, hovermode="x unified")
@@ -3285,8 +3285,8 @@ def render_searched_index_overview_chart(index_name: str) -> None:
             else:
                 close_values = close.to_numpy(dtype=float)
                 period_return = float(close_values[-1] / close_values[0] - 1.0) if len(close_values) > 1 and close_values[0] > 0 else np.nan
-                trend_colour = "#32B58D" if not np.isfinite(period_return) or period_return >= 0 else "#EF777D"
-                fill_colour = "rgba(50,181,141,0.15)" if trend_colour == "#32B58D" else "rgba(239,119,125,0.14)"
+                trend_colour = "#32B58D" if not np.isfinite(period_return) or period_return >= 0 else "#72B7FF"
+                fill_colour = "rgba(50,181,141,0.15)" if trend_colour == "#32B58D" else "rgba(70,140,220,0.14)"
                 fig = go.Figure(go.Scatter(
                     x=chart_frame.index,
                     y=close_values,
@@ -4878,7 +4878,7 @@ def render_sentiment_badge(label: str) -> None:
     st.markdown(f"<span class='sv-sentiment {tone}'>{label}</span>", unsafe_allow_html=True)
 
 
-_FINANCIAL_CHART_PALETTE = ["#56B4E9", "#3AC8A5", "#B49AFF", "#E6B85F", "#D98AB7", "#7FA7AA", "#98A7F8", "#D08C65"]
+_FINANCIAL_CHART_PALETTE = ["#56B4E9", "#3AC8A5", "#B49AFF", "#E6B85F", "#7FA7EA", "#7FA7AA", "#98A7F8", "#6BAFEA"]
 
 def render_financial_metric_charts(
     display: pd.DataFrame,
@@ -4973,7 +4973,7 @@ def render_return_distribution(returns: pd.Series, key_prefix: str) -> None:
     edges = np.linspace(low, high, 36)
     counts, edges = np.histogram(values, bins=edges)
     centers = (edges[:-1] + edges[1:]) / 2
-    colors = ["#EF777D" if center < 0 else "#43C99C" for center in centers]
+    colors = ["#72B7FF" if center < 0 else "#43C99C" for center in centers]
     custom = np.column_stack([edges[:-1], edges[1:]])
     fig = go.Figure(go.Bar(
         x=centers, y=counts, marker_color=colors, customdata=custom,
@@ -5071,8 +5071,8 @@ def technical_chart(
     fig.add_trace(go.Candlestick(
         x=data.index, open=data.Open, high=data.High, low=data.Low, close=data.Close,
         name="OHLC", whiskerwidth=0.5,
-        increasing_line_color=C["green"], decreasing_line_color=C["red"],
-        increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
+        increasing_line_color=C["green"], decreasing_line_color=C["negative"],
+        increasing_fillcolor=C["green"], decreasing_fillcolor=C["negative"],
         uid="stockvision-technical-ohlc",
     ), row=1, col=1)
     styles = {
@@ -5080,7 +5080,7 @@ def technical_chart(
         "SMA50": ("SMA 50", C["blue"]),
         "SMA200": ("SMA 200", C["accent"]),
         "EMA20": ("EMA 20", C["purple"]),
-        "EMA50": ("EMA 50", C["red"]),
+        "EMA50": ("EMA 50", C["negative"]),
     }
     for column in overlays or []:
         if column in styles and data[column].notna().any():
@@ -5091,7 +5091,7 @@ def technical_chart(
                 uid=f"stockvision-{column.lower()}",
             ), row=1, col=1)
     if show_volume:
-        volume_colors = [C["green"] if c >= o else C["red"] for o, c in zip(data.Open, data.Close)]
+        volume_colors = [C["green"] if c >= o else C["negative"] for o, c in zip(data.Open, data.Close)]
         fig.add_trace(go.Bar(x=data.index, y=data.Volume, name="Volume", marker_color=volume_colors, opacity=0.72), row=2, col=1)
         fig.update_yaxes(title_text="Volume", row=2, col=1, showgrid=False)
     fig.update_layout(
@@ -5242,25 +5242,25 @@ def _risk_metric_display(label: str, value: Any) -> tuple[str, str, str]:
     if not np.isfinite(number):
         return "—", "#a6b4c5", "No reliable data"
     if "Sharpe ratio" in label or "Sortino ratio" in label:
-        return f"{number:+.2f}", "#48c99e" if number > 0 else "#ef858d", "Ratio"
+        return f"{number:+.2f}", "#48c99e" if number > 0 else "#72B7FF", "Ratio"
     if label in {"Mean daily return", "Median daily return"}:
-        return pct(number), "#48c99e" if number >= 0 else "#ef858d", "Daily return"
+        return pct(number), "#48c99e" if number >= 0 else "#72B7FF", "Daily return"
     if label == "Daily volatility":
         return pct(number), "#e9b963", "Daily dispersion"
     if label == "Best day":
         return pct(number), "#48c99e", "Best session"
     if label == "Worst day":
-        return pct(number), "#ef858d", "Worst session"
+        return pct(number), "#72B7FF", "Worst session"
     if label == "Beta vs benchmark":
         return f"{number:.2f}×", "#5bb9ed", "vs benchmark"
     if label == "Correlation vs benchmark":
         return f"{number:+.2f}", "#5bb9ed", "−1 to +1"
     if label == "Maximum drawdown" or "VaR" in label or "CVaR" in label:
-        return pct(number), "#ef858d", "Historical downside"
+        return pct(number), "#72B7FF", "Historical downside"
     if "Volatility" in label:
         return pct(number), "#e9b963", "Annualized"
     if "return" in label.lower():
-        return pct(number), "#48c99e" if number >= 0 else "#ef858d", "Annualized"
+        return pct(number), "#48c99e" if number >= 0 else "#72B7FF", "Annualized"
     return pct(number), "#5bb9ed", "Historical metric"
 
 
@@ -5350,7 +5350,7 @@ def render_intraday_forecast_panel(
     if action == "BUY":
         tone, accent, glyph = "buy", "#35c69a", "↗"
     elif action == "SELL":
-        tone, accent, glyph = "sell", "#ef777d", "↘"
+        tone, accent, glyph = "sell", "#72B7FF", "↘"
     else:
         tone, accent, glyph = "wait", "#a3afbf", "—"
 
@@ -5893,7 +5893,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
         "ADD": ("#102c3c", "#36b9ed", "✓"),
         "HOLD": ("#182633", "#9aafc3", "—"),
         "REDUCE": ("#3c301a", "#e6b85f", "−"),
-        "SELL": ("#401f29", "#ef777d", "↘"),
+        "SELL": ("#102B43", "#72B7FF", "↘"),
     }
     bg, accent, glyph = palette[action]
 
@@ -5986,7 +5986,7 @@ def render_fixed_long_term_scenario_cards(
 ) -> None:
     """Render fixed 320x236px scenario cards in a horizontal scroll strip."""
     cards: list[str] = []
-    case_colors = {"Bear": C["red"], "Base": C["blue"], "Bull": C["green"]}
+    case_colors = {"Bear": C["negative"], "Base": C["blue"], "Bull": C["green"]}
     for horizon_years in years:
         case_values = scenarios.get(horizon_years, {})
         rows: list[str] = []
@@ -6102,7 +6102,7 @@ def render_research_forecasting(symbol: str) -> None:
                     color = "#9AA6B5"
                 else:
                     verdict = raw
-                    color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
+                    color = C["green"] if raw == "BULLISH" else C["negative"] if raw == "BEARISH" else C["gold"]
                 st.markdown(
                     f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span>",
                     unsafe_allow_html=True,
@@ -6176,8 +6176,8 @@ def render_research_risk(symbol: str) -> None:
                     y=drawdown.values,
                     name="Drawdown",
                     fill="tozeroy",
-                    fillcolor="rgba(239,119,125,.22)",
-                    line=dict(color="#ef777d", width=2.1),
+                    fillcolor="rgba(70,140,220,.22)",
+                    line=dict(color="#72B7FF", width=2.1),
                     hovertemplate="%{x|%d %b %Y}<br>Drawdown: %{y:.2%}<extra></extra>",
                 )
             )
@@ -7059,7 +7059,7 @@ if page == "Market Dashboard":
                     labels=heat_df["Ticker"], parents=[""] * len(heat_df),
                     values=pd.to_numeric(heat_df["Market cap"], errors="coerce").fillna(fallback_cap).clip(lower=1),
                     customdata=customdata,
-                    marker=dict(colors=plot_returns, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
+                    marker=dict(colors=plot_returns, colorscale=[[0,"#168FE0"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
                     texttemplate="<b>%{label}</b><br>%{customdata[2]}",
                     hovertemplate="<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}<br>Return: %{customdata[2]}<br>Price: %{customdata[3]}<extra></extra>",
                     tiling=dict(packing="squarify", pad=3),
@@ -7118,7 +7118,7 @@ elif page == "Explore Stocks":
                 st.rerun()
         if st.session_state.get("sv_watchlist_picker_open", False):
             render_watchlist_picker(exchange_symbol, company_name)
-        price_color = C["green"] if np.isfinite(header_change) and header_change >= 0 else C["red"]
+        price_color = C["green"] if np.isfinite(header_change) and header_change >= 0 else C["negative"]
         st.markdown(
             f"<div style='display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:5px 0 13px'>"
             f"<span style='color:{C['muted']};font-size:11px;font-weight:800'>{exchange_symbol}</span>"
@@ -7196,11 +7196,11 @@ elif page == "Explore Stocks":
             control, return_col = st.columns([3.0, 1.0])
             if not price_frame.empty:
                 chart_return = selected_period_return(price_frame, chart_period, info.get("regularMarketPreviousClose"))
-                return_color = C["green"] if np.isfinite(chart_return) and chart_return >= 0 else C["red"]
+                return_color = C["green"] if np.isfinite(chart_return) and chart_return >= 0 else C["negative"]
                 with return_col:
                     st.markdown(f"<div style='text-align:right;font-size:10px;color:{C['muted']};font-weight:800'>{chart_period} RETURN</div><div style='text-align:right;color:{return_color};font-weight:800'>{pct(chart_return)}</div>", unsafe_allow_html=True)
-                price_color = "#21bd82" if np.isfinite(chart_return) and chart_return >= 0 else "#ef626d"
-                price_fill = "rgba(33,189,130,0.18)" if np.isfinite(chart_return) and chart_return >= 0 else "rgba(239,98,109,0.16)"
+                price_color = "#21bd82" if np.isfinite(chart_return) and chart_return >= 0 else "#72B7FF"
+                price_fill = "rgba(33,189,130,0.18)" if np.isfinite(chart_return) and chart_return >= 0 else "rgba(70,140,220,0.16)"
                 price_fig = go.Figure(go.Scatter(
                     x=price_frame.index, y=price_frame.Close, mode="lines", name="Price",
                     line=dict(color=price_color, width=2), fill="tozeroy",
@@ -7271,7 +7271,7 @@ elif page == "Explore Stocks":
                     st.markdown("<div class='sv-alert-title'>Create new alert</div>", unsafe_allow_html=True)
                     _alert_symbol_short = exchange_symbol.replace(".NS", "").replace(".BO", "")
                     _alert_exchange = "NSE" if exchange_symbol.endswith(".NS") else "BSE" if exchange_symbol.endswith(".BO") else "EQ"
-                    _alert_change_color = "#31c48d" if np.isfinite(header_change) and header_change >= 0 else "#f06b78"
+                    _alert_change_color = "#31c48d" if np.isfinite(header_change) and header_change >= 0 else "#72B7FF"
                     st.markdown(
                         f"<div class='sv-alert-symbol'><b>{company_name}</b> <span style='color:#94a3b3;font-size:11px'>{_alert_symbol_short} · {_alert_exchange} · EQ</span><br>"
                         f"<span style='color:#bdc7d2;font-size:12px'>{inr(header_price)}</span> "
@@ -7507,20 +7507,20 @@ elif page == "Explore Stocks":
                         low=detailed_frame.Low.astype(float).to_numpy(),
                         close=detailed_frame.Close.astype(float).to_numpy(),
                         name=company_name,
-                        increasing_line_color=C["green"], decreasing_line_color=C["red"],
-                        increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
+                        increasing_line_color=C["green"], decreasing_line_color=C["negative"],
+                        increasing_fillcolor=C["green"], decreasing_fillcolor=C["negative"],
                         whiskerwidth=0.5, uid="stockvision-detailed-ohlc-v4170",
                     ))
                     detailed_fig.update_layout(xaxis_rangeslider_visible=False, title=None, hovermode="x unified")
                     chart_values = pd.concat([detailed_frame.Low, detailed_frame.High], axis=0)
                 else:
-                    line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["red"]
+                    line_color = C["green"] if detailed_frame.Close.iloc[-1] >= detailed_frame.Close.iloc[0] else C["negative"]
                     detailed_fig = go.Figure(go.Scatter(
                         x=_chart_x_values, y=detailed_frame.Close.astype(float).to_numpy(),
                         mode="lines", name="Close",
                         line=dict(color=line_color, width=2.2), connectgaps=False,
                         fill="tozeroy",
-                        fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(239,119,125,0.12)",
+                        fillcolor="rgba(67,201,156,0.12)" if line_color == C["green"] else "rgba(70,140,220,0.12)",
                     ))
                     detailed_fig.update_layout(title=None, hovermode="x unified")
                     chart_values = detailed_frame.Close
@@ -7721,7 +7721,7 @@ elif page == "Explore Stocks":
                     for idx, (period_n, average, signal) in enumerate(signals):
                         with avg_cols[idx % 2]:
                             value_text = inr(average) if np.isfinite(average) else "—"
-                            color = C["green"] if signal == "Bullish" else C["red"] if signal == "Bearish" else C["muted"]
+                            color = C["green"] if signal == "Bullish" else C["negative"] if signal == "Bearish" else C["muted"]
                             st.markdown(f"<div style='display:flex;justify-content:space-between;border-bottom:1px solid {C['border']};padding:7px 2px'><span>{period_n} Day</span><b style='color:{color}'>{value_text}</b></div>", unsafe_allow_html=True)
                 with right_top:
                     st.markdown(f"**{company_name.upper()} RESISTANCE AND SUPPORT**")
@@ -7962,7 +7962,7 @@ elif page == "Technical Analysis":
         if len(frame) >= 20:
             hi, lo, close_now = float(frame.High.tail(60).max()), float(frame.Low.tail(60).min()), float(frame.Close.iloc[-1])
             pivot = (hi + lo + close_now) / 3
-            chart.add_hline(y=2*pivot-lo, row=1, col=1, line_dash="dot", line_color=C["red"], annotation_text="R1")
+            chart.add_hline(y=2*pivot-lo, row=1, col=1, line_dash="dot", line_color=C["negative"], annotation_text="R1")
             chart.add_hline(y=2*pivot-hi, row=1, col=1, line_dash="dot", line_color=C["green"], annotation_text="S1")
         render_chart(chart, width="stretch", config={"scrollZoom":False,"displaylogo":False})
         rsi = safe_num(last.RSI)
@@ -7973,7 +7973,7 @@ elif page == "Technical Analysis":
         with st.expander("Momentum charts and indicator guide"):
             fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=.08, row_heights=[.5,.5])
             fig.add_trace(go.Scatter(x=data.index,y=data.RSI,name="RSI 14",line=dict(color=C["purple"],width=1.8)),row=1,col=1)
-            fig.add_hline(y=70,line_dash="dot",line_color=C["red"],row=1,col=1); fig.add_hline(y=30,line_dash="dot",line_color=C["green"],row=1,col=1)
+            fig.add_hline(y=70,line_dash="dot",line_color=C["negative"],row=1,col=1); fig.add_hline(y=30,line_dash="dot",line_color=C["green"],row=1,col=1)
             fig.add_trace(go.Scatter(x=data.index,y=data.MACD,name="MACD",line=dict(color=C["accent"],width=1.8)),row=2,col=1)
             fig.add_trace(go.Scatter(x=data.index,y=data.MACDSignal,name="Signal",line=dict(color=C["gold"],width=1.4)),row=2,col=1)
             fig.add_trace(go.Bar(x=data.index,y=data.MACDHist,name="Histogram",opacity=.35),row=2,col=1)
@@ -8216,7 +8216,7 @@ elif page == "AI Forecasting":
                     color = "#9AA6B5"
                 else:
                     verdict = raw
-                    color = C["green"] if raw == "BULLISH" else C["red"] if raw == "BEARISH" else C["gold"]
+                    color = C["green"] if raw == "BULLISH" else C["negative"] if raw == "BEARISH" else C["gold"]
                 st.markdown(
                     f"<span style='color:{color};font-weight:800'>{label.upper()}: {verdict}</span>",
                     unsafe_allow_html=True,
@@ -8289,8 +8289,8 @@ elif page == "Risk Analysis":
                     y=drawdown.values,
                     name="Drawdown",
                     fill="tozeroy",
-                    fillcolor="rgba(239,119,125,.22)",
-                    line=dict(color="#ef777d", width=2.1),
+                    fillcolor="rgba(70,140,220,.22)",
+                    line=dict(color="#72B7FF", width=2.1),
                     hovertemplate="%{x|%d %b %Y}<br>Drawdown: %{y:.2%}<extra></extra>",
                 )
             )
@@ -8519,7 +8519,7 @@ elif page == "Watchlist & Alerts":
                     unsafe_allow_html=True,
                 )
             with right_col:
-                color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["red"]
+                color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["negative"]
                 st.markdown(
                     f"<div class='sv-watch-quote-price'>{inr(row['last'])}</div>"
                     f"<div class='sv-watch-quote-change' style='color:{color}'>"
