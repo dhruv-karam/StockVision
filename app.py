@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.60"
+APP_VERSION = "4.34.61"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -7471,7 +7471,7 @@ if page == "Market Dashboard":
     snapshot_names = get_dashboard_index_preferences()
     if dashboard_view == "Overview":
         st.caption(f"Dashboard indices · {len(snapshot_names)} of {DASHBOARD_INDEX_LIMIT} pinned")
-        section("Benchmark snapshot", "Pinned indices · unavailable quotes remain visible.")
+        section("Market snapshot", "Pinned indices · unavailable quotes remain visible.")
         # The edit tile is appended after every pinned card, never inserted into the grid.
         snapshot_display_items = list(snapshot_names) + ["__SV_EDIT_HOMEPAGE_INDICES__"]
         for _row_start in range(0, len(snapshot_display_items), 4):
