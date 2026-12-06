@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.62"
+APP_VERSION = "4.34.63"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -2412,6 +2412,51 @@ div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] 
   .block-container {{padding-top:2.8rem!important;padding-bottom:5rem!important;}}
   .st-key-sv_bottom_navigation {{bottom:4px!important;}}
   div[data-testid="stDialog"] [role="dialog"] {{max-height:94dvh!important;}}
+}}
+
+/* Transparent page chrome: blend tab/search component hosts into the app canvas. */
+[data-testid="stHorizontalBlock"],
+[data-testid="stVerticalBlock"],
+[data-testid="stElementContainer"],
+[data-testid="stCustomComponentV1"],
+[data-testid="stTabs"],
+[data-testid="stTabs"] [data-baseweb="tab-list"],
+[data-testid="stTabs"] [data-baseweb="tab-panel"],
+[data-baseweb="tab-list"] {{
+  background:transparent!important;
+  background-color:transparent!important;
+}}
+[data-testid="stCustomComponentV1"] {{
+  border:0!important;box-shadow:none!important;outline:0!important;
+}}
+/* Global Search host and its iframe must not paint a separate dark rectangle. */
+div[class*="st-key-sv_live_search_component"],
+div[class*="st-key-sv_live_search_component"] > div,
+div[class*="st-key-sv_live_search_component"] [data-testid="stElementContainer"],
+div[class*="st-key-sv_live_search_component"] [data-testid="stCustomComponentV1"],
+div[class*="st-key-sv_live_search_component"] iframe {{
+  background:transparent!important;background-color:transparent!important;
+  border-color:transparent!important;box-shadow:none!important;
+}}
+/* All tab-strip wrappers stay visually continuous with the page background. */
+div[class*="st-key-sv_stock_detail_tabs_native"],
+div[class*="st-key-sv_stock_detail_tabs_native"] > div,
+div[class*="st-key-sv_watchlist_workspace_tabs"],
+div[class*="st-key-sv_watchlist_workspace_tabs"] > div,
+div[class*="st-key-sv_intrinsic_segment_"],
+div[class*="st-key-sv_blue_segmented_"] {{
+  background:transparent!important;background-color:transparent!important;
+  border-color:transparent!important;box-shadow:none!important;
+}}
+div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stHorizontalBlock"],
+div[class*="st-key-sv_watchlist_workspace_tabs"] [data-testid="stHorizontalBlock"],
+div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stElementContainer"],
+div[class*="st-key-sv_watchlist_workspace_tabs"] [data-testid="stElementContainer"] {{
+  background:transparent!important;background-color:transparent!important;
+}}
+/* Search component body is transparent; preserve the input's own dark field. */
+div[class*="st-key-sv_live_search_component"] input {{
+  background:#24262a!important;
 }}
 
 footer {{ visibility:hidden; }}
