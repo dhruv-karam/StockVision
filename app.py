@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.65"
+APP_VERSION = "4.34.66"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1932,12 +1932,21 @@ div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] label {{wid
 div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] label p {{display:none!important;}}
 div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] input {{width:18px!important;height:18px!important;}}
 div[class*="st-key-sv_watchlist_picker_close"] button {{border:0!important;background:transparent!important;color:#e7edf5!important;font-size:1.45rem!important;padding:0!important;min-height:32px!important;height:32px!important;}}
-div[class*="st-key-sv_stock_header_bookmark"] button {{position:relative!important;width:40px!important;min-width:40px!important;height:38px!important;min-height:38px!important;padding:0!important;border:1px solid var(--sv-border)!important;border-radius:9px!important;background:transparent!important;color:transparent!important;font-size:0!important;box-shadow:none!important;}}
+div[class*="st-key-sv_stock_header_bookmark"] button {{position:relative!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;width:40px!important;min-width:40px!important;max-width:40px!important;height:38px!important;min-height:38px!important;max-height:38px!important;padding:0!important;overflow:hidden!important;white-space:nowrap!important;border:1px solid var(--sv-border)!important;border-radius:9px!important;background:transparent!important;color:transparent!important;font-size:0!important;line-height:0!important;box-shadow:none!important;}}
+div[class*="st-key-sv_stock_header_bookmark"] button p,
+div[class*="st-key-sv_stock_header_bookmark"] button span,
+div[class*="st-key-sv_stock_header_bookmark"] button [data-testid="stMarkdownContainer"] {{display:none!important;}}
 div[class*="st-key-sv_stock_header_bookmark"] button::before {{content:"";position:absolute;left:13px;top:8px;width:13px;height:19px;background:#8d9bad;clip-path:polygon(0 0,100% 0,100% 100%,50% 75%,0 100%);}}
 div[class*="st-key-sv_stock_header_bookmark_saved"] button {{border-color:#168FE0!important;background:rgba(22,143,224,.09)!important;}}
 div[class*="st-key-sv_stock_header_bookmark_saved"] button::before {{background:#168FE0;}}
 div[class*="st-key-sv_stock_header_bookmark"] button:hover {{border-color:#168FE0!important;}}
 div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{width:min(440px,calc(100vw - 32px))!important;max-width:min(440px,calc(100vw - 32px))!important;max-height:min(76dvh,570px)!important;min-height:0!important;height:auto!important;overflow:hidden!important;border-radius:16px!important;}}
+/* Keep one close button: hide Streamlit's extra dialog header/close chrome for this picker. */
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogHeader"],
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogCloseButton"],
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) button[aria-label="Close"] {{
+  display:none!important;
+}}
 div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogBody"] {{overflow:hidden!important;padding:14px 16px 12px!important;}}
 @media(max-width:680px) {{
  div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{position:fixed!important;left:50%!important;right:auto!important;top:50%!important;bottom:auto!important;transform:translate(-50%,-50%)!important;width:calc(100vw - 24px)!important;max-width:440px!important;height:auto!important;max-height:min(72dvh,540px)!important;min-height:0!important;margin:0!important;border-radius:16px!important;padding-bottom:env(safe-area-inset-bottom)!important;}}
@@ -7432,15 +7441,15 @@ def _render_watchlist_picker_dialog() -> None:
     names = db_get_watchlist_names()
 
     with st.container(key="sv_watchlist_picker_root"):
-        close_col, title_col = st.columns([.42, 5], vertical_alignment="center")
+        title_col, close_col = st.columns([5, .42], vertical_alignment="center")
+        with title_col:
+            st.markdown("<div class='sv-watch-picker-title'>Watchlists</div>", unsafe_allow_html=True)
         with close_col:
             if st.button("×", key="sv_watchlist_picker_close", help="Close"):
                 st.session_state.pop("sv_watchlist_picker_pending", None)
                 st.session_state.pop("sv_watchlist_picker_feedback", None)
                 st.session_state.pop("sv_watchlist_picker_error", None)
                 st.rerun()
-        with title_col:
-            st.markdown("<div class='sv-watch-picker-title'>Watchlists</div>", unsafe_allow_html=True)
 
         st.caption(f"Choose where to save {html_escape(label)} · {symbol}")
         st.caption("Changes are saved automatically when you select or clear a list.")
@@ -8032,7 +8041,7 @@ elif page == "Explore Stocks":
         with header_right:
             with st.container(key="sv_stock_header_bookmark_saved" if header_symbol_saved else "sv_stock_header_bookmark_unsaved"):
                 if st.button(
-                    "Bookmark",
+                    " ",
                     key="sv_stock_header_bookmark_button",
                     help="Manage this stock in your watchlists",
                     width="content",
