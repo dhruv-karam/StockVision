@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.33"
+APP_VERSION = "4.34.34"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -8441,10 +8441,9 @@ elif page == "AI Stock Scanner":
 # 12. WATCHLIST & ALERTS
 # =============================================================================
 elif page == "Watchlist & Alerts":
-    page_header(
-        "PERSONAL WORKSPACE / SAVED RESEARCH",
-        "Watchlists & research",
-        "Manage your watchlists and saved research notes.",
+    st.markdown(
+        "<div class='sv-page-title'>Watchlists</div>",
+        unsafe_allow_html=True,
     )
     watch_tab, notes_tab = st.tabs(["Watchlist", "Research notes"])
 
