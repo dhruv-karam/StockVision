@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.59"
+APP_VERSION = "4.34.60"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -468,6 +468,117 @@ _INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(P
 _INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
 sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Entire pinned benchmark card is one clickable HTML button (not an overlay).
+_HOME_INDEX_CARD_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:118px;min-height:0;overflow:hidden;background:transparent}
+.index-card{
+ appearance:none;-webkit-appearance:none;display:flex;flex-direction:column;
+ align-items:flex-start;justify-content:flex-start;text-align:left;
+ position:relative;width:100%;height:118px;min-height:118px;max-height:118px;
+ margin:0;padding:15px 17px;overflow:hidden;cursor:pointer;
+ border:1px solid #2b394a;border-radius:13px;
+ background:#151e29;color:#e9eff7;font-family:Manrope,Arial,sans-serif;
+ transition:border-color .12s ease,background .12s ease,transform .12s ease;
+}
+.index-card:hover{border-color:#168FE0;background:#172432}
+.index-card:active{transform:translateY(1px)}
+.index-card:focus-visible{outline:2px solid #168FE0;outline-offset:2px}
+.label{
+ color:#9eafc2;font-size:10px;font-weight:850;letter-spacing:.09em;
+ text-transform:uppercase;line-height:1.25;min-height:14px;max-width:100%;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.value{
+ display:block;width:100%;box-sizing:border-box;margin-top:9px;
+ font:750 20px/1.2 'DM Mono',monospace;letter-spacing:-.035em;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;
+}
+.value.positive{color:#32B58D}
+.value.negative{color:#EF777D}
+.value.neutral{color:#aebdce}
+.delta{
+ display:inline-flex;align-items:center;gap:4px;max-width:100%;box-sizing:border-box;
+ border-radius:20px;padding:3px 8px;margin-top:auto;
+ font:600 10px/1.25 'DM Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.delta.positive{color:#7BE0BB;background:rgba(50,181,141,.13)}
+.delta.negative{color:#F28B98;background:rgba(239,119,125,.13)}
+.delta.neutral{color:#aebdce;background:rgba(145,160,180,.10)}
+@media(max-width:760px){
+ html,body{height:104px}
+ .index-card{height:104px;min-height:104px;max-height:104px;padding:11px}
+ .label{font-size:9px}
+ .value{font-size:clamp(16px,4vw,19px);margin-top:7px}
+ .delta{font-size:9px}
+}
+</style>
+</head>
+<body>
+<button type="button" class="index-card" id="indexCard" aria-label="Open index research">
+ <span class="label" id="label"></span>
+ <span class="value neutral" id="value"></span>
+ <span class="delta neutral" id="delta"></span>
+</button>
+<script>
+(function(){
+ const card=document.getElementById('indexCard');
+ const label=document.getElementById('label');
+ const value=document.getElementById('value');
+ const delta=document.getElementById('delta');
+ let indexName='',sequence=0;
+ function send(){
+   if(!indexName)return;
+   const eventId=String(Date.now())+'-'+(++sequence);
+   window.parent.postMessage({
+     isStreamlitMessage:true,
+     type:'streamlit:setComponentValue',
+     value:{action:'open_index',index_name:indexName,event_id:eventId},
+     dataType:'json'
+   },'*');
+ }
+ card.addEventListener('click',send);
+ function setHeight(){
+   const h=window.matchMedia('(max-width:760px)').matches?104:118;
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:h},'*');
+ }
+ window.addEventListener('message',event=>{
+   const data=event.data||{};
+   if(data.type!=='streamlit:render')return;
+   const args=data.args||{};
+   indexName=String(args.index_name||'');
+   label.textContent=indexName;
+   value.textContent=String(args.value_text||'—');
+   const tone=['positive','negative','neutral'].includes(args.tone)?args.tone:'neutral';
+   value.className='value '+tone;
+   delta.textContent=[args.arrow,args.delta_text].filter(Boolean).join(' ');
+   delta.className='delta '+tone;
+   card.setAttribute('aria-label','Open '+indexName+' index research');
+   setHeight();
+ });
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
+ setHeight();
+})();
+</script>
+</body>
+</html>"""
+_HOME_INDEX_CARD_DIR = Path(os.getenv(
+    "STOCKVISION_HOME_INDEX_CARD_COMPONENT_DIR_V2",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_home_index_card_component_v2"),
+))
+_HOME_INDEX_CARD_DIR.mkdir(parents=True, exist_ok=True)
+(_HOME_INDEX_CARD_DIR / "index.html").write_text(_HOME_INDEX_CARD_HTML, encoding="utf-8")
+sv_home_index_card_component = components.declare_component(
+    "stockvision_home_index_card_v2",
+    path=str(_HOME_INDEX_CARD_DIR),
+)
 
 # Full-width, keyboard-accessible Watchlist quote rows. Any point on a row is clickable.
 _WATCH_QUOTE_ROWS_HTML = r"""<!doctype html>
@@ -1434,28 +1545,7 @@ p,label {{ color:var(--sv-text); }}
  background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:13px;
  padding:15px 17px;overflow:hidden;
 }}
-/* Make every point on a pinned index card clickable without altering its appearance. */
-div[class*="st-key-sv_home_index_card_"] {{
- position:relative!important;width:100%!important;min-width:0!important;
-}}
-div[class*="st-key-sv_home_index_card_"] [data-testid="stVerticalBlock"] {{
- position:relative!important;width:100%!important;min-width:0!important;
-}}
-div[class*="st-key-sv_home_index_card_"] [data-testid="stElementContainer"]:has([data-testid="stButton"]) {{
- position:absolute!important;inset:0!important;width:100%!important;height:100%!important;
- min-height:0!important;margin:0!important;padding:0!important;z-index:25!important;
-}}
-div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"],
-div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"] > button {{
- display:block!important;width:100%!important;height:100%!important;min-height:118px!important;
- margin:0!important;padding:0!important;border:0!important;border-radius:13px!important;
- background:transparent!important;color:transparent!important;opacity:.001!important;
- box-shadow:none!important;cursor:pointer!important;
-}}
-div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"] > button:focus-visible {{
- opacity:.22!important;background:rgba(22,143,224,.16)!important;
- outline:2px solid #168FE0!important;outline-offset:-3px!important;
-}}
+/* Pinned index cards are rendered as single clickable HTML buttons. */
 .sv-benchmark-label {{
  color:var(--sv-muted);font-size:.66rem;font-weight:850;letter-spacing:.09em;
  text-transform:uppercase;line-height:1.25;min-height:14px;max-width:100%;
@@ -2228,9 +2318,6 @@ div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] 
   [data-testid="stMetricValue"] {{font-size:1.15rem!important;overflow-wrap:anywhere!important;}}
   .sv-panel {{padding:12px!important;border-radius:11px!important;}}
   .sv-benchmark-card {{height:104px!important;min-height:104px!important;max-height:104px!important;padding:11px!important;}}
-div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"] > button {{
- height:100%!important;min-height:104px!important;border-radius:12px!important;
-}}
   .sv-benchmark-value {{font-size:clamp(1rem,4vw,1.25rem)!important;}}
   .sv-forecast-kpi {{padding:10px 11px!important;min-height:80px!important;}}
   .sv-forecast-kpi-value {{font-size:1.12rem!important;overflow-wrap:anywhere!important;}}
@@ -7416,30 +7503,28 @@ if page == "Market Dashboard":
                         _value_text = nfmt(_last)
                     else:
                         _trend, _delta_text, _arrow, _value_text = "neutral", "Quote unavailable", "", "—"
-                    # Keep the benchmark card artwork intact, with a transparent
-                    # full-card hit target that uses the existing Global Search route.
-                    with st.container(key=f"sv_home_index_card_{_slug(_index_name)}"):
-                        st.markdown(
-                            f"<div class='sv-benchmark-card'>"
-                            f"<div class='sv-benchmark-label'>{_index_name}</div>"
-                            f"<div class='sv-benchmark-value {_trend}'>{_value_text}</div>"
-                            f"<div class='sv-benchmark-delta {_trend}'>{_arrow} {_delta_text}</div>"
-                            f"</div>",
-                            unsafe_allow_html=True,
-                        )
-                        if st.button(
-                            f"Open {_index_name} index",
-                            key=f"sv_home_index_open_{_slug(_index_name)}",
-                            type="secondary",
-                            width="stretch",
-                            help=f"Open {_index_name} chart and index research",
-                        ):
-                            route_live_search_selection({
-                                "type": "index",
-                                "value": _index_name,
-                                "label": _index_name,
-                            })
-                            st.rerun()
+                    _index_card_event = sv_home_index_card_component(
+                        index_name=_index_name,
+                        value_text=_value_text,
+                        tone=_trend,
+                        arrow=_arrow,
+                        delta_text=_delta_text,
+                        key=f"sv_home_index_card_{_slug(_index_name)}",
+                        default=None,
+                    )
+                    if isinstance(_index_card_event, dict):
+                        _index_card_event_id = str(_index_card_event.get("event_id") or "")
+                        _index_card_event_key = f"sv_home_index_card_event_{_slug(_index_name)}"
+                        if _index_card_event_id and st.session_state.get(_index_card_event_key) != _index_card_event_id:
+                            st.session_state[_index_card_event_key] = _index_card_event_id
+                            _clicked_index_name = str(_index_card_event.get("index_name") or "")
+                            if _index_card_event.get("action") == "open_index" and _clicked_index_name == _index_name:
+                                route_live_search_selection({
+                                    "type": "index",
+                                    "value": _index_name,
+                                    "label": _index_name,
+                                })
+                                st.rerun()
             if _row_start + 4 < len(snapshot_display_items):
                 st.markdown("<div class='sv-benchmark-row-gap'></div>", unsafe_allow_html=True)
 
