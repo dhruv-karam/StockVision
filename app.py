@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.48"
+APP_VERSION = "4.34.49"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1361,6 +1361,28 @@ div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(-
 .stButton>button,.stDownloadButton>button {{ border:1px solid var(--sv-border); border-radius:9px; min-height:2.45rem; font-weight:750; transition:all .15s ease; }}
 .stButton>button:hover,.stDownloadButton>button:hover {{ border-color:var(--sv-ui-accent); transform:translateY(-1px); }}
 .stButton>button[kind="primary"] {{ background:var(--sv-ui-accent); border-color:var(--sv-ui-accent); color:#06140F; }}
+[data-testid="stFormSubmitButton"] button,
+[data-testid="stFormSubmitButton"] button[kind="primary"],
+[data-testid="stFormSubmitButton"] button[data-testid="stBaseButton-primary"] {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  border:1px solid #168FE0!important;
+  color:#FFFFFF!important;
+  box-shadow:0 3px 12px rgba(22,143,224,.22)!important;
+}}
+[data-testid="stFormSubmitButton"] button:hover,
+[data-testid="stFormSubmitButton"] button:focus,
+[data-testid="stFormSubmitButton"] button:active {{
+  background:#087FC5!important;
+  background-color:#087FC5!important;
+  border-color:#087FC5!important;
+  color:#FFFFFF!important;
+}}
+[data-testid="stFormSubmitButton"] button *,
+[data-testid="stFormSubmitButton"] button svg {{
+  color:#FFFFFF!important;
+  fill:currentColor!important;
+}}
 .stTextInput input,.stNumberInput input,.stTextArea textarea {{ border-radius:9px!important; }}
 [data-testid="stDataFrame"] {{ border:1px solid var(--sv-border); border-radius:10px; overflow:hidden; }}
 [data-testid="stVerticalBlockBorderWrapper"] {{ border-color:var(--sv-border); border-radius:12px; }}
@@ -1419,14 +1441,45 @@ input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
   background:transparent!important;color:#66c5f4!important;
   border:0!important;box-shadow:inset 0 -2px 0 #168FE0!important;font-weight:800!important;
 }}
-[data-testid="stTabs"] [data-baseweb="tab-highlight"] {{
-  background:#168FE0!important;height:2px!important;
+[data-testid="stTabs"] [data-baseweb="tab-highlight"],
+[data-baseweb="tab-list"] [data-baseweb="tab-highlight"],
+[data-baseweb="tab-highlight"] {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  border-color:#168FE0!important;
+  height:2px!important;
 }}
-[data-testid="stTabs"] [data-baseweb="tab-border"] {{
+[data-testid="stTabs"] [data-baseweb="tab-border"],
+[data-baseweb="tab-list"] [data-baseweb="tab-border"] {{
   background:rgba(125,145,168,.26)!important;
+  background-color:rgba(125,145,168,.26)!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab"][aria-selected="true"],
+[data-baseweb="tab-list"] [data-baseweb="tab"][aria-selected="true"],
+[data-testid="stTabs"] [role="tab"][aria-selected="true"],
+[data-baseweb="tab-list"] [role="tab"][aria-selected="true"] {{
+  color:#66C5F4!important;
+  background:transparent!important;
+  border-bottom:2px solid #168FE0!important;
+  box-shadow:inset 0 -2px 0 #168FE0!important;
+  font-weight:800!important;
+}}
+[data-testid="stTabs"] [data-baseweb="tab"][aria-selected="true"] *,
+[data-baseweb="tab-list"] [data-baseweb="tab"][aria-selected="true"] *,
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] *,
+[data-baseweb="tab-list"] [role="tab"][aria-selected="true"] * {{
+  color:#66C5F4!important;
 }}
 [data-testid="stTabs"] [data-baseweb="tab"]:hover {{
   background:transparent!important;color:#eaf6ff!important;
+}}
+[data-baseweb="tab-highlight"] {{
+  background:#168FE0!important;background-color:#168FE0!important;
+  border-color:#168FE0!important;opacity:1!important;
+}}
+[data-baseweb="tab"][aria-selected="true"],
+[role="tab"][aria-selected="true"] {{
+  color:#66C5F4!important;background:transparent!important;
 }}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] {{background:#173d3b!important;border-color:#2b766e!important;color:#e6fbf7!important;}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] span {{color:#e6fbf7!important;}}
