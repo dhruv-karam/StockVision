@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.49"
+APP_VERSION = "4.34.50"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1441,13 +1441,17 @@ input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
   background:transparent!important;color:#66c5f4!important;
   border:0!important;box-shadow:inset 0 -2px 0 #168FE0!important;font-weight:800!important;
 }}
+/* Hide BaseWeb's own moving marker: the active tab label already draws the
+   single blue underline. Keeping both produced a red/blue double indicator. */
 [data-testid="stTabs"] [data-baseweb="tab-highlight"],
 [data-baseweb="tab-list"] [data-baseweb="tab-highlight"],
 [data-baseweb="tab-highlight"] {{
-  background:#168FE0!important;
-  background-color:#168FE0!important;
-  border-color:#168FE0!important;
-  height:2px!important;
+  display:none!important;
+  opacity:0!important;
+  height:0!important;
+  background:transparent!important;
+  border:0!important;
+  box-shadow:none!important;
 }}
 [data-testid="stTabs"] [data-baseweb="tab-border"],
 [data-baseweb="tab-list"] [data-baseweb="tab-border"] {{
@@ -1472,10 +1476,6 @@ input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
 }}
 [data-testid="stTabs"] [data-baseweb="tab"]:hover {{
   background:transparent!important;color:#eaf6ff!important;
-}}
-[data-baseweb="tab-highlight"] {{
-  background:#168FE0!important;background-color:#168FE0!important;
-  border-color:#168FE0!important;opacity:1!important;
 }}
 [data-baseweb="tab"][aria-selected="true"],
 [role="tab"][aria-selected="true"] {{
