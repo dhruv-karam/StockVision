@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.64"
+APP_VERSION = "4.34.65"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1919,22 +1919,30 @@ div[class*='st-key-sv_watch_search_clear_container'] button {{background:transpa
 .sv-watch-search-empty {{padding:24px 14px;color:#9aa7b7;background:#141e2a;border-radius:12px;text-align:center;margin:12px 0;}}
 div[class*='st-key-sv_watch_search_openbar'] button {{min-height:48px!important;height:48px!important;border-radius:14px!important;text-align:left!important;justify-content:flex-start!important;background:#171f2b!important;border:1px solid #3a485a!important;color:#9eaabc!important;font-weight:550!important;padding-left:15px!important;}}
 .sv-watch-search-category-icon {{font-size:20px;color:#7f90a5;}}
-.sv-watch-picker-root {{min-height:65vh;display:flex;flex-direction:column;}}
-.sv-watch-picker-title {{font-size:1.3rem;font-weight:850;color:#159fe0;letter-spacing:-.02em;}}
-.sv-watch-picker-count {{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;background:rgba(48,190,151,.18);color:#50d2ad;font:700 .76rem 'DM Mono',monospace;white-space:nowrap;}}
+.sv-watch-picker-root {{display:flex;flex-direction:column;min-height:0!important;gap:5px!important;}}
+.sv-watch-picker-title {{font-size:1.12rem;font-weight:850;color:#159fe0;letter-spacing:-.02em;}}
+.sv-watch-picker-count {{display:inline-flex;align-items:center;padding:2px 6px;border-radius:6px;background:rgba(48,190,151,.18);color:#50d2ad;font:700 .68rem 'DM Mono',monospace;white-space:nowrap;}}
 .sv-watch-picker-count.full {{background:rgba(21,143,224,.17);color:#72B7FF;}}
-.sv-watch-picker-name {{font-size:.94rem;font-weight:550;color:#e9eff6;line-height:1.3;}}
-div[class*="st-key-sv_watchlist_picker_row_"] {{padding:10px 0!important;border-bottom:1px solid rgba(140,158,180,.20)!important;}}
+.sv-watch-picker-name {{font-size:.86rem;font-weight:600;color:#e9eff6;line-height:1.25;}}
+div[class*="st-key-sv_watchlist_picker_row_"] {{padding:5px 0!important;border-bottom:1px solid rgba(140,158,180,.16)!important;}}
+div[class*="st-key-sv_watchlist_picker_list"] {{max-height:min(43vh,330px)!important;overflow-y:auto!important;overflow-x:hidden!important;overscroll-behavior:contain!important;scrollbar-width:thin!important;scrollbar-color:#46566b transparent!important;padding-right:5px!important;}}
+div[class*="st-key-sv_watchlist_picker_list"] [data-testid="stVerticalBlock"] {{max-height:none!important;overflow:visible!important;gap:0!important;}}
 div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] {{width:100%;}}
 div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] label {{width:100%;display:flex;align-items:center;justify-content:center;}}
 div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] label p {{display:none!important;}}
-div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] input {{width:21px!important;height:21px!important;}}
-div[class*="st-key-sv_watchlist_picker_close"] button {{border:0!important;background:transparent!important;color:#e7edf5!important;font-size:1.65rem!important;padding:0!important;min-height:38px!important;}}
-div[class*="st-key-sv_watchlist_picker_save"] {{position:sticky!important;bottom:0!important;z-index:90!important;padding:12px 0 5px!important;background:linear-gradient(180deg,rgba(14,18,26,0),#0e121a 22%)!important;}}
-div[class*="st-key-sv_watchlist_picker_save"] button {{width:100%!important;min-height:58px!important;border-radius:19px!important;font-size:1rem!important;font-weight:800!important;}}
-div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{max-height:calc(100dvh - 20px)!important;min-height:min(82vh,760px)!important;}}
+div[class*="st-key-sv_watchlist_picker_"] [data-testid="stCheckbox"] input {{width:18px!important;height:18px!important;}}
+div[class*="st-key-sv_watchlist_picker_close"] button {{border:0!important;background:transparent!important;color:#e7edf5!important;font-size:1.45rem!important;padding:0!important;min-height:32px!important;height:32px!important;}}
+div[class*="st-key-sv_stock_header_bookmark"] button {{position:relative!important;width:40px!important;min-width:40px!important;height:38px!important;min-height:38px!important;padding:0!important;border:1px solid var(--sv-border)!important;border-radius:9px!important;background:transparent!important;color:transparent!important;font-size:0!important;box-shadow:none!important;}}
+div[class*="st-key-sv_stock_header_bookmark"] button::before {{content:"";position:absolute;left:13px;top:8px;width:13px;height:19px;background:#8d9bad;clip-path:polygon(0 0,100% 0,100% 100%,50% 75%,0 100%);}}
+div[class*="st-key-sv_stock_header_bookmark_saved"] button {{border-color:#168FE0!important;background:rgba(22,143,224,.09)!important;}}
+div[class*="st-key-sv_stock_header_bookmark_saved"] button::before {{background:#168FE0;}}
+div[class*="st-key-sv_stock_header_bookmark"] button:hover {{border-color:#168FE0!important;}}
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{width:min(440px,calc(100vw - 32px))!important;max-width:min(440px,calc(100vw - 32px))!important;max-height:min(76dvh,570px)!important;min-height:0!important;height:auto!important;overflow:hidden!important;border-radius:16px!important;}}
+div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogBody"] {{overflow:hidden!important;padding:14px 16px 12px!important;}}
 @media(max-width:680px) {{
- div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{position:fixed!important;left:0!important;right:0!important;top:0!important;bottom:0!important;transform:none!important;width:100vw!important;max-width:100vw!important;height:calc(100dvh - 22px)!important;max-height:calc(100dvh - 22px)!important;min-height:calc(100dvh - 22px)!important;margin:0!important;border-radius:0!important;padding-bottom:env(safe-area-inset-bottom)!important;}}
+ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {{position:fixed!important;left:50%!important;right:auto!important;top:50%!important;bottom:auto!important;transform:translate(-50%,-50%)!important;width:calc(100vw - 24px)!important;max-width:440px!important;height:auto!important;max-height:min(72dvh,540px)!important;min-height:0!important;margin:0!important;border-radius:16px!important;padding-bottom:env(safe-area-inset-bottom)!important;}}
+ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogBody"] {{padding:12px 13px 10px!important;}}
+ div[class*="st-key-sv_watchlist_picker_list"] {{max-height:min(38dvh,280px)!important;}}
 }}
 
 @media(max-width:680px) {{
@@ -2706,22 +2714,6 @@ def db_delete_watchlist(name: str) -> None:
                 con.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
 
 
-def render_watchlist_picker(symbol: str, label: str) -> None:
-    """Compatibility entry point that opens the shared multi-watchlist picker."""
-    # If the shared picker was already opened earlier in this script run by a
-    # global-search bookmark, do not attempt to open a second dialog.
-    if st.session_state.get("sv_watchlist_picker_pending"):
-        st.session_state["sv_watchlist_picker_open"] = False
-        return
-
-    # The stock-detail shortcut uses the same picker as both search bars.
-    _open_watchlist_picker(symbol, label)
-
-    # Prevent the shortcut from reopening it on subsequent full script reruns.
-    st.session_state["sv_watchlist_picker_open"] = False
-    _render_watchlist_picker_dialog()
-
-
 def db_add_watch(symbol: str, label: str = "", watchlist_name: str = "Watchlist 1") -> None:
     with db_connection() as con:
         row = con.execute("SELECT id FROM saved_watchlists WHERE name=?", (watchlist_name,)).fetchone()
@@ -2843,6 +2835,30 @@ def db_set_symbol_watchlists(symbol: str, label: str, selected_names: list[str])
 def _watchlist_picker_key(symbol: str, list_name: str) -> str:
     raw = f"{str(symbol).upper()}::{list_name}".encode("utf-8")
     return "sv_watchlist_picker_" + hashlib.md5(raw).hexdigest()[:14]
+
+
+def _save_watchlist_picker_change(
+    symbol: str, label: str, list_names: tuple[str, ...], changed_list: str
+) -> None:
+    """Persist picker membership immediately after a checkbox is changed."""
+    clean_symbol = str(symbol or "").strip().upper()
+    selected_names = [
+        name for name in list_names
+        if bool(st.session_state.get(_watchlist_picker_key(clean_symbol, name), False))
+    ]
+    try:
+        db_set_symbol_watchlists(clean_symbol, label, selected_names)
+        st.session_state.pop("sv_watchlist_picker_error", None)
+        st.session_state["sv_watchlist_picker_feedback"] = (
+            f"Saved to {len(selected_names)} watchlist"
+            f"{'' if len(selected_names) == 1 else 's'}."
+            if selected_names else "Removed from all watchlists."
+        )
+    except ValueError as exc:
+        # Revert only the checkbox that triggered the rejected change.
+        changed_key = _watchlist_picker_key(clean_symbol, changed_list)
+        st.session_state[changed_key] = not bool(st.session_state.get(changed_key, False))
+        st.session_state["sv_watchlist_picker_error"] = str(exc)
 
 
 def _open_watchlist_picker(symbol: str, label: str) -> None:
@@ -7408,68 +7424,60 @@ with control_cols[0]:
 
 @st.dialog(" ", width="small")
 def _render_watchlist_picker_dialog() -> None:
-    pending = st.session_state.get("sv_watchlist_picker_pending") or {}
+    pending = st.session_state.get("sv_watchlist_picker_pending")
+    if not isinstance(pending, dict):
+        return
     symbol = str(pending.get("symbol") or "").strip().upper()
     label = str(pending.get("label") or symbol)
     names = db_get_watchlist_names()
 
     with st.container(key="sv_watchlist_picker_root"):
-        close_col, title_col = st.columns([.5, 5], vertical_alignment="center")
+        close_col, title_col = st.columns([.42, 5], vertical_alignment="center")
         with close_col:
             if st.button("×", key="sv_watchlist_picker_close", help="Close"):
                 st.session_state.pop("sv_watchlist_picker_pending", None)
-                st.session_state["sv_watchlist_picker_open"] = False
+                st.session_state.pop("sv_watchlist_picker_feedback", None)
+                st.session_state.pop("sv_watchlist_picker_error", None)
                 st.rerun()
         with title_col:
             st.markdown("<div class='sv-watch-picker-title'>Watchlists</div>", unsafe_allow_html=True)
 
         st.caption(f"Choose where to save {html_escape(label)} · {symbol}")
-        for list_index, list_name in enumerate(names):
-            list_count = len(db_get_watchlist(list_name))
-            with st.container(key=f"sv_watchlist_picker_row_{list_index}"):
-                name_col, count_col, check_col = st.columns([4.2, .9, .55], vertical_alignment="center")
-                with name_col:
-                    st.markdown(
-                        f"<div class='sv-watch-picker-name'>{html_escape(list_name)}</div>",
-                        unsafe_allow_html=True,
-                    )
-                with count_col:
-                    count_class = "full" if list_count >= 50 else ""
-                    st.markdown(
-                        f"<span class='sv-watch-picker-count {count_class}'>{list_count}/50</span>",
-                        unsafe_allow_html=True,
-                    )
-                with check_col:
-                    st.checkbox(
-                        list_name,
-                        key=_watchlist_picker_key(symbol, list_name),
-                        label_visibility="collapsed",
-                    )
+        st.caption("Changes are saved automatically when you select or clear a list.")
 
-        st.markdown("---")
-        with st.container(key="sv_watchlist_picker_save"):
-            save = st.button(
-                "Save watchlists",
-                key="sv_watchlist_picker_save_button",
-                type="primary",
-                width="stretch",
-                disabled=not bool(names),
-            )
-        if save:
-            selected_names = [
-                list_name for list_name in names
-                if st.session_state.get(_watchlist_picker_key(symbol, list_name), False)
-            ]
-            try:
-                db_set_symbol_watchlists(symbol, label, selected_names)
-                st.session_state.pop("sv_watchlist_picker_pending", None)
-                st.session_state["sv_watchlist_picker_open"] = False
-                st.toast(
-                    f"Saved {label} to {len(selected_names)} watchlist{'s' if len(selected_names) != 1 else ''}."
-                )
-                st.rerun()
-            except ValueError as exc:
-                st.error(str(exc))
+        with st.container(key="sv_watchlist_picker_list"):
+            for list_index, list_name in enumerate(names):
+                list_count = len(db_get_watchlist(list_name))
+                with st.container(key=f"sv_watchlist_picker_row_{list_index}"):
+                    name_col, count_col, check_col = st.columns([4.2, .9, .55], vertical_alignment="center")
+                    with name_col:
+                        st.markdown(
+                            f"<div class='sv-watch-picker-name'>{html_escape(list_name)}</div>",
+                            unsafe_allow_html=True,
+                        )
+                    with count_col:
+                        count_class = "full" if list_count >= 50 else ""
+                        st.markdown(
+                            f"<span class='sv-watch-picker-count {count_class}'>{list_count}/50</span>",
+                            unsafe_allow_html=True,
+                        )
+                    with check_col:
+                        st.checkbox(
+                            list_name,
+                            key=_watchlist_picker_key(symbol, list_name),
+                            label_visibility="collapsed",
+                            on_change=_save_watchlist_picker_change,
+                            args=(symbol, label, tuple(names), list_name),
+                        )
+
+        picker_error = st.session_state.pop("sv_watchlist_picker_error", None)
+        if picker_error:
+            st.error(picker_error)
+        feedback = st.session_state.pop("sv_watchlist_picker_feedback", None)
+        if feedback:
+            st.caption(feedback)
+
+    # No explicit Save button: checkbox changes persist immediately.
 
 
 if st.session_state.get("sv_watchlist_picker_pending"):
@@ -8005,7 +8013,7 @@ elif page == "Explore Stocks":
             st.session_state.sv_explore_last_symbol = raw_symbol
         elif st.session_state.get("sv_explore_exchange") not in {"NSE", "BSE"}:
             st.session_state.sv_explore_exchange = default_exchange
-        header_left, header_right = st.columns([6.2, 2.4], gap="medium")
+        header_left, header_right = st.columns([6.2, .8], gap="medium")
         with header_left:
             info = get_company_info(raw_symbol)
             company_name = info.get("longName") or info.get("shortName") or base_symbol
@@ -8020,12 +8028,17 @@ elif page == "Explore Stocks":
         header_price = float(header_frame.Close.iloc[-1]) if not header_frame.empty else safe_num(info.get("regularMarketPrice"))
         header_prev = float(header_frame.Close.iloc[-2]) if len(header_frame) > 1 else safe_num(info.get("regularMarketPreviousClose"))
         header_change = (header_price / header_prev - 1) if np.isfinite(header_price) and np.isfinite(header_prev) and header_prev else np.nan
+        header_symbol_saved = exchange_symbol.upper() in db_get_all_saved_watch_symbols()
         with header_right:
-            if st.button("＋ Watchlist", key="sv_stock_watch_shortcut", width="content"):
-                st.session_state["sv_watchlist_picker_open"] = True
-                st.rerun()
-        if st.session_state.get("sv_watchlist_picker_open", False):
-            render_watchlist_picker(exchange_symbol, company_name)
+            with st.container(key="sv_stock_header_bookmark_saved" if header_symbol_saved else "sv_stock_header_bookmark_unsaved"):
+                if st.button(
+                    "Bookmark",
+                    key="sv_stock_header_bookmark_button",
+                    help="Manage this stock in your watchlists",
+                    width="content",
+                ):
+                    _open_watchlist_picker(exchange_symbol, company_name)
+                    st.rerun()
         price_color = C["green"] if np.isfinite(header_change) and header_change >= 0 else C["red"]
         st.markdown(
             f"<div style='display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:5px 0 13px'>"
