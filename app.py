@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.39"
+APP_VERSION = "4.34.40"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1210,9 +1210,22 @@ div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(-
 [data-testid="stVerticalBlockBorderWrapper"] {{ border-color:var(--sv-border); border-radius:12px; }}
 [data-testid="stExpander"] {{ border:1px solid var(--sv-border); border-radius:10px; background:var(--sv-surface); }}
 [data-testid="stCaptionContainer"] p {{ color:var(--sv-muted); font-size:.72rem; }}
-/* Teal is the interaction accent; financial gain/loss colours remain semantic. */
+/* Blue is the navigation/segmented-control accent; financial gain/loss colours remain semantic. */
 input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
-[data-testid="stSegmentedControl"] button[aria-pressed="true"], [data-testid="stSegmentedControl"] button[aria-checked="true"] {{background:var(--sv-accent)!important;color:#071710!important;border-color:var(--sv-accent)!important;}}
+[data-testid="stSegmentedControl"] button[aria-pressed="true"],
+[data-testid="stSegmentedControl"] button[aria-checked="true"],
+[data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  color:#FFFFFF!important;
+  border-color:#168FE0!important;
+  box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
+}}
+[data-testid="stSegmentedControl"] button[aria-pressed="true"] *,
+[data-testid="stSegmentedControl"] button[aria-checked="true"] *,
+[data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] * {{
+  color:#FFFFFF!important;
+}}
 [data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-accent)!important;box-shadow:0 0 0 1px var(--sv-accent)!important;}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] {{background:#173d3b!important;border-color:#2b766e!important;color:#e6fbf7!important;}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] span {{color:#e6fbf7!important;}}
@@ -1603,7 +1616,7 @@ div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl
 }}
 div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 div[class*="st-key-sv_stock_detail_tabs_fixed"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
- background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
+ background:#168FE0!important;background-color:#168FE0!important;border-color:#168FE0!important;color:#FFFFFF!important;box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
 }}
 /* Content-width stock-chart range options. */
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button,
@@ -1612,7 +1625,7 @@ div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"]
 }}
 div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 div[class*="st-key-sv_stock_overview_period"] [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
- background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
+ background:#168FE0!important;background-color:#168FE0!important;border-color:#168FE0!important;color:#FFFFFF!important;box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
 }}
 /* Compact Candlestick / Line selector: group both labels without stretching. */
 div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stElementContainer"] {{
@@ -1633,7 +1646,7 @@ div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] 
 }}
 div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
- background:rgba(58,200,165,.13)!important;border-color:#3AC8A5!important;color:#3AC8A5!important;
+ background:#168FE0!important;background-color:#168FE0!important;border-color:#168FE0!important;color:#FFFFFF!important;box-shadow:0 2px 9px rgba(22,143,224,.22)!important;
 }}
 [data-testid="stPlotlyChart"] {{
  display:block !important; width:100% !important; min-width:0 !important;
