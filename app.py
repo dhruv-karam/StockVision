@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.54"
+APP_VERSION = "4.34.55"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1426,6 +1426,88 @@ input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
   color:#66c5f4!important;
 }}
 [data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-ui-accent)!important;box-shadow:0 0 0 1px var(--sv-ui-accent)!important;}}
+
+/* Date picker: override Streamlit/BaseWeb calendar's independent theme accent. */
+[data-testid="stDateInput"] [data-baseweb="input"]:focus-within,
+[data-testid="stDateInput"] [data-baseweb="input"] > div:focus-within,
+[data-testid="stDateInput"]:focus-within [data-baseweb="input"] > div,
+[data-baseweb="datepicker"]:focus-within [data-baseweb="input"] > div {{
+  border-color:#168FE0!important;
+  box-shadow:0 0 0 1px #168FE0!important;
+}}
+[data-testid="stDateInput"] input::selection,
+[data-baseweb="datepicker"] input::selection {{
+  background:#168FE0!important;
+  color:#FFFFFF!important;
+}}
+[data-baseweb="calendar"],
+[data-baseweb="datepicker"] [data-baseweb="calendar"],
+[data-testid="stDateInput"] [data-baseweb="calendar"] {{
+  --primary:#168FE0!important;
+  --primary-color:#168FE0!important;
+  --calendar-selected:#168FE0!important;
+  color:#E9EFF7!important;
+}}
+/* Selected day / range endpoints. */
+[data-baseweb="calendar"] [aria-selected="true"],
+[data-baseweb="datepicker"] [aria-selected="true"],
+[data-testid="stDateInput"] [aria-selected="true"],
+[data-baseweb="calendar"] [data-selected="true"],
+[data-baseweb="datepicker"] [data-selected="true"],
+.react-datepicker__day--selected,
+.react-datepicker__day--keyboard-selected,
+.react-datepicker__month-text--selected,
+.react-datepicker__quarter-text--selected {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  color:#FFFFFF!important;
+  border-color:#168FE0!important;
+  border-radius:50%!important;
+}}
+/* Days between the start and end of a selected date range. */
+[data-baseweb="calendar"] [data-in-range="true"],
+[data-baseweb="calendar"] [aria-current="date"][aria-selected="false"],
+[data-baseweb="datepicker"] [data-in-range="true"],
+.react-datepicker__day--in-range,
+.react-datepicker__day--in-selecting-range,
+.react-datepicker__day--selecting-range-start,
+.react-datepicker__day--selecting-range-end,
+.react-datepicker__day--range-start,
+.react-datepicker__day--range-end {{
+  background:rgba(22,143,224,.22)!important;
+  background-color:rgba(22,143,224,.22)!important;
+  color:#DDEEFF!important;
+  border-color:transparent!important;
+  border-radius:0!important;
+}}
+.react-datepicker__day--range-start,
+.react-datepicker__day--range-end,
+.react-datepicker__day--selected {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  color:#FFFFFF!important;
+  border-radius:50%!important;
+}}
+/* Hover, keyboard focus and today marker inside the calendar. */
+[data-baseweb="calendar"] [role="button"]:hover,
+[data-baseweb="calendar"] button:hover,
+.react-datepicker__day:hover,
+[data-baseweb="calendar"] [data-focused="true"],
+[data-baseweb="calendar"] [aria-current="date"] {{
+  outline-color:#168FE0!important;
+  border-color:#168FE0!important;
+}}
+[data-baseweb="calendar"] [aria-current="date"]:not([aria-selected="true"]),
+.react-datepicker__day--today:not(.react-datepicker__day--selected) {{
+  color:#66C5F4!important;
+  box-shadow:inset 0 0 0 1px rgba(22,143,224,.65)!important;
+}}
+[data-baseweb="calendar"] [data-baseweb="button"]:focus,
+[data-baseweb="calendar"] button:focus-visible,
+.react-datepicker__day:focus-visible {{
+  outline:2px solid #168FE0!important;
+  outline-offset:1px!important;
+}}
 /* Native Streamlit tabs: transparent text tabs with a blue active underline. */
 [data-testid="stTabs"] {{
   background:transparent!important;
