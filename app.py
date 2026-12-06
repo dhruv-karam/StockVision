@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.63"
+APP_VERSION = "4.34.64"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -10309,3 +10309,92 @@ if isinstance(_bottom_result, dict):
 
 # Keep content clear of the fixed bottom navigation on desktop and mobile.
 st.markdown("<div style='height:78px'></div>", unsafe_allow_html=True)
+
+# Last-in-document wrapper transparency override for the search and tab hosts.
+st.markdown(
+    r"""<style>
+/* FINAL WRAPPER FIX: remove the default dark secondary surface behind search and tabs. */
+:root { --secondary-background-color: var(--sv-bg) !important; }
+.stAppViewContainer,
+.stAppViewContainer > .main,
+.stAppViewContainer > .main > div,
+.block-container,
+[data-testid="stMainBlockContainer"] {
+  background:var(--sv-bg)!important;
+  background-color:var(--sv-bg)!important;
+}
+/* Streamlit layout wrappers must not paint their own secondary-background strip. */
+[data-testid="stHorizontalBlock"],
+[data-testid="stVerticalBlock"],
+[data-testid="column"],
+[data-testid="stElementContainer"],
+[data-testid="stMarkdown"],
+[data-testid="stMarkdownContainer"],
+[data-testid="stCustomComponentV1"] {
+  background:transparent!important;
+  background-color:transparent!important;
+  background-image:none!important;
+}
+/* Clear all ancestors of Global Search and Watchlist Search. */
+div[data-testid="column"]:has(div[class*="st-key-sv_live_search_component"]),
+div[data-testid="stHorizontalBlock"]:has(div[class*="st-key-sv_live_search_component"]),
+div[data-testid="stVerticalBlock"]:has(div[class*="st-key-sv_live_search_component"]),
+div[data-testid="stElementContainer"]:has(div[class*="st-key-sv_live_search_component"]),
+div[class*="st-key-sv_live_search_component"],
+div[class*="st-key-sv_watchlist_live_search_component"],
+div[class*="st-key-sv_live_search_component"] > div,
+div[class*="st-key-sv_watchlist_live_search_component"] > div,
+div[class*="st-key-sv_live_search_component"] [data-testid="stCustomComponentV1"],
+div[class*="st-key-sv_watchlist_live_search_component"] [data-testid="stCustomComponentV1"],
+div[class*="st-key-sv_live_search_component"] iframe,
+div[class*="st-key-sv_watchlist_live_search_component"] iframe {
+  background:var(--sv-bg)!important;
+  background-color:var(--sv-bg)!important;
+  background-image:none!important;
+  border-color:transparent!important;
+  box-shadow:none!important;
+}
+/* Keep the input field itself distinct, clearing only its outside shell. */
+div[class*="st-key-sv_live_search_component"] input,
+div[class*="st-key-sv_watchlist_live_search_component"] input {
+  background:#24262a!important;
+  background-color:#24262a!important;
+}
+/* Native Streamlit tabs and their BaseWeb containers. */
+[data-testid="stTabs"],
+[data-testid="stTabs"] > div,
+[data-testid="stTabs"] [data-baseweb="tab-list"],
+[data-testid="stTabs"] [data-baseweb="tab-panel"],
+[data-testid="stTabs"] [data-baseweb="tab-border"],
+div[data-testid="stVerticalBlock"]:has(> [data-testid="stTabs"]),
+div[data-testid="stElementContainer"]:has([data-testid="stTabs"]),
+div[data-testid="column"]:has([data-testid="stTabs"]) {
+  background:transparent!important;
+  background-color:transparent!important;
+  background-image:none!important;
+  box-shadow:none!important;
+}
+/* App-built tab strips and their containing columns. */
+div[data-testid="column"]:has(div[class*="st-key-sv_stock_detail_tabs_native"]),
+div[data-testid="stHorizontalBlock"]:has(div[class*="st-key-sv_stock_detail_tabs_native"]),
+div[data-testid="stVerticalBlock"]:has(div[class*="st-key-sv_stock_detail_tabs_native"]),
+div[data-testid="stElementContainer"]:has(div[class*="st-key-sv_stock_detail_tabs_native"]),
+div[data-testid="column"]:has(div[class*="st-key-sv_watchlist_workspace_tabs"]),
+div[data-testid="stHorizontalBlock"]:has(div[class*="st-key-sv_watchlist_workspace_tabs"]),
+div[data-testid="stVerticalBlock"]:has(div[class*="st-key-sv_watchlist_workspace_tabs"]),
+div[data-testid="stElementContainer"]:has(div[class*="st-key-sv_watchlist_workspace_tabs"]),
+div[class*="st-key-sv_stock_detail_tabs_native"],
+div[class*="st-key-sv_watchlist_workspace_tabs"],
+div[class*="st-key-sv_intrinsic_segment_"],
+div[class*="st-key-sv_blue_segmented_"],
+[data-testid="stSegmentedControl"],
+[data-testid="stSegmentedControl"] > div {
+  background:transparent!important;
+  background-color:transparent!important;
+  background-image:none!important;
+  border-color:transparent!important;
+  box-shadow:none!important;
+}
+</style>""",
+    unsafe_allow_html=True,
+)
