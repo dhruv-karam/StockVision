@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.41"
+APP_VERSION = "4.34.42"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -145,8 +145,8 @@ html, body { margin: 0; padding: 0; background: transparent; color: #e9eff7; ove
 .line { display:flex; gap:10px; align-items:center; }
 .input-wrap { flex:1; min-width:0; }
 input { width:100%; height:41px; border-radius:9px; border:1px solid #4a5362; background:#24262a; color:#f3f6fa; padding:0 13px; font-size:14px; outline:none; }
-input:focus { border-color:#3ac8a5; box-shadow:0 0 0 1px #3ac8a5; }
-button.search { flex:0 0 116px; height:41px; border:0; border-radius:9px; background:#3ac8a5; color:#06140f; font-weight:800; font-size:13px; cursor:pointer; }
+input:focus { border-color:#168FE0; box-shadow:0 0 0 1px #168FE0; }
+button.search { flex:0 0 116px; height:41px; border:0; border-radius:9px; background:#168FE0; color:#06140f; font-weight:800; font-size:13px; cursor:pointer; }
 button.search:hover { filter:brightness(1.06); }
 .hint { color:#91a0b4; font-size:10px; margin-top:5px; }
 .suggestions { display:none; position:relative; z-index:99999; margin-top:5px; width:100%; max-height:220px; overflow-y:auto; overscroll-behavior:contain; background:#171e29; border:1px solid #344154; border-radius:11px; box-shadow:0 12px 28px rgba(0,0,0,.55); }
@@ -157,16 +157,16 @@ button.search:hover { filter:brightness(1.06); }
 .option-main { min-width:0; }
 .option-name { font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .option-sub { color:#91a0b4; font-size:10px; margin-top:2px; }
-.kind { flex:0 0 auto; color:#3ac8a5; font-size:9px; letter-spacing:.08em; text-transform:uppercase; }
+.kind { flex:0 0 auto; color:#168FE0; font-size:9px; letter-spacing:.08em; text-transform:uppercase; }
 .option-watchlist { cursor:default; }
 .option-pick { flex:1 1 auto;min-width:0;display:flex;align-items:center;padding:0;background:transparent;border:0;color:inherit;text-align:left;cursor:pointer;font:inherit; }
  .option-watchlist { display:flex;align-items:center;justify-content:space-between;gap:12px; }
 .option-pick:hover { background:transparent; }
 .option-side { flex:0 0 auto;display:flex;align-items:center;gap:10px; }
 button.bookmark { flex:0 0 34px;width:34px;height:34px;border:0;border-radius:8px;background:transparent;cursor:pointer;display:grid;place-items:center;padding:0; }
-button.bookmark:hover { background:rgba(58,200,165,.12); }
+button.bookmark:hover { background:rgba(22,143,224,.12); }
 button.bookmark svg { display:block;width:22px;height:22px;overflow:visible; }
-button.bookmark.saved svg { filter:drop-shadow(0 0 4px rgba(58,200,165,.22)); }
+button.bookmark.saved svg { filter:drop-shadow(0 0 4px rgba(22,143,224,.22)); }
 .empty { padding:10px 12px; color:#91a0b4; font-size:11px; }
 @media (max-width:520px) { button.search { flex-basis:82px; } }
 </style>
@@ -282,8 +282,8 @@ button.bookmark.saved svg { filter:drop-shadow(0 0 4px rgba(58,200,165,.22)); }
           bookmarkSvg.setAttribute('aria-hidden', 'true');
           const bookmarkPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
           bookmarkPath.setAttribute('d', 'M6.5 3.5h11A1.5 1.5 0 0 1 19 5v16l-7-4.4L5 21V5a1.5 1.5 0 0 1 1.5-1.5z');
-          bookmarkPath.setAttribute('fill', item.watchlist_saved ? '#3ac8a5' : 'none');
-          bookmarkPath.setAttribute('stroke', item.watchlist_saved ? '#3ac8a5' : '#a8b5c5');
+          bookmarkPath.setAttribute('fill', item.watchlist_saved ? '#168FE0' : 'none');
+          bookmarkPath.setAttribute('stroke', item.watchlist_saved ? '#168FE0' : '#a8b5c5');
           bookmarkPath.setAttribute('stroke-width', '1.8');
           bookmarkPath.setAttribute('stroke-linecap', 'round');
           bookmarkPath.setAttribute('stroke-linejoin', 'round');
@@ -808,8 +808,9 @@ html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width:
 .tab:only-child { border-radius: 8px; }
 .tab:hover { background: #192431; border-color: #596779; }
 .tab[aria-pressed="true"] {
-  position: relative; z-index: 1; color: #ffffff; background: #102B43;
-  border: 1px solid #168FE0; box-shadow: inset 0 0 0 1px rgba(22,143,224,.38), 0 0 0 1px rgba(22,143,224,.14);
+  position: relative; z-index: 1; color: #ffffff!important;
+  background: #168FE0!important; border: 1px solid #168FE0!important;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), 0 2px 10px rgba(22,143,224,.24);
 }
 .tab:focus-visible { outline: 2px solid #3ac8a5; outline-offset: -3px; }
 </style>
@@ -938,96 +939,30 @@ sv_content_fit_stock_tabs_component = components.declare_component(
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render compact, content-width segmented tabs with a legacy fallback."""
+    """Render content-width blue tabs using the isolated HTML component."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
 
     current = selected if selected in clean else clean[0]
-    strip_key = "sv_intrinsic_segment_" + re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
-
-    # Use the native segmented control so adjacent options form one grouped
-    # selector, like the Chart type and Allocation Analysis controls.
-    st.markdown(
-        f"""
-        <style>
-        .st-key-{strip_key} {{
-            width: max-content !important;
-            max-width: 100% !important;
-        }}
-        .st-key-{strip_key} [data-testid="stSegmentedControl"] {{
-            display: inline-flex !important;
-            width: max-content !important;
-            max-width: 100% !important;
-            overflow-x: auto !important;
-            flex-wrap: nowrap !important;
-            scrollbar-width: thin !important;
-        }}
-        .st-key-{strip_key} [data-testid="stSegmentedControl"] > div {{
-            display: flex !important;
-            flex: 0 0 auto !important;
-            flex-wrap: nowrap !important;
-            width: max-content !important;
-            min-width: 0 !important;
-        }}
-        .st-key-{strip_key} [data-testid="stSegmentedControl"] button,
-        .st-key-{strip_key} [data-testid="stSegmentedControl"] [role="radio"] {{
-            box-sizing: border-box !important;
-            display: inline-flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            flex: 0 0 auto !important;
-            width: auto !important;
-            min-width: 0 !important;
-            max-width: none !important;
-            height: {int(tab_height)}px !important;
-            min-height: {int(tab_height)}px !important;
-            padding: 0 14px !important;
-            white-space: nowrap !important;
-        }}
-        </style>
-        """,
-        unsafe_allow_html=True,
+    strip_key = "sv_intrinsic_segment_" + re.sub(
+        r"[^a-zA-Z0-9_-]", "_", str(key)
     )
+    # Remount when the canonical selection changes to avoid stale component state.
+    current_slug = re.sub(
+        r"[^a-zA-Z0-9_-]", "_", current.lower()
+    )[:40] or "selected"
+    component_key = f"{strip_key}_{current_slug}"
 
-    segmented = getattr(st, "segmented_control", None)
-    if callable(segmented):
-        # IMPORTANT: Keep the widget's key separate from the app's canonical
-        # selection key. Callers legitimately write st.session_state[key]
-        # after this helper returns; Streamlit forbids writing to a widget's
-        # own key after that widget has been instantiated in the current run.
-        widget_key = f"{key}__segmented_widget"
-        if widget_key not in st.session_state:
-            st.session_state[widget_key] = current
-
-        with st.container(key=strip_key):
-            try:
-                value = segmented(
-                    " ", options=clean, default=current, key=widget_key,
-                    label_visibility="collapsed", width="content",
-                )
-            except TypeError:
-                # Older Streamlit releases may not accept the width argument.
-                value = segmented(
-                    " ", options=clean, default=current, key=widget_key,
-                    label_visibility="collapsed",
-                )
-        return value if value in clean else current
-
-    # Older Streamlit fallback: same compact inline group, no stretched columns.
-    with st.container(key=strip_key):
-        for i, option in enumerate(clean):
-            clicked = st.button(
-                option,
-                key=f"{key}__{i}",
-                type="primary" if option == current else "secondary",
-                help=f"Select {option}",
-            )
-            if clicked and option != current:
-                st.session_state[key] = option
-                st.rerun()
-
-    return st.session_state.get(key, current)
+    result = sv_content_fit_stock_tabs_component(
+        options=clean,
+        selected=current,
+        tab_height=int(tab_height),
+        frame_height=max(43, int(tab_height) + 11),
+        key=component_key,
+        default=None,
+    )
+    return result if isinstance(result, str) and result in clean else current
 
 
 DEFAULT_UNIVERSE = [
@@ -1224,7 +1159,8 @@ f"""
  --sv-bg:{C['bg']}; --sv-sidebar:{C['sidebar']}; --sv-surface:{C['surface']};
  --sv-surface2:{C['surface2']}; --sv-border:{C['border']}; --sv-text:{C['text']};
  --sv-muted:{C['muted']}; --sv-accent:{C['accent']};
- --primary-color:{C['accent']}; --st-primary-color:{C['accent']}; color-scheme:dark;
+ --sv-ui-accent:#168FE0;
+ --primary-color:#168FE0; --st-primary-color:#168FE0; color-scheme:dark;
 }}
 html,body,[class*="css"] {{ font-family:'Manrope',sans-serif; }}
 .stApp {{ background:var(--sv-bg); color:var(--sv-text); }}
@@ -1306,17 +1242,17 @@ div[class*="st-key-sv_home_edit_indices_tile"] button {{
  border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:14px 12px!important;
  font-size:.88rem!important;font-weight:800!important;box-shadow:none!important;
 }}
-div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(--sv-accent)!important;transform:translateY(-1px);}}
+div[class*="st-key-sv_home_edit_indices_tile"] button:hover {{border-color:var(--sv-ui-accent)!important;transform:translateY(-1px);}}
 .stButton>button,.stDownloadButton>button {{ border:1px solid var(--sv-border); border-radius:9px; min-height:2.45rem; font-weight:750; transition:all .15s ease; }}
-.stButton>button:hover,.stDownloadButton>button:hover {{ border-color:var(--sv-accent); transform:translateY(-1px); }}
-.stButton>button[kind="primary"] {{ background:var(--sv-accent); border-color:var(--sv-accent); color:#06140F; }}
+.stButton>button:hover,.stDownloadButton>button:hover {{ border-color:var(--sv-ui-accent); transform:translateY(-1px); }}
+.stButton>button[kind="primary"] {{ background:var(--sv-ui-accent); border-color:var(--sv-ui-accent); color:#06140F; }}
 .stTextInput input,.stNumberInput input,.stTextArea textarea {{ border-radius:9px!important; }}
 [data-testid="stDataFrame"] {{ border:1px solid var(--sv-border); border-radius:10px; overflow:hidden; }}
 [data-testid="stVerticalBlockBorderWrapper"] {{ border-color:var(--sv-border); border-radius:12px; }}
 [data-testid="stExpander"] {{ border:1px solid var(--sv-border); border-radius:10px; background:var(--sv-surface); }}
 [data-testid="stCaptionContainer"] p {{ color:var(--sv-muted); font-size:.72rem; }}
 /* Blue is the navigation/segmented-control accent; financial gain/loss colours remain semantic. */
-input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
+input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
 [data-testid="stSegmentedControl"] button[aria-pressed="true"],
 [data-testid="stSegmentedControl"] button[aria-checked="true"],
 [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] {{
@@ -1331,7 +1267,7 @@ input[type=checkbox] {{accent-color:var(--sv-accent)!important;}}
 [data-testid="stSegmentedControl"] [role="radio"][aria-checked="true"] * {{
   color:#FFFFFF!important;
 }}
-[data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-accent)!important;box-shadow:0 0 0 1px var(--sv-accent)!important;}}
+[data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-ui-accent)!important;box-shadow:0 0 0 1px var(--sv-ui-accent)!important;}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] {{background:#173d3b!important;border-color:#2b766e!important;color:#e6fbf7!important;}}
 [data-testid="stMultiSelect"] [data-baseweb="tag"] span {{color:#e6fbf7!important;}}
 .sv-sentiment {{display:inline-flex;align-items:center;padding:4px 9px;border-radius:20px;font-size:.66rem;font-weight:850;letter-spacing:.06em;text-transform:uppercase;border:1px solid transparent;}}
@@ -1665,9 +1601,9 @@ div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"
 
 
 .sv-brand {{ color:var(--sv-text); font-size:1.25rem; font-weight:850; letter-spacing:.055em; }}
-.sv-brand span {{ color:var(--sv-accent); }}
+.sv-brand span {{ color:var(--sv-ui-accent); }}
 .sv-tagline {{ color:var(--sv-muted); font-size:.62rem; line-height:1.7; letter-spacing:.1em; text-transform:uppercase; margin-top:5px; }}
-.sv-eyebrow {{ color:var(--sv-accent); font-size:.66rem; font-weight:850; letter-spacing:.17em; text-transform:uppercase; margin-bottom:7px; }}
+.sv-eyebrow {{ color:var(--sv-ui-accent); font-size:.66rem; font-weight:850; letter-spacing:.17em; text-transform:uppercase; margin-bottom:7px; }}
 .sv-page-title {{ color:var(--sv-text); font-size:2rem; font-weight:850; letter-spacing:-.055em; line-height:1.15; margin:.1rem 0 .4rem; }}
 .sv-subtitle {{ color:var(--sv-muted); font-size:.84rem; margin-bottom:1.15rem; }}
 .sv-pill {{ display:inline-block; border:1px solid var(--sv-border); border-radius:30px; padding:4px 9px; color:var(--sv-muted); background:var(--sv-surface2); font-size:.65rem; font-weight:800; letter-spacing:.05em; }}
@@ -1698,7 +1634,7 @@ div[class*="st-key-sv_detailed_chart_period_"] [data-testid="stSegmentedControl"
 .sv-kpi-label {{ color:var(--sv-muted); font-size:.65rem; font-weight:850; letter-spacing:.1em; text-transform:uppercase; }}
 .sv-kpi-value {{ color:var(--sv-text); font-family:'DM Mono',monospace; font-size:1.45rem; font-weight:600; margin-top:9px; }}
 .sv-kpi-note {{ color:var(--sv-muted); font-size:.68rem; margin-top:5px; }}
-.sv-active {{ border-left:3px solid var(--sv-accent); padding-left:9px; }}
+.sv-active {{ border-left:3px solid var(--sv-ui-accent); padding-left:9px; }}
 .sv-mono {{ font-family:'DM Mono',monospace; }}
 
 .sv-nav-caption {{ color:var(--sv-muted); font-size:.63rem; font-weight:850; letter-spacing:.15em; margin:8px 0 7px; }}
