@@ -62,7 +62,112 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.69"
+def _auth_claim(user_object: Any, claim: str, default: str = "") -> str:
+    """Read one claim from Streamlit's dict-like authenticated user."""
+    try:
+        value = user_object.get(claim, default)
+    except Exception:
+        value = getattr(user_object, claim, default)
+    return str(value or default).strip()
+
+
+def _active_user_id() -> str:
+    """Resolve the authenticated Google subject in the current Streamlit session."""
+    active_user = st.user
+    if not bool(getattr(active_user, "is_logged_in", False)):
+        raise PermissionError("Sign in with Google before accessing personal data.")
+    subject = _auth_claim(active_user, "sub")
+    if not subject:
+        raise PermissionError("The authenticated Google account has no stable subject identifier.")
+    return "google:" + subject
+
+
+def _render_google_login(message: str = "") -> None:
+    """Render the branded Google sign-in gate and stop before app data loads."""
+    st.markdown(
+        """
+        <style>
+        .block-container{max-width:560px!important;padding-top:9vh!important}
+        .sv-login-shell{background:#111a24;border:1px solid #2d3b4d;border-radius:20px;
+          padding:30px 28px;margin:5vh auto 0;box-shadow:0 20px 55px rgba(0,0,0,.25)}
+        .sv-login-brand{font-size:1.9rem;font-weight:900;letter-spacing:.06em;color:#e9f2fb}
+        .sv-login-sub{font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:#8798ad;margin-top:5px}
+        .sv-login-title{font-size:1.35rem;font-weight:800;margin-top:28px;color:#eef5fc}
+        .sv-login-copy{color:#91a0b3;font-size:.9rem;line-height:1.55;margin:8px 0 24px}
+        .sv-login-foot{font-size:.72rem;color:#8190a2;margin-top:18px;line-height:1.5}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        "<div class='sv-login-shell'>"
+        "<div class='sv-login-brand'>STOCKVISION</div>"
+        "<div class='sv-login-sub'>Indian equity research · quantitative analysis</div>"
+        "<div class='sv-login-title'>Your market workspace</div>"
+        "<div class='sv-login-copy'>Sign in with Google to create your private STOCKVISION workspace. "
+        "Your watchlists, alerts, research notes and preferences are kept separate from other accounts.</div>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+    if message:
+        st.error(message)
+    try:
+        auth_settings = st.secrets["auth"]
+        required_auth_keys = {
+            "redirect_uri", "cookie_secret", "client_id",
+            "client_secret", "server_metadata_url",
+        }
+        missing_auth_keys = sorted(required_auth_keys - set(auth_settings.keys()))
+    except Exception:
+        missing_auth_keys = [
+            "redirect_uri", "cookie_secret", "client_id",
+            "client_secret", "server_metadata_url",
+        ]
+
+    if missing_auth_keys:
+        st.warning("Google sign-in is not configured yet.")
+        st.caption(
+            "Add the [auth] settings from AUTH_SETUP.md to Streamlit secrets. "
+            "No personal workspace data is loaded until sign-in is active."
+        )
+        st.stop()
+
+    if not hasattr(st, "login") or not hasattr(st, "user"):
+        st.error("This deployment needs the Streamlit authentication extra. Install streamlit[auth]>=1.42.0 and restart.")
+        st.stop()
+
+    if st.button("Continue with Google", type="primary", width="stretch", key="sv_google_login"):
+        st.login()
+    st.markdown(
+        "<div class='sv-login-foot'>Secure sign-in is handled by Google OpenID Connect. "
+        "STOCKVISION never asks for your Google password.</div>",
+        unsafe_allow_html=True,
+    )
+    st.stop()
+
+
+# Fail closed: the app does not expose any personal-data views to anonymous visitors.
+try:
+    _authenticated_user = st.user
+    _is_logged_in = bool(getattr(_authenticated_user, "is_logged_in", False))
+except Exception:
+    _authenticated_user = None
+    _is_logged_in = False
+
+if not _is_logged_in:
+    _render_google_login()
+
+CURRENT_USER_SUB = _auth_claim(_authenticated_user, "sub")
+if not CURRENT_USER_SUB:
+    st.error("Google did not provide a stable account identifier. Sign out and try again.")
+    st.stop()
+
+# Use Google's immutable OIDC subject, never email, as the account ownership key.
+CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
+CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
+CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
+
+APP_VERSION = "4.35.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -2503,37 +2608,87 @@ def db_connection():
 
 
 def db_init() -> None:
+    """Create shared market-data tables and clean, owner-scoped user tables."""
+    owner_user_id = _active_user_id()
+    provider_subject = _auth_claim(st.user, 'sub')
+    user_email = _auth_claim(st.user, 'email')
+    user_name = _auth_claim(st.user, 'name') or user_email.split('@')[0]
+    picture_url = _auth_claim(st.user, 'picture')
     with db_connection() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS app_schema_migrations "
+            "(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        personal_migration = "per_user_workspaces_v1"
+        applied = con.execute(
+            "SELECT 1 FROM app_schema_migrations WHERE version=?",
+            (personal_migration,),
+        ).fetchone()
+
+        if applied is None:
+            # The owner confirmed a clean start. Retire the previous shared
+            # personal records once; never copy them into a new Google account.
+            for table_name in (
+                "saved_watchlist_items", "saved_watchlists", "watchlist",
+                "alerts", "research_notes", "app_settings",
+            ):
+                con.execute(f"DROP TABLE IF EXISTS {table_name}")
+
         con.executescript(
             """
-            CREATE TABLE IF NOT EXISTS watchlist (
-                symbol TEXT PRIMARY KEY,
-                label TEXT NOT NULL DEFAULT '',
-                added_at TEXT NOT NULL
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                user_id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL DEFAULT 'google',
+                provider_subject TEXT NOT NULL UNIQUE,
+                email TEXT NOT NULL DEFAULT '',
+                full_name TEXT NOT NULL DEFAULT '',
+                picture_url TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_login_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS watchlist (
+                owner_user_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                added_at TEXT NOT NULL,
+                PRIMARY KEY (owner_user_id, symbol),
+                FOREIGN KEY (owner_user_id) REFERENCES user_profiles(user_id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS alerts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id TEXT NOT NULL,
                 symbol TEXT NOT NULL,
                 alert_type TEXT NOT NULL,
                 operator TEXT NOT NULL,
                 threshold REAL NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
-                note TEXT NOT NULL DEFAULT ''
+                note TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (owner_user_id) REFERENCES user_profiles(user_id) ON DELETE CASCADE
             );
+
             CREATE TABLE IF NOT EXISTS research_notes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id TEXT NOT NULL,
                 symbol TEXT NOT NULL,
                 title TEXT NOT NULL,
                 body TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (owner_user_id) REFERENCES user_profiles(user_id) ON DELETE CASCADE
             );
+
             CREATE TABLE IF NOT EXISTS saved_watchlists (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
+                owner_user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                sort_order INTEGER NOT NULL DEFAULT 0
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(owner_user_id, name),
+                FOREIGN KEY (owner_user_id) REFERENCES user_profiles(user_id) ON DELETE CASCADE
             );
+
             CREATE TABLE IF NOT EXISTS saved_watchlist_items (
                 watchlist_id INTEGER NOT NULL,
                 symbol TEXT NOT NULL,
@@ -2543,10 +2698,26 @@ def db_init() -> None:
                 PRIMARY KEY (watchlist_id, symbol),
                 FOREIGN KEY (watchlist_id) REFERENCES saved_watchlists(id) ON DELETE CASCADE
             );
+
             CREATE TABLE IF NOT EXISTS app_settings (
-                setting_key TEXT PRIMARY KEY,
-                setting_value TEXT NOT NULL
+                owner_user_id TEXT NOT NULL,
+                setting_key TEXT NOT NULL,
+                setting_value TEXT NOT NULL,
+                PRIMARY KEY (owner_user_id, setting_key),
+                FOREIGN KEY (owner_user_id) REFERENCES user_profiles(user_id) ON DELETE CASCADE
             );
+
+            CREATE INDEX IF NOT EXISTS idx_alerts_owner_created
+                ON alerts(owner_user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_research_notes_owner_created
+                ON research_notes(owner_user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_saved_watchlists_owner_order
+                ON saved_watchlists(owner_user_id, sort_order, created_at);
+            CREATE INDEX IF NOT EXISTS idx_saved_watchlist_items_list_order
+                ON saved_watchlist_items(watchlist_id, sort_order, added_at);
+            CREATE INDEX IF NOT EXISTS idx_app_settings_owner_key
+                ON app_settings(owner_user_id, setting_key);
+
             CREATE TABLE IF NOT EXISTS forecast_news_archive (
                 article_id TEXT PRIMARY KEY,
                 symbol TEXT NOT NULL,
@@ -2571,87 +2742,94 @@ def db_init() -> None:
                 ON forecast_news_polls(symbol, polled_at);
             """
         )
-        # Migrate existing alert tables without disturbing saved alerts.
-        alert_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(alerts)").fetchall()}
-        if "note" not in alert_columns:
-            con.execute("ALTER TABLE alerts ADD COLUMN note TEXT NOT NULL DEFAULT ''")
 
-        # Add persistent manual ordering to existing watchlist databases.
-        saved_list_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(saved_watchlists)").fetchall()}
-        if "sort_order" not in saved_list_columns:
-            con.execute("ALTER TABLE saved_watchlists ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
-            old_lists = con.execute("SELECT id FROM saved_watchlists ORDER BY created_at, id").fetchall()
-            for position, old_row in enumerate(old_lists):
-                con.execute("UPDATE saved_watchlists SET sort_order=? WHERE id=?", (position, int(old_row["id"])))
+        now = datetime.now(timezone.utc).isoformat()
+        con.execute(
+            """
+            INSERT INTO user_profiles(
+                user_id, provider, provider_subject, email, full_name,
+                picture_url, created_at, last_login_at
+            ) VALUES(?, 'google', ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                email=excluded.email,
+                full_name=excluded.full_name,
+                picture_url=excluded.picture_url,
+                last_login_at=excluded.last_login_at
+            """,
+            (
+                owner_user_id, provider_subject, user_email,
+                user_name, picture_url, now, now,
+            ),
+        )
 
-        saved_item_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(saved_watchlist_items)").fetchall()}
-        if "sort_order" not in saved_item_columns:
-            con.execute("ALTER TABLE saved_watchlist_items ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
-            old_items = con.execute(
-                "SELECT watchlist_id, symbol FROM saved_watchlist_items ORDER BY watchlist_id, added_at DESC, symbol"
-            ).fetchall()
-            positions: dict[int, int] = {}
-            for old_item in old_items:
-                list_id = int(old_item["watchlist_id"])
-                position = positions.get(list_id, 0)
-                con.execute(
-                    "UPDATE saved_watchlist_items SET sort_order=? WHERE watchlist_id=? AND symbol=?",
-                    (position, list_id, str(old_item["symbol"])),
-                )
-                positions[list_id] = position + 1
-
-        # Seed the legacy/default list only when the saved-list table is empty.
-        # If a user deletes "Watchlist 1" while other lists remain, do not
-        # recreate it on the next Streamlit rerun.
-        saved_list_count = int(con.execute(
-            "SELECT COUNT(*) FROM saved_watchlists"
+        # Every new account receives one empty default watchlist, never another
+        # account's historical lists, stocks, alerts, notes or preferences.
+        own_list_count = int(con.execute(
+            "SELECT COUNT(*) FROM saved_watchlists WHERE owner_user_id=?",
+            (owner_user_id,),
         ).fetchone()[0])
-        if saved_list_count == 0:
+        if own_list_count == 0:
             con.execute(
-                "INSERT INTO saved_watchlists(name, created_at, sort_order) VALUES(?, ?, 0)",
-                ("Watchlist 1", datetime.now(timezone.utc).isoformat()),
+                "INSERT INTO saved_watchlists(owner_user_id,name,created_at,sort_order) "
+                "VALUES(?,?,?,0)",
+                (owner_user_id, "Watchlist 1", now),
             )
 
-        default_row = con.execute(
-            "SELECT id FROM saved_watchlists WHERE name=?", ("Watchlist 1",)
-        ).fetchone()
-        if default_row is not None:
-            default_id = int(default_row["id"])
+        if applied is None:
             con.execute(
-                "INSERT OR IGNORE INTO saved_watchlist_items(watchlist_id,symbol,label,added_at) "
-                "SELECT ?,symbol,label,added_at FROM watchlist", (default_id,)
+                "INSERT INTO app_schema_migrations(version,applied_at) VALUES(?,?)",
+                (personal_migration, now),
             )
+
 
 
 def db_get_watchlist_names() -> list[str]:
+    owner_user_id = _active_user_id()
     with db_connection() as con:
-        rows = con.execute("SELECT name FROM saved_watchlists ORDER BY sort_order, created_at, id").fetchall()
+        rows = con.execute(
+            "SELECT name FROM saved_watchlists WHERE owner_user_id=? ORDER BY sort_order, created_at, id",
+            (owner_user_id,),
+        ).fetchall()
     return [str(row[0]) for row in rows]
 
 
+
 def db_reorder_watchlists(ordered_names: list[str]) -> None:
-    """Persist the visible watchlist order without changing list contents."""
+    """Persist the current user's visible watchlist order."""
+    owner_user_id = _active_user_id()
     with db_connection() as con:
         existing = {
             str(row["name"])
-            for row in con.execute("SELECT name FROM saved_watchlists").fetchall()
+            for row in con.execute(
+                "SELECT name FROM saved_watchlists WHERE owner_user_id=?",
+                (owner_user_id,),
+            ).fetchall()
         }
         ordered = [name for name in ordered_names if name in existing]
         for position, name in enumerate(ordered):
-            con.execute("UPDATE saved_watchlists SET sort_order=? WHERE name=?", (position, name))
+            con.execute(
+                "UPDATE saved_watchlists SET sort_order=? WHERE owner_user_id=? AND name=?",
+                (position, owner_user_id, name),
+            )
+
 
 
 def db_reorder_watchlist_items(watchlist_name: str, ordered_symbols: list[str]) -> None:
-    """Persist the stock order for one saved watchlist."""
+    """Persist item order only for a watchlist owned by the current user."""
+    owner_user_id = _active_user_id()
     with db_connection() as con:
-        row = con.execute("SELECT id FROM saved_watchlists WHERE name=?", (watchlist_name,)).fetchone()
+        row = con.execute(
+            "SELECT id FROM saved_watchlists WHERE owner_user_id=? AND name=?",
+            (owner_user_id, watchlist_name),
+        ).fetchone()
         if row is None:
             raise ValueError("Selected watchlist does not exist.")
         list_id = int(row["id"])
         existing = {
             str(item["symbol"])
             for item in con.execute(
-                "SELECT symbol FROM saved_watchlist_items WHERE watchlist_id=?", (list_id,)
+                "SELECT symbol FROM saved_watchlist_items WHERE watchlist_id=?",
+                (list_id,),
             ).fetchall()
         }
         ordered = [symbol for symbol in ordered_symbols if symbol in existing]
@@ -2662,47 +2840,73 @@ def db_reorder_watchlist_items(watchlist_name: str, ordered_symbols: list[str]) 
             )
 
 
+
 def db_create_watchlist(name: str) -> None:
+    owner_user_id = _active_user_id()
     clean = str(name or "").strip()
     if not clean:
         raise ValueError("Enter a name for the watchlist.")
     with db_connection() as con:
-        count = int(con.execute("SELECT COUNT(*) FROM saved_watchlists").fetchone()[0])
-        existing = con.execute("SELECT 1 FROM saved_watchlists WHERE lower(name)=lower(?)", (clean,)).fetchone()
+        count = int(con.execute(
+            "SELECT COUNT(*) FROM saved_watchlists WHERE owner_user_id=?",
+            (owner_user_id,),
+        ).fetchone()[0])
+        existing = con.execute(
+            "SELECT 1 FROM saved_watchlists WHERE owner_user_id=? AND lower(name)=lower(?)",
+            (owner_user_id, clean),
+        ).fetchone()
         if existing:
             raise ValueError("A watchlist with that name already exists.")
         if count >= 20:
             raise ValueError("You can create up to 20 watchlists.")
-        next_order = int(con.execute("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_watchlists").fetchone()[0])
+        next_order = int(con.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_watchlists WHERE owner_user_id=?",
+            (owner_user_id,),
+        ).fetchone()[0])
         con.execute(
-            "INSERT INTO saved_watchlists(name,created_at,sort_order) VALUES(?,?,?)",
-            (clean, datetime.now(timezone.utc).isoformat(), next_order),
+            "INSERT INTO saved_watchlists(owner_user_id,name,created_at,sort_order) VALUES(?,?,?,?)",
+            (owner_user_id, clean, datetime.now(timezone.utc).isoformat(), next_order),
         )
 
 
+
 def db_rename_watchlist(old_name: str, new_name: str) -> None:
+    owner_user_id = _active_user_id()
     clean = str(new_name or "").strip()
     if not clean:
         raise ValueError("Enter a valid watchlist name.")
     with db_connection() as con:
-        exists = con.execute("SELECT 1 FROM saved_watchlists WHERE lower(name)=lower(?) AND name<>?", (clean, old_name)).fetchone()
+        exists = con.execute(
+            "SELECT 1 FROM saved_watchlists WHERE owner_user_id=? AND lower(name)=lower(?) AND name<>?",
+            (owner_user_id, clean, old_name),
+        ).fetchone()
         if exists:
             raise ValueError("A watchlist with that name already exists.")
-        con.execute("UPDATE saved_watchlists SET name=? WHERE name=?", (clean, old_name))
+        result = con.execute(
+            "UPDATE saved_watchlists SET name=? WHERE owner_user_id=? AND name=?",
+            (clean, owner_user_id, old_name),
+        )
+        if result.rowcount == 0:
+            raise ValueError("This watchlist no longer exists.")
+
 
 
 def db_delete_watchlist(name: str) -> None:
+    owner_user_id = _active_user_id()
     clean_name = str(name or "").strip()
     with db_connection() as con:
         row = con.execute(
-            "SELECT id FROM saved_watchlists WHERE name=?", (clean_name,)
+            "SELECT id FROM saved_watchlists WHERE owner_user_id=? AND name=?",
+            (owner_user_id, clean_name),
         ).fetchone()
         if row is None:
             raise ValueError("This watchlist no longer exists.")
-        count = int(con.execute("SELECT COUNT(*) FROM saved_watchlists").fetchone()[0])
+        count = int(con.execute(
+            "SELECT COUNT(*) FROM saved_watchlists WHERE owner_user_id=?",
+            (owner_user_id,),
+        ).fetchone()[0])
         if count <= 1:
             raise ValueError("Keep at least one watchlist.")
-
         list_id = int(row["id"])
         symbols = [
             str(item["symbol"])
@@ -2711,97 +2915,143 @@ def db_delete_watchlist(name: str) -> None:
                 (list_id,),
             ).fetchall()
         ]
-        con.execute("DELETE FROM saved_watchlists WHERE id=?", (list_id,))
-
-        # The legacy single-list table is only a mirror. Keep symbols still
-        # present in another saved list; remove orphaned ones.
+        con.execute(
+            "DELETE FROM saved_watchlists WHERE id=? AND owner_user_id=?",
+            (list_id, owner_user_id),
+        )
         for symbol in symbols:
             still_saved = con.execute(
-                "SELECT 1 FROM saved_watchlist_items WHERE symbol=? LIMIT 1",
-                (symbol,),
+                "SELECT 1 FROM saved_watchlist_items i "
+                "JOIN saved_watchlists w ON w.id=i.watchlist_id "
+                "WHERE w.owner_user_id=? AND i.symbol=? LIMIT 1",
+                (owner_user_id, symbol),
             ).fetchone()
             if still_saved is None:
-                con.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
+                con.execute(
+                    "DELETE FROM watchlist WHERE owner_user_id=? AND symbol=?",
+                    (owner_user_id, symbol),
+                )
+
 
 
 def db_add_watch(symbol: str, label: str = "", watchlist_name: str = "Watchlist 1") -> None:
+    owner_user_id = _active_user_id()
+    clean_symbol = str(symbol or "").strip().upper()
+    clean_label = str(label or clean_symbol).strip()
     with db_connection() as con:
-        row = con.execute("SELECT id FROM saved_watchlists WHERE name=?", (watchlist_name,)).fetchone()
+        row = con.execute(
+            "SELECT id FROM saved_watchlists WHERE owner_user_id=? AND name=?",
+            (owner_user_id, watchlist_name),
+        ).fetchone()
         if row is None:
             raise ValueError("Selected watchlist does not exist.")
         watch_id = int(row[0])
-        exists = con.execute("SELECT 1 FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?", (watch_id, symbol)).fetchone()
-        count = int(con.execute("SELECT COUNT(*) FROM saved_watchlist_items WHERE watchlist_id=?", (watch_id,)).fetchone()[0])
-        if exists:
-            con.execute("UPDATE saved_watchlist_items SET label=? WHERE watchlist_id=? AND symbol=?", (label, watch_id, symbol))
-            return
-        if count >= 50:
-            raise ValueError("Each watchlist can contain up to 50 stocks.")
-        next_order = int(con.execute(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_watchlist_items WHERE watchlist_id=?",
+        exists = con.execute(
+            "SELECT 1 FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?",
+            (watch_id, clean_symbol),
+        ).fetchone()
+        count = int(con.execute(
+            "SELECT COUNT(*) FROM saved_watchlist_items WHERE watchlist_id=?",
             (watch_id,),
         ).fetchone()[0])
+        if exists:
+            con.execute(
+                "UPDATE saved_watchlist_items SET label=? WHERE watchlist_id=? AND symbol=?",
+                (clean_label, watch_id, clean_symbol),
+            )
+        else:
+            if count >= 50:
+                raise ValueError("Each watchlist can contain up to 50 stocks.")
+            next_order = int(con.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM saved_watchlist_items WHERE watchlist_id=?",
+                (watch_id,),
+            ).fetchone()[0])
+            con.execute(
+                "INSERT INTO saved_watchlist_items(watchlist_id,symbol,label,added_at,sort_order) VALUES(?,?,?,?,?)",
+                (watch_id, clean_symbol, clean_label, datetime.now(timezone.utc).isoformat(), next_order),
+            )
         con.execute(
-            "INSERT INTO saved_watchlist_items(watchlist_id,symbol,label,added_at,sort_order) VALUES(?,?,?,?,?)",
-            (watch_id, symbol, label, datetime.now(timezone.utc).isoformat(), next_order),
+            "INSERT INTO watchlist(owner_user_id,symbol,label,added_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(owner_user_id,symbol) DO UPDATE SET label=excluded.label",
+            (owner_user_id, clean_symbol, clean_label, datetime.now(timezone.utc).isoformat()),
         )
-        # Maintain the legacy table as a compatibility mirror for older views.
-        con.execute(
-            "INSERT INTO watchlist(symbol,label,added_at) VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET label=excluded.label",
-            (symbol, label, datetime.now(timezone.utc).isoformat()),
-        )
+
 
 
 def db_remove_watch(symbol: str, watchlist_name: str = "Watchlist 1") -> None:
+    owner_user_id = _active_user_id()
+    clean_symbol = str(symbol or "").strip().upper()
     with db_connection() as con:
-        row = con.execute("SELECT id FROM saved_watchlists WHERE name=?", (watchlist_name,)).fetchone()
+        row = con.execute(
+            "SELECT id FROM saved_watchlists WHERE owner_user_id=? AND name=?",
+            (owner_user_id, watchlist_name),
+        ).fetchone()
         if row:
-            con.execute("DELETE FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?", (int(row[0]), symbol))
-        # Remove legacy row only when the symbol is no longer saved anywhere.
-        still_saved = con.execute("SELECT 1 FROM saved_watchlist_items WHERE symbol=? LIMIT 1", (symbol,)).fetchone()
+            con.execute(
+                "DELETE FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?",
+                (int(row[0]), clean_symbol),
+            )
+        still_saved = con.execute(
+            "SELECT 1 FROM saved_watchlist_items i "
+            "JOIN saved_watchlists w ON w.id=i.watchlist_id "
+            "WHERE w.owner_user_id=? AND i.symbol=? LIMIT 1",
+            (owner_user_id, clean_symbol),
+        ).fetchone()
         if not still_saved:
-            con.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
+            con.execute(
+                "DELETE FROM watchlist WHERE owner_user_id=? AND symbol=?",
+                (owner_user_id, clean_symbol),
+            )
+
 
 
 def db_get_watchlist(watchlist_name: str = "Watchlist 1") -> pd.DataFrame:
+    owner_user_id = _active_user_id()
     with db_connection() as con:
         return pd.read_sql_query(
             "SELECT i.symbol,i.label,i.added_at FROM saved_watchlist_items i "
-            "JOIN saved_watchlists w ON w.id=i.watchlist_id WHERE w.name=? "
+            "JOIN saved_watchlists w ON w.id=i.watchlist_id "
+            "WHERE w.owner_user_id=? AND w.name=? "
             "ORDER BY i.sort_order, i.added_at DESC, i.symbol",
-            con, params=(watchlist_name,),
+            con, params=(owner_user_id, watchlist_name),
         )
+
 
 
 
 
 def db_get_all_saved_watch_symbols() -> set[str]:
-    """Return symbols present in any saved watchlist."""
+    """Return symbols saved by the current user across their own lists."""
+    owner_user_id = _active_user_id()
     with db_connection() as con:
         rows = con.execute(
-            "SELECT DISTINCT UPPER(symbol) AS symbol FROM saved_watchlist_items"
+            "SELECT DISTINCT UPPER(i.symbol) AS symbol "
+            "FROM saved_watchlist_items i "
+            "JOIN saved_watchlists w ON w.id=i.watchlist_id "
+            "WHERE w.owner_user_id=?",
+            (owner_user_id,),
         ).fetchall()
     return {str(row["symbol"]) for row in rows}
 
 
 
+
 def db_set_symbol_watchlists(symbol: str, label: str, selected_names: list[str]) -> None:
-    """Set all saved-list memberships for one instrument atomically."""
+    """Set this user's memberships for one instrument atomically."""
+    owner_user_id = _active_user_id()
     clean_symbol = str(symbol or "").strip().upper()
     clean_label = str(label or clean_symbol).strip()
     if not clean_symbol:
         raise ValueError("The selected instrument has no valid symbol.")
-
     selected = set(selected_names)
     with db_connection() as con:
         list_rows = con.execute(
-            "SELECT id, name FROM saved_watchlists ORDER BY sort_order, created_at, id"
+            "SELECT id, name FROM saved_watchlists WHERE owner_user_id=? ORDER BY sort_order, created_at, id",
+            (owner_user_id,),
         ).fetchall()
         id_by_name = {str(row["name"]): int(row["id"]) for row in list_rows}
         if any(name not in id_by_name for name in selected):
             raise ValueError("One or more selected watchlists no longer exist.")
-
-        # Validate all target capacities before changing any list.
         for name in selected:
             list_id = id_by_name[name]
             exists = con.execute(
@@ -2814,7 +3064,6 @@ def db_set_symbol_watchlists(symbol: str, label: str, selected_names: list[str])
             ).fetchone()[0])
             if exists is None and count >= 50:
                 raise ValueError(f"{name} is full (50/50). Remove a stock before adding this instrument.")
-
         for name, list_id in id_by_name.items():
             if name in selected:
                 next_order = int(con.execute(
@@ -2831,15 +3080,18 @@ def db_set_symbol_watchlists(symbol: str, label: str, selected_names: list[str])
                     "DELETE FROM saved_watchlist_items WHERE watchlist_id=? AND symbol=?",
                     (list_id, clean_symbol),
                 )
-
         if selected:
             con.execute(
-                "INSERT INTO watchlist(symbol,label,added_at) VALUES(?,?,?) "
-                "ON CONFLICT(symbol) DO UPDATE SET label=excluded.label",
-                (clean_symbol, clean_label, datetime.now(timezone.utc).isoformat()),
+                "INSERT INTO watchlist(owner_user_id,symbol,label,added_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(owner_user_id,symbol) DO UPDATE SET label=excluded.label",
+                (owner_user_id, clean_symbol, clean_label, datetime.now(timezone.utc).isoformat()),
             )
         else:
-            con.execute("DELETE FROM watchlist WHERE symbol=?", (clean_symbol,))
+            con.execute(
+                "DELETE FROM watchlist WHERE owner_user_id=? AND symbol=?",
+                (owner_user_id, clean_symbol),
+            )
+
 
 
 def _watchlist_picker_key(symbol: str, list_name: str, picker_id: str = "legacy") -> str:
@@ -2908,46 +3160,72 @@ def _open_watchlist_picker(
 def db_create_alert(
     symbol: str, alert_type: str, operator: str, threshold: float, note: str = ""
 ) -> None:
+    owner_user_id = _active_user_id()
     clean_note = str(note or "").strip()[:42]
     with db_connection() as con:
         con.execute(
-            "INSERT INTO alerts(symbol,alert_type,operator,threshold,created_at,note) VALUES(?,?,?,?,?,?)",
-            (symbol, alert_type, operator, float(threshold), datetime.now(timezone.utc).isoformat(), clean_note),
+            "INSERT INTO alerts(owner_user_id,symbol,alert_type,operator,threshold,created_at,note) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (
+                owner_user_id, symbol, alert_type, operator, float(threshold),
+                datetime.now(timezone.utc).isoformat(), clean_note,
+            ),
         )
+
 
 
 def db_get_alerts() -> pd.DataFrame:
+    owner_user_id = _active_user_id()
     with db_connection() as con:
-        return pd.read_sql_query("SELECT * FROM alerts ORDER BY created_at DESC", con)
-
-
-def db_set_alert_active(alert_id: int, active: bool) -> None:
-    with db_connection() as con:
-        con.execute("UPDATE alerts SET active=? WHERE id=?", (int(active), int(alert_id)))
-
-
-def db_delete_alert(alert_id: int) -> None:
-    with db_connection() as con:
-        con.execute("DELETE FROM alerts WHERE id=?", (int(alert_id),))
-
-
-def db_save_note(symbol: str, title: str, body: str) -> None:
-    with db_connection() as con:
-        con.execute(
-            "INSERT INTO research_notes(symbol,title,body,created_at) VALUES(?,?,?,?)",
-            (symbol, title, body, datetime.now(timezone.utc).isoformat()),
+        return pd.read_sql_query(
+            "SELECT id,symbol,alert_type,operator,threshold,active,created_at,note "
+            "FROM alerts WHERE owner_user_id=? ORDER BY created_at DESC",
+            con, params=(owner_user_id,),
         )
 
 
+
+def db_set_alert_active(alert_id: int, active: bool) -> None:
+    owner_user_id = _active_user_id()
+    with db_connection() as con:
+        con.execute(
+            "UPDATE alerts SET active=? WHERE id=? AND owner_user_id=?",
+            (int(active), int(alert_id), owner_user_id),
+        )
+
+
+
+def db_delete_alert(alert_id: int) -> None:
+    owner_user_id = _active_user_id()
+    with db_connection() as con:
+        con.execute(
+            "DELETE FROM alerts WHERE id=? AND owner_user_id=?",
+            (int(alert_id), owner_user_id),
+        )
+
+
+
+def db_save_note(symbol: str, title: str, body: str) -> None:
+    owner_user_id = _active_user_id()
+    with db_connection() as con:
+        con.execute(
+            "INSERT INTO research_notes(owner_user_id,symbol,title,body,created_at) VALUES(?,?,?,?,?)",
+            (owner_user_id, symbol, title, body, datetime.now(timezone.utc).isoformat()),
+        )
+
+
+
 def db_get_notes(symbol: str | None = None) -> pd.DataFrame:
-    query = "SELECT * FROM research_notes"
-    params: tuple[Any, ...] = ()
+    owner_user_id = _active_user_id()
+    query = "SELECT id,symbol,title,body,created_at FROM research_notes WHERE owner_user_id=?"
+    params: tuple[Any, ...] = (owner_user_id,)
     if symbol:
-        query += " WHERE symbol=?"
-        params = (symbol,)
+        query += " AND symbol=?"
+        params = (owner_user_id, symbol)
     query += " ORDER BY created_at DESC"
     with db_connection() as con:
         return pd.read_sql_query(query, con, params=params)
+
 
 
 db_init()
@@ -3124,15 +3402,26 @@ def get_bulk_heatmap_closes(
 
 
 def get_display_unit() -> str:
+    owner_user_id = _active_user_id()
     with db_connection() as con:
-        row = con.execute("SELECT setting_value FROM app_settings WHERE setting_key='display_unit'").fetchone()
+        row = con.execute(
+            "SELECT setting_value FROM app_settings WHERE owner_user_id=? AND setting_key='display_unit'",
+            (owner_user_id,),
+        ).fetchone()
     return str(row[0]) if row and row[0] in {"Cr", "Mn", "Bn"} else "Cr"
 
 
+
 def save_display_unit(value: str) -> None:
+    owner_user_id = _active_user_id()
     unit = value if value in {"Cr", "Mn", "Bn"} else "Cr"
     with db_connection() as con:
-        con.execute("INSERT INTO app_settings(setting_key,setting_value) VALUES('display_unit',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (unit,))
+        con.execute(
+            "INSERT INTO app_settings(owner_user_id,setting_key,setting_value) VALUES(?, 'display_unit', ?) "
+            "ON CONFLICT(owner_user_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+            (owner_user_id, unit),
+        )
+
 
 
 DASHBOARD_INDEX_LIMIT = 8
@@ -3152,16 +3441,18 @@ def available_dashboard_indices() -> list[str]:
 
 
 def get_dashboard_index_preferences() -> list[str]:
-    """Load up to eight ordered homepage pins, migrating older three-pin settings once."""
+    """Load this user's ordered dashboard pins, with defaults for a new account."""
+    owner_user_id = _active_user_id()
     available_list = available_dashboard_indices()
     available = set(available_list)
     with db_connection() as con:
         row = con.execute(
-            "SELECT setting_value FROM app_settings WHERE setting_key='dashboard_indices'"
+            "SELECT setting_value FROM app_settings WHERE owner_user_id=? AND setting_key='dashboard_indices'",
+            (owner_user_id,),
         ).fetchone()
         migration_row = con.execute(
-            "SELECT setting_value FROM app_settings WHERE setting_key=?",
-            (DASHBOARD_INDEX_MIGRATION_KEY,),
+            "SELECT setting_value FROM app_settings WHERE owner_user_id=? AND setting_key=?",
+            (owner_user_id, DASHBOARD_INDEX_MIGRATION_KEY),
         ).fetchone()
 
         saved: list[str] = []
@@ -3175,8 +3466,6 @@ def get_dashboard_index_preferences() -> list[str]:
 
         migration_done = bool(migration_row and str(migration_row[0]) == "1")
         source = saved if saved else DASHBOARD_INDEX_DEFAULTS + available_list
-        # Older app versions capped homepage pins at three. On the first run of
-        # this version, extend that saved order with the default choices to eight.
         if not migration_done:
             source = saved + DASHBOARD_INDEX_DEFAULTS + available_list
 
@@ -3186,26 +3475,27 @@ def get_dashboard_index_preferences() -> list[str]:
                 chosen.append(name)
             if len(chosen) == DASHBOARD_INDEX_LIMIT:
                 break
-
         if not chosen:
             chosen = [name for name in DASHBOARD_INDEX_DEFAULTS if name in available][:DASHBOARD_INDEX_LIMIT]
 
         if not migration_done:
             con.execute(
-                "INSERT INTO app_settings(setting_key,setting_value) VALUES('dashboard_indices',?) "
-                "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
-                (json.dumps(chosen),),
+                "INSERT INTO app_settings(owner_user_id,setting_key,setting_value) VALUES(?, 'dashboard_indices', ?) "
+                "ON CONFLICT(owner_user_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+                (owner_user_id, json.dumps(chosen)),
             )
             con.execute(
-                "INSERT INTO app_settings(setting_key,setting_value) VALUES(?, '1') "
-                "ON CONFLICT(setting_key) DO UPDATE SET setting_value='1'",
-                (DASHBOARD_INDEX_MIGRATION_KEY,),
+                "INSERT INTO app_settings(owner_user_id,setting_key,setting_value) VALUES(?,?, '1') "
+                "ON CONFLICT(owner_user_id,setting_key) DO UPDATE SET setting_value='1'",
+                (owner_user_id, DASHBOARD_INDEX_MIGRATION_KEY),
             )
     return chosen
 
 
+
 def save_dashboard_index_preferences(names: list[str]) -> None:
-    """Persist an ordered set of one to eight unique, supported homepage pins."""
+    """Persist this user's ordered set of one to eight unique supported pins."""
+    owner_user_id = _active_user_id()
     available = set(available_dashboard_indices())
     clean = [str(name) for name in names]
     if not clean or len(clean) > DASHBOARD_INDEX_LIMIT or len(set(clean)) != len(clean):
@@ -3214,15 +3504,16 @@ def save_dashboard_index_preferences(names: list[str]) -> None:
         raise ValueError("One or more selected indices are no longer available.")
     with db_connection() as con:
         con.execute(
-            "INSERT INTO app_settings(setting_key,setting_value) VALUES('dashboard_indices',?) "
-            "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
-            (json.dumps(clean),),
+            "INSERT INTO app_settings(owner_user_id,setting_key,setting_value) VALUES(?, 'dashboard_indices', ?) "
+            "ON CONFLICT(owner_user_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value",
+            (owner_user_id, json.dumps(clean)),
         )
         con.execute(
-            "INSERT INTO app_settings(setting_key,setting_value) VALUES(?, '1') "
-            "ON CONFLICT(setting_key) DO UPDATE SET setting_value='1'",
-            (DASHBOARD_INDEX_MIGRATION_KEY,),
+            "INSERT INTO app_settings(owner_user_id,setting_key,setting_value) VALUES(?,?, '1') "
+            "ON CONFLICT(owner_user_id,setting_key) DO UPDATE SET setting_value='1'",
+            (owner_user_id, DASHBOARD_INDEX_MIGRATION_KEY),
         )
+
 
 
 def toggle_dashboard_index_pin(name: str) -> tuple[bool, str]:
@@ -7340,6 +7631,49 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# Account identity is visible on every page; sign-out starts a clean Streamlit session.
+_account_initial = (CURRENT_USER_NAME[:1] or "U").upper()
+_account_name_html = html_escape(CURRENT_USER_NAME)
+_account_email_html = html_escape(CURRENT_USER_EMAIL)
+with st.container(key="sv_account_controls"):
+    _account_info_col, _account_logout_col = st.columns([8.7, 1.3], vertical_alignment="center")
+    with _account_info_col:
+        st.markdown(
+            f"""
+            <style>
+            .sv-account-strip{{display:flex;align-items:center;justify-content:flex-end;gap:9px;
+              width:100%;margin:-2px 0 8px;padding:0 2px;color:#dce7f3}}
+            .sv-account-avatar{{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;
+              justify-content:center;background:rgba(22,143,224,.16);border:1px solid rgba(22,143,224,.48);
+              color:#76cafa;font-size:12px;font-weight:850;flex:0 0 28px}}
+            .sv-account-copy{{display:flex;flex-direction:column;line-height:1.2;min-width:0;text-align:right}}
+            .sv-account-name{{font-size:11px;font-weight:750;color:#e7f0fa;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+            .sv-account-email{{font-size:9px;color:#8192a7;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+            div[class*="st-key-sv_account_controls"] [data-testid="stHorizontalBlock"]{{flex-wrap:nowrap!important;align-items:center!important;gap:8px!important}}
+            div[class*="st-key-sv_account_controls"] [data-testid="column"]:first-child{{flex:1 1 0!important;width:auto!important;min-width:0!important;max-width:none!important}}
+            div[class*="st-key-sv_account_controls"] [data-testid="column"]:last-child{{flex:0 0 92px!important;width:92px!important;min-width:92px!important;max-width:92px!important}}
+            div[class*="st-key-sv_auth_signout"] button{{min-height:31px!important;height:31px!important;padding:0 8px!important;font-size:10px!important;white-space:nowrap!important}}
+            @media(max-width:600px){{
+              .sv-account-email{{display:none}}
+              .sv-account-name{{max-width:130px}}
+              .sv-account-strip{{margin-bottom:6px}}
+              div[class*="st-key-sv_account_controls"] [data-testid="column"]:last-child{{flex-basis:78px!important;width:78px!important;min-width:78px!important;max-width:78px!important}}
+            }}
+            </style>
+            <div class="sv-account-strip">
+              <div class="sv-account-avatar">{html_escape(_account_initial)}</div>
+              <div class="sv-account-copy">
+                <span class="sv-account-name">{_account_name_html}</span>
+                <span class="sv-account-email">{_account_email_html}</span>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with _account_logout_col:
+        if st.button("Sign out", key="sv_auth_signout", help="Sign out of STOCKVISION", width="stretch"):
+            st.logout()
+
 # The ticker is fixed at the top of the viewport and remains visible across every page.
 render_market_index_ticker_ribbon()
 
@@ -10225,7 +10559,10 @@ elif page == "Watchlist & Alerts":
                     st.write(note.body)
                     if st.button("Delete note", key=f"delete_note_{int(note.id)}"):
                         with db_connection() as con:
-                            con.execute("DELETE FROM research_notes WHERE id=?", (int(note.id),))
+                            con.execute(
+                                "DELETE FROM research_notes WHERE id=? AND owner_user_id=?",
+                                (int(note.id), _active_user_id()),
+                            )
                         st.rerun()
 
 
