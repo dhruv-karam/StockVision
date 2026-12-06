@@ -4,6 +4,7 @@ import math
 import json
 import os
 import hashlib
+import uuid
 import re
 import sqlite3
 import warnings
@@ -61,7 +62,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.66"
+APP_VERSION = "4.34.67"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -2841,19 +2842,25 @@ def db_set_symbol_watchlists(symbol: str, label: str, selected_names: list[str])
             con.execute("DELETE FROM watchlist WHERE symbol=?", (clean_symbol,))
 
 
-def _watchlist_picker_key(symbol: str, list_name: str) -> str:
-    raw = f"{str(symbol).upper()}::{list_name}".encode("utf-8")
-    return "sv_watchlist_picker_" + hashlib.md5(raw).hexdigest()[:14]
+def _watchlist_picker_key(symbol: str, list_name: str, picker_id: str = "legacy") -> str:
+    # Widget IDs are unique per picker opening, avoiding Streamlit reusing a
+    # checkbox widget that may already have been instantiated earlier in a rerun.
+    raw = f"{str(symbol).upper()}::{list_name}::{picker_id}".encode("utf-8")
+    return "sv_watchlist_picker_" + hashlib.md5(raw).hexdigest()[:18]
 
 
 def _save_watchlist_picker_change(
-    symbol: str, label: str, list_names: tuple[str, ...], changed_list: str
+    symbol: str,
+    label: str,
+    list_names: tuple[str, ...],
+    changed_list: str,
+    picker_id: str,
 ) -> None:
     """Persist picker membership immediately after a checkbox is changed."""
     clean_symbol = str(symbol or "").strip().upper()
     selected_names = [
         name for name in list_names
-        if bool(st.session_state.get(_watchlist_picker_key(clean_symbol, name), False))
+        if bool(st.session_state.get(_watchlist_picker_key(clean_symbol, name, picker_id), False))
     ]
     try:
         db_set_symbol_watchlists(clean_symbol, label, selected_names)
@@ -2864,17 +2871,19 @@ def _save_watchlist_picker_change(
             if selected_names else "Removed from all watchlists."
         )
     except ValueError as exc:
-        # Revert only the checkbox that triggered the rejected change.
-        changed_key = _watchlist_picker_key(clean_symbol, changed_list)
+        # Streamlit runs on_change before the body rerun, so reverting the
+        # just-changed key here is safe and keeps the checkbox in sync with DB.
+        changed_key = _watchlist_picker_key(clean_symbol, changed_list, picker_id)
         st.session_state[changed_key] = not bool(st.session_state.get(changed_key, False))
         st.session_state["sv_watchlist_picker_error"] = str(exc)
 
 
 def _open_watchlist_picker(symbol: str, label: str) -> None:
-    """Open the shared list chooser with currently-saved memberships checked."""
+    """Queue a picker request without mutating any checkbox widget state."""
     clean_symbol = str(symbol or "").strip().upper()
     if not clean_symbol:
         raise ValueError("The selected result has no valid symbol.")
+
     names = db_get_watchlist_names()
     existing = set()
     for list_name in names:
@@ -2882,12 +2891,14 @@ def _open_watchlist_picker(symbol: str, label: str) -> None:
         if not rows.empty and clean_symbol in set(rows["symbol"].astype(str).str.upper()):
             existing.add(list_name)
 
+    # Store initial memberships as dialog data. Checkbox session-state keys
+    # are initialized inside the dialog before the widgets are created.
     st.session_state["sv_watchlist_picker_pending"] = {
         "symbol": clean_symbol,
         "label": str(label or clean_symbol),
+        "picker_id": uuid.uuid4().hex[:12],
+        "selected_lists": sorted(existing),
     }
-    for list_name in names:
-        st.session_state[_watchlist_picker_key(clean_symbol, list_name)] = list_name in existing
 
 
 
@@ -7438,7 +7449,16 @@ def _render_watchlist_picker_dialog() -> None:
         return
     symbol = str(pending.get("symbol") or "").strip().upper()
     label = str(pending.get("label") or symbol)
+    picker_id = str(pending.get("picker_id") or "legacy")
+    selected_lists = set(pending.get("selected_lists") or [])
     names = db_get_watchlist_names()
+
+    # Initialize keys before st.checkbox() instantiates any widget. The unique
+    # picker_id means these keys have not belonged to a previous picker render.
+    for list_name in names:
+        widget_key = _watchlist_picker_key(symbol, list_name, picker_id)
+        if widget_key not in st.session_state:
+            st.session_state[widget_key] = list_name in selected_lists
 
     with st.container(key="sv_watchlist_picker_root"):
         title_col, close_col = st.columns([5, .42], vertical_alignment="center")
@@ -7473,10 +7493,10 @@ def _render_watchlist_picker_dialog() -> None:
                     with check_col:
                         st.checkbox(
                             list_name,
-                            key=_watchlist_picker_key(symbol, list_name),
+                            key=_watchlist_picker_key(symbol, list_name, picker_id),
                             label_visibility="collapsed",
                             on_change=_save_watchlist_picker_change,
-                            args=(symbol, label, tuple(names), list_name),
+                            args=(symbol, label, tuple(names), list_name, picker_id),
                         )
 
         picker_error = st.session_state.pop("sv_watchlist_picker_error", None)
