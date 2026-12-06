@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.40"
+APP_VERSION = "4.34.41"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -445,6 +445,111 @@ _INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(P
 _INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
 sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Blue segmented navigation component. Rendering the active button ourselves
+# prevents Streamlit's theme-level primary/selected styles from recolouring it.
+_BLUE_SEGMENTED_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}
+.viewport{width:max-content;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.viewport::-webkit-scrollbar{display:none}
+.group{display:inline-flex;align-items:stretch;flex-flow:row nowrap;width:max-content;min-width:max-content;height:40px;border:1px solid #465365;border-radius:9px;overflow:hidden;background:#111923}
+.segment{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:max-content;min-width:max-content;height:38px;min-height:38px;margin:0;padding:0 15px;border:0;border-right:1px solid #384657;border-radius:0;background:#171f2a;color:#d4deea;font:650 12px Manrope,Arial,sans-serif;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:background .12s,border-color .12s,color .12s}
+.segment:last-child{border-right:0}
+.segment:hover:not([aria-pressed="true"]){background:#202d3d;color:#fff}
+.segment[aria-pressed="true"]{position:relative;z-index:1;background:#168FE0!important;color:#fff!important;border-right-color:#168FE0!important;font-weight:800;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.segment:focus-visible{outline:2px solid #7ac7f5;outline-offset:-3px}
+@media(max-width:520px){.segment{padding:0 13px;font-size:11.5px}}
+</style>
+</head>
+<body>
+<div class="viewport" id="viewport">
+  <div class="group" id="group" role="group" aria-label="Segmented navigation"></div>
+</div>
+<script>
+(function(){
+ const group=document.getElementById('group');
+ const viewport=document.getElementById('viewport');
+ let options=[],selected='',lastArgs='',sequence=0;
+ function send(value){
+   const eventId=String(Date.now())+'-'+(++sequence);
+   window.parent.postMessage({
+     isStreamlitMessage:true,
+     type:'streamlit:setComponentValue',
+     value:{selected:value,event_id:eventId},
+     dataType:'json'
+   },'*');
+ }
+ function setHeight(){
+   const height=Math.max(40,Math.ceil(group.getBoundingClientRect().height));
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:height},'*');
+ }
+ function render(){
+   group.replaceChildren();
+   options.forEach((option,index)=>{
+     const button=document.createElement('button');
+     button.type='button';
+     button.className='segment';
+     button.textContent=option;
+     button.setAttribute('aria-pressed',option===selected?'true':'false');
+     button.tabIndex=option===selected?0:-1;
+     button.addEventListener('click',()=>{
+       if(option===selected)return;
+       selected=option;
+       render();
+       send(option);
+     });
+     button.addEventListener('keydown',event=>{
+       if(event.key!=='ArrowRight'&&event.key!=='ArrowLeft')return;
+       event.preventDefault();
+       const next=(index+(event.key==='ArrowRight'?1:-1)+options.length)%options.length;
+       const target=options[next];
+       selected=target;
+       render();
+       send(target);
+       const active=group.children[next];
+       if(active){active.focus();active.scrollIntoView({block:'nearest',inline:'nearest'});}
+     });
+     group.appendChild(button);
+   });
+   requestAnimationFrame(setHeight);
+ }
+ window.addEventListener('message',event=>{
+   const data=event.data||{};
+   if(data.type!=='streamlit:render')return;
+   const args=data.args||{};
+   const nextOptions=Array.isArray(args.options)?args.options.map(String):[];
+   const nextSelected=String(args.selected||'');
+   const signature=JSON.stringify([nextOptions,nextSelected]);
+   if(signature!==lastArgs){
+     lastArgs=signature;
+     options=nextOptions;
+     selected=options.includes(nextSelected)?nextSelected:(options[0]||'');
+     render();
+   }else requestAnimationFrame(setHeight);
+ });
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
+ setHeight();
+})();
+</script>
+</body>
+</html>"""
+_BLUE_SEGMENTED_DIR = Path(os.getenv(
+    "STOCKVISION_BLUE_SEGMENTED_COMPONENT_DIR",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_blue_segmented_component_v1")
+))
+_BLUE_SEGMENTED_DIR.mkdir(parents=True, exist_ok=True)
+(_BLUE_SEGMENTED_DIR / "index.html").write_text(_BLUE_SEGMENTED_HTML, encoding="utf-8")
+sv_blue_segmented_component = components.declare_component(
+    "stockvision_blue_segmented_v1",
+    path=str(_BLUE_SEGMENTED_DIR),
+)
 
 # Watchlist navigation uses plain HTML buttons (not Streamlit radio widgets),
 # with a scrollable tab rail and the Manage button in one stable component.
@@ -4831,7 +4936,7 @@ def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.F
 
 
 def segmented_choice(label: str, options: list[str], default: str, key: str) -> str:
-    """Render a modern segmented selector; never fall back to circular radio controls."""
+    """Render a content-width blue segmented selector without native theme styles."""
     clean_options = [str(option) for option in options]
     if not clean_options:
         return str(default)
@@ -4839,38 +4944,28 @@ def segmented_choice(label: str, options: list[str], default: str, key: str) -> 
     current = st.session_state.get(key, default)
     if current not in clean_options:
         current = default if default in clean_options else clean_options[0]
-        # Initialize/repair the widget state before its control is instantiated.
         st.session_state[key] = current
 
-    segmented = getattr(st, "segmented_control", None)
-    if callable(segmented):
-        try:
-            # Keep the segmented control only as wide as its labels and padding.
-            selected = segmented(
-                label, options=clean_options, default=current, key=key,
-                label_visibility="collapsed", width="content",
-            )
-        except TypeError:
-            # Older Streamlit releases expose segmented_control without width.
-            selected = segmented(
-                label, options=clean_options, default=current, key=key,
-                label_visibility="collapsed",
-            )
-        return selected if selected in clean_options else current
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
+    component_key = f"sv_blue_segmented_{safe_key}"
+    event_state_key = f"{component_key}__last_event"
 
-    # Compatibility for older Streamlit versions: render real buttons, not radios.
-    columns = st.columns(len(clean_options), gap="small")
-    for column, option in zip(columns, clean_options):
-        with column:
-            button_key = f"{key}__segment__{re.sub(r'[^a-z0-9]+', '_', option.lower()).strip('_')}"
-            if st.button(
-                option, key=button_key,
-                type="primary" if option == current else "secondary",
-                width="stretch",
-                help=f"Select {option}",
-            ):
-                st.session_state[key] = option
-                st.rerun()
+    result = sv_blue_segmented_component(
+        options=clean_options,
+        selected=current,
+        key=component_key,
+        default=None,
+    )
+
+    if isinstance(result, dict):
+        event_id = str(result.get("event_id") or "")
+        if event_id and st.session_state.get(event_state_key) != event_id:
+            st.session_state[event_state_key] = event_id
+            requested = str(result.get("selected") or "")
+            if requested in clean_options:
+                st.session_state[key] = requested
+                current = requested
+
     return st.session_state.get(key, current)
 
 
