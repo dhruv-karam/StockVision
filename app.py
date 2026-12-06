@@ -8442,8 +8442,7 @@ elif page == "AI Stock Scanner":
 # =============================================================================
 elif page == "Watchlist & Alerts":
     page_header(
-        "PERSONAL WORKSPACE / SAVED RESEARCH",
-        "Watchlists & research",
+        "Watchlists",
         "Manage your watchlists and saved research notes.",
     )
     watch_tab, notes_tab = st.tabs(["Watchlist", "Research notes"])
