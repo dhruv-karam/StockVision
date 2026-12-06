@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.47"
+APP_VERSION = "4.34.48"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -460,6 +460,93 @@ _INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(P
 _INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
 sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Transparent persistent bottom navigation (custom HTML; no Streamlit button skins).
+_BOTTOM_NAV_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}
+.group{display:flex;align-items:stretch;justify-content:space-around;gap:8px;width:100%;height:48px;margin:0;padding:0;background:transparent}
+.item{appearance:none;-webkit-appearance:none;position:relative;display:flex;flex:1 1 0;min-width:0;height:48px;align-items:center;justify-content:center;gap:8px;margin:0;padding:0 8px 2px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent!important;color:#aebdce;font:650 12px Manrope,Arial,sans-serif;white-space:nowrap;cursor:pointer;outline:none;transition:color .12s,border-color .12s}
+.item svg{width:17px;height:17px;flex:0 0 17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.item span{overflow:hidden;text-overflow:ellipsis}
+.item:hover:not([aria-current="page"]){color:#eaf6ff;border-bottom-color:rgba(22,143,224,.45)}
+.item[aria-current="page"]{color:#66c5f4!important;border-bottom:2px solid #168FE0!important;font-weight:800}
+.item:focus-visible{outline:2px solid #7ac7f5;outline-offset:-3px}
+@media(max-width:420px){.group{gap:2px}.item{gap:5px;padding-left:3px;padding-right:3px;font-size:11px}.item svg{width:15px;height:15px;flex-basis:15px}}
+</style>
+</head>
+<body>
+<div class="group" id="group" role="navigation" aria-label="Main navigation"></div>
+<script>
+(function(){
+ const group=document.getElementById('group');
+ let options=[],selected='',signature='',sequence=0;
+ const iconPaths={
+  Markets:'<path d="M3 3v18h18"/><path d="M7 14V8m-2 3h4m4 3V5m-2 6h4m4 8V9m-2 5h4"/>',
+  Stocks:'<path d="M3 3v18h18"/><path d="m6 15 4-4 3 2 5-7"/><path d="M15 6h3v3"/>',
+  Watchlist:'<path d="M6 3.75h12a1 1 0 0 1 1 1V21l-7-4-7 4V4.75a1 1 0 0 1 1-1Z"/>'
+ };
+ function send(value){
+   const eventId=String(Date.now())+'-'+(++sequence);
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:{selected:value,event_id:eventId},dataType:'json'},'*');
+ }
+ function setHeight(){
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:48},'*');
+ }
+ function render(){
+   group.replaceChildren();
+   options.forEach(option=>{
+     const button=document.createElement('button');
+     button.type='button';button.className='item';
+     button.setAttribute('aria-current',option.value===selected?'page':'false');
+     button.tabIndex=option.value===selected?0:-1;
+     const ns='http://www.w3.org/2000/svg';
+     const svg=document.createElementNS(ns,'svg');
+     svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+     svg.innerHTML=iconPaths[option.value]||'';
+     const label=document.createElement('span');label.textContent=option.label;
+     button.append(svg,label);
+     button.addEventListener('click',()=>{
+       if(option.value===selected)return;
+       selected=option.value;render();send(selected);
+     });
+     group.appendChild(button);
+   });
+   setHeight();
+ }
+ window.addEventListener('message',event=>{
+   const data=event.data||{};
+   if(data.type!=='streamlit:render')return;
+   const args=data.args||{};
+   const nextOptions=Array.isArray(args.options)?args.options:[];
+   const nextSelected=String(args.selected||'');
+   const nextSignature=JSON.stringify([nextOptions,nextSelected]);
+   if(nextSignature!==signature){
+     signature=nextSignature;options=nextOptions;selected=nextOptions.some(x=>x.value===nextSelected)?nextSelected:(nextOptions[0]?.value||'');render();
+   }else setHeight();
+ });
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
+ setHeight();
+})();
+</script>
+</body>
+</html>"""
+_BOTTOM_NAV_DIR = Path(os.getenv(
+    "STOCKVISION_BOTTOM_NAV_COMPONENT_DIR",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_bottom_nav_component_v1"),
+))
+_BOTTOM_NAV_DIR.mkdir(parents=True, exist_ok=True)
+(_BOTTOM_NAV_DIR / "index.html").write_text(_BOTTOM_NAV_HTML, encoding="utf-8")
+sv_bottom_nav_component = components.declare_component(
+    "stockvision_bottom_nav_v1",
+    path=str(_BOTTOM_NAV_DIR),
+)
 
 # Blue segmented navigation component. Rendering the active button ourselves
 # prevents Streamlit's theme-level primary/selected styles from recolouring it.
@@ -1239,21 +1326,20 @@ p,label {{ color:var(--sv-text); }}
 .sv-compare-card [data-baseweb="select"] > div {{background:var(--sv-surface2);border-color:var(--sv-border);border-radius:9px}}
 [data-testid="stVerticalBlockBorderWrapper"]:has(div[class*="st-key-sv_index_compare_slot_"]) {{background:var(--sv-surface)!important;border:1px solid var(--sv-border)!important;border-radius:12px!important;padding:10px 12px!important;}}
 .sv-market-ticker-fixed {{position:fixed!important;top:0!important;left:0!important;right:0!important;width:100vw!important;height:36px!important;z-index:999999!important;overflow:hidden!important;border-radius:0!important;border-left:0!important;border-right:0!important;background:#111a26!important;opacity:1!important;filter:none!important;backdrop-filter:none!important;}}
-/* Persistent, compact bottom navigation */
-.st-key-sv_bottom_navigation {{position:fixed!important;left:50%!important;bottom:12px!important;transform:translateX(-50%)!important;width:min(620px,calc(100vw - 24px))!important;z-index:999990!important;background:rgba(17,26,38,.98)!important;border:1px solid var(--sv-border)!important;border-radius:16px!important;padding:7px 9px!important;box-shadow:0 12px 36px rgba(0,0,0,.42)!important;}}
-.st-key-sv_bottom_navigation [data-testid="stHorizontalBlock"] {{gap:7px!important;}}
-.st-key-sv_bottom_navigation [data-testid="stButton"]>button {{
-  display:flex!important;align-items:center!important;justify-content:center!important;
-  min-height:44px!important;height:44px!important;border-radius:11px!important;
-  border:1px solid #35465B!important;background:#171E29!important;
-  color:#D5DFEA!important;font-weight:750!important;box-shadow:none!important;
+/* Persistent transparent bottom navigation: the iframe renders the tab strip. */
+.st-key-sv_bottom_navigation {{
+  position:fixed!important;left:50%!important;bottom:12px!important;transform:translateX(-50%)!important;
+  width:min(620px,calc(100vw - 24px))!important;max-width:calc(100vw - 24px)!important;
+  z-index:999990!important;background:rgba(11,16,25,.88)!important;
+  border:1px solid rgba(125,145,168,.20)!important;border-radius:14px!important;
+  padding:2px 10px 0!important;box-shadow:0 10px 30px rgba(0,0,0,.30)!important;
+  backdrop-filter:blur(12px)!important;-webkit-backdrop-filter:blur(12px)!important;
 }}
-.st-key-sv_bottom_navigation [data-testid="stButton"]>button:hover {{
-  border-color:#168FE0!important;color:#FFFFFF!important;background:#1B2B3D!important;
-}}
-.st-key-sv_bottom_navigation [data-testid="stButton"]>button span,
-.st-key-sv_bottom_navigation [data-testid="stButton"]>button svg {{
-  color:inherit!important;fill:currentColor!important;
+.st-key-sv_bottom_navigation [data-testid="stElementContainer"],
+.st-key-sv_bottom_navigation [data-testid="stCustomComponentV1"],
+.st-key-sv_bottom_navigation iframe {{
+  display:block!important;width:100%!important;max-width:100%!important;
+  border:0!important;background:transparent!important;box-shadow:none!important;
 }}
 /* Cleaner, roomy moving-average multi-select */
 div[class*="st-key-sv_detailed_chart_mas_"] [data-testid="stMultiSelect"] {{width:100%!important;}}
@@ -9381,52 +9467,28 @@ elif page == "Settings":
 # Global footer removed as requested.
 
 
-# Persistent app-wide bottom navigation ribbon.
-# Use secondary buttons exclusively; selected state is painted by a wrapper
-# keyed to the selected destination so Streamlit's primary theme can never
-# reintroduce its default red button colour.
+# Persistent app-wide bottom navigation: custom transparent tabs with one canonical app route.
 _active_bottom_name = str(st.session_state.get("sv_primary_tab", "Markets"))
-_active_bottom_slug = _slug(_active_bottom_name)
-st.markdown(
-    f"""
-    <style>
-    .st-key-sv_bottom_navigation [data-testid="stButton"] > button {{
-        background:transparent!important;background-color:transparent!important;
-        color:#aebdce!important;border:0!important;border-bottom:2px solid transparent!important;
-        border-radius:0!important;box-shadow:none!important;font-weight:650!important;
-    }}
-    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] [data-testid="stButton"] > button {{
-        background:transparent!important;background-color:transparent!important;
-        color:#66c5f4!important;border:0!important;border-bottom:2px solid #168FE0!important;
-        border-radius:0!important;box-shadow:none!important;font-weight:800!important;
-    }}
-    .st-key-sv_bottom_navigation [data-testid="stButton"] > button:hover {{
-        background:transparent!important;border-bottom-color:rgba(22,143,224,.50)!important;
-        color:#eaf6ff!important;
-    }}
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+_bottom_options = [
+    {"value": "Markets", "label": "Markets"},
+    {"value": "Stocks", "label": "Stocks"},
+    {"value": "Watchlist", "label": "Watchlist"},
+]
 with st.container(key="sv_bottom_navigation"):
-    _bottom_cols = st.columns(3, gap="small")
-    for _bottom_col, _bottom_name, _bottom_icon in zip(
-        _bottom_cols, ["Markets", "Stocks", "Watchlist"],
-        [":material/candlestick_chart:", ":material/analytics:", ":material/bookmark:"]
-    ):
-        with _bottom_col:
-            if st.button(
-                _bottom_name, key=f"sv_bottom_tab_{_slug(_bottom_name)}",
-                type="secondary",
-                icon=_bottom_icon, width="stretch",
-                help={
-                    "Markets": "Market overview and index performance",
-                    "Stocks": "Stock research and analysis",
-                    "Watchlist": "Watchlists, alerts and settings",
-                }[_bottom_name],
-            ):
-                _set_primary_tab(_bottom_name)
-                st.rerun()
+    _bottom_result = sv_bottom_nav_component(
+        options=_bottom_options,
+        selected=_active_bottom_name,
+        key="sv_bottom_nav_component",
+        default=None,
+    )
+if isinstance(_bottom_result, dict):
+    _bottom_event_id = str(_bottom_result.get("event_id") or "")
+    if _bottom_event_id and st.session_state.get("sv_bottom_nav_last_event") != _bottom_event_id:
+        st.session_state["sv_bottom_nav_last_event"] = _bottom_event_id
+        _bottom_requested = str(_bottom_result.get("selected") or "")
+        if _bottom_requested in {"Markets", "Stocks", "Watchlist"} and _bottom_requested != _active_bottom_name:
+            _set_primary_tab(_bottom_requested)
+            st.rerun()
 
 # Keep content clear of the fixed bottom navigation on desktop and mobile.
 st.markdown("<div style='height:78px'></div>", unsafe_allow_html=True)
