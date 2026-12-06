@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.37"
+APP_VERSION = "4.34.38"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1172,27 +1172,18 @@ p,label {{ color:var(--sv-text); }}
 /* Persistent, compact bottom navigation */
 .st-key-sv_bottom_navigation {{position:fixed!important;left:50%!important;bottom:12px!important;transform:translateX(-50%)!important;width:min(620px,calc(100vw - 24px))!important;z-index:999990!important;background:rgba(17,26,38,.98)!important;border:1px solid var(--sv-border)!important;border-radius:16px!important;padding:7px 9px!important;box-shadow:0 12px 36px rgba(0,0,0,.42)!important;}}
 .st-key-sv_bottom_navigation [data-testid="stHorizontalBlock"] {{gap:7px!important;}}
-.st-key-sv_bottom_navigation .stButton>button {{min-height:44px!important;border-radius:11px!important;border:1px solid transparent!important;background:transparent!important;color:var(--sv-muted)!important;font-weight:750!important;}}
-.st-key-sv_bottom_navigation .stButton>button[kind="primary"],
-.st-key-sv_bottom_navigation .stButton>button[data-testid="stBaseButton-primary"] {{
-  background:#168FE0!important;
-  color:#FFFFFF!important;
-  border-color:#168FE0!important;
-  box-shadow:0 3px 12px rgba(22,143,224,.22)!important;
+.st-key-sv_bottom_navigation [data-testid="stButton"]>button {{
+  display:flex!important;align-items:center!important;justify-content:center!important;
+  min-height:44px!important;height:44px!important;border-radius:11px!important;
+  border:1px solid #35465B!important;background:#171E29!important;
+  color:#D5DFEA!important;font-weight:750!important;box-shadow:none!important;
 }}
-.st-key-sv_bottom_navigation .stButton>button[kind="primary"] svg,
-.st-key-sv_bottom_navigation .stButton>button[data-testid="stBaseButton-primary"] svg {{
-  color:#FFFFFF!important;
-  fill:currentColor!important;
+.st-key-sv_bottom_navigation [data-testid="stButton"]>button:hover {{
+  border-color:#168FE0!important;color:#FFFFFF!important;background:#1B2B3D!important;
 }}
-.st-key-sv_bottom_navigation .stButton>button:not([kind="primary"]):not([data-testid="stBaseButton-primary"]) {{
-  background:#171E29!important;
-  color:#D5DFEA!important;
-  border:1px solid #35465B!important;
-}}
-.st-key-sv_bottom_navigation .stButton>button:hover {{
-  border-color:#168FE0!important;
-  color:#FFFFFF!important;
+.st-key-sv_bottom_navigation [data-testid="stButton"]>button span,
+.st-key-sv_bottom_navigation [data-testid="stButton"]>button svg {{
+  color:inherit!important;fill:currentColor!important;
 }}
 /* Cleaner, roomy moving-average multi-select */
 div[class*="st-key-sv_detailed_chart_mas_"] [data-testid="stMultiSelect"] {{width:100%!important;}}
@@ -9217,6 +9208,28 @@ elif page == "Settings":
 
 
 # Persistent app-wide bottom navigation ribbon.
+# Use secondary buttons exclusively; selected state is painted by a wrapper
+# keyed to the selected destination so Streamlit's primary theme can never
+# reintroduce its default red button colour.
+_active_bottom_name = str(st.session_state.get("sv_primary_tab", "Markets"))
+_active_bottom_slug = _slug(_active_bottom_name)
+st.markdown(
+    f"""
+    <style>
+    .st-key-sv_bottom_navigation .st-key-sv_bottom_item_{_active_bottom_slug} [data-testid="stButton"]>button {{
+        background:#168FE0!important;
+        color:#FFFFFF!important;
+        border:1px solid #168FE0!important;
+        box-shadow:0 3px 12px rgba(22,143,224,.22)!important;
+    }}
+    .st-key-sv_bottom_navigation .st-key-sv_bottom_item_{_active_bottom_slug} [data-testid="stButton"]>button span,
+    .st-key-sv_bottom_navigation .st-key-sv_bottom_item_{_active_bottom_slug} [data-testid="stButton"]>button svg {{
+        color:#FFFFFF!important;fill:currentColor!important;
+    }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 with st.container(key="sv_bottom_navigation"):
     _bottom_cols = st.columns(3, gap="small")
     for _bottom_col, _bottom_name, _bottom_icon in zip(
@@ -9224,18 +9237,19 @@ with st.container(key="sv_bottom_navigation"):
         [":material/candlestick_chart:", ":material/analytics:", ":material/bookmark:"]
     ):
         with _bottom_col:
-            if st.button(
-                _bottom_name, key=f"sv_bottom_tab_{_slug(_bottom_name)}",
-                type="primary" if st.session_state.get("sv_primary_tab") == _bottom_name else "secondary",
-                icon=_bottom_icon, width="stretch",
-                help={
-                    "Markets": "Market overview and index performance",
-                    "Stocks": "Stock research and analysis",
-                    "Watchlist": "Watchlists, alerts and settings",
-                }[_bottom_name],
-            ):
-                _set_primary_tab(_bottom_name)
-                st.rerun()
+            with st.container(key=f"sv_bottom_item_{_slug(_bottom_name)}"):
+                if st.button(
+                    _bottom_name, key=f"sv_bottom_tab_{_slug(_bottom_name)}",
+                    type="secondary",
+                    icon=_bottom_icon, width="stretch",
+                    help={
+                        "Markets": "Market overview and index performance",
+                        "Stocks": "Stock research and analysis",
+                        "Watchlist": "Watchlists, alerts and settings",
+                    }[_bottom_name],
+                ):
+                    _set_primary_tab(_bottom_name)
+                    st.rerun()
 
 # Keep content clear of the fixed bottom navigation on desktop and mobile.
 st.markdown("<div style='height:78px'></div>", unsafe_allow_html=True)
