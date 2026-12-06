@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.57"
+APP_VERSION = "4.34.59"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1434,6 +1434,28 @@ p,label {{ color:var(--sv-text); }}
  background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:13px;
  padding:15px 17px;overflow:hidden;
 }}
+/* Make every point on a pinned index card clickable without altering its appearance. */
+div[class*="st-key-sv_home_index_card_"] {{
+ position:relative!important;width:100%!important;min-width:0!important;
+}}
+div[class*="st-key-sv_home_index_card_"] [data-testid="stVerticalBlock"] {{
+ position:relative!important;width:100%!important;min-width:0!important;
+}}
+div[class*="st-key-sv_home_index_card_"] [data-testid="stElementContainer"]:has([data-testid="stButton"]) {{
+ position:absolute!important;inset:0!important;width:100%!important;height:100%!important;
+ min-height:0!important;margin:0!important;padding:0!important;z-index:25!important;
+}}
+div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"],
+div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"] > button {{
+ display:block!important;width:100%!important;height:100%!important;min-height:118px!important;
+ margin:0!important;padding:0!important;border:0!important;border-radius:13px!important;
+ background:transparent!important;color:transparent!important;opacity:.001!important;
+ box-shadow:none!important;cursor:pointer!important;
+}}
+div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"] > button:focus-visible {{
+ opacity:.22!important;background:rgba(22,143,224,.16)!important;
+ outline:2px solid #168FE0!important;outline-offset:-3px!important;
+}}
 .sv-benchmark-label {{
  color:var(--sv-muted);font-size:.66rem;font-weight:850;letter-spacing:.09em;
  text-transform:uppercase;line-height:1.25;min-height:14px;max-width:100%;
@@ -2117,6 +2139,193 @@ div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] 
 }}
 [data-testid="stPlotlyChart"] > div {{ width:100% !important; min-width:0 !important; position:relative !important; }}
 [data-testid="stPlotlyChart"] iframe {{ display:block !important; width:100% !important; max-width:100% !important; border:0 !important; }}
+
+/* =========================================================
+   STOCKVISION RESPONSIVE LAYOUT
+   Keep the wide desktop composition; reflow into a single,
+   touch-friendly column on tablets and phones.
+   ========================================================= */
+@media (max-width: 760px) {{
+  html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
+    width:100%!important;max-width:100%!important;min-width:0!important;
+    overflow-x:hidden!important;
+  }}
+  .block-container {{
+    width:100%!important;max-width:100%!important;min-width:0!important;
+    padding:3.25rem .78rem calc(6.1rem + env(safe-area-inset-bottom))!important;
+    margin:0 auto!important;
+  }}
+  [data-testid="stMainBlockContainer"] {{
+    width:100%!important;max-width:100%!important;min-width:0!important;
+    padding-left:0!important;padding-right:0!important;
+  }}
+  [data-testid="stVerticalBlock"], [data-testid="stElementContainer"],
+  [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"] {{
+    min-width:0!important;max-width:100%!important;
+  }}
+  /* Streamlit column layouts reflow instead of compressing into tiny columns. */
+  [data-testid="stHorizontalBlock"] {{
+    display:flex!important;flex-wrap:wrap!important;gap:.65rem!important;
+    width:100%!important;max-width:100%!important;min-width:0!important;
+    align-items:stretch!important;
+  }}
+  [data-testid="stHorizontalBlock"] > [data-testid="column"] {{
+    flex:1 1 100%!important;width:100%!important;min-width:0!important;
+    max-width:100%!important;margin:0!important;padding:0!important;
+  }}
+  [data-testid="column"] > [data-testid="stVerticalBlock"],
+  [data-testid="column"] > div {{
+    width:100%!important;max-width:100%!important;min-width:0!important;
+  }}
+  /* Preserve explicitly horizontal navigation/period strips. */
+  div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="stHorizontalBlock"],
+  div[class*="st-key-sv_watchlist_workspace_tabs"] [data-testid="stHorizontalBlock"] {{
+    flex-wrap:nowrap!important;gap:0!important;width:max-content!important;
+    min-width:100%!important;max-width:100%!important;overflow-x:auto!important;
+  }}
+  div[class*="st-key-sv_stock_detail_tabs_native"] [data-testid="column"],
+  div[class*="st-key-sv_watchlist_workspace_tabs"] [data-testid="column"] {{
+    flex:0 0 auto!important;width:max-content!important;min-width:max-content!important;
+    max-width:max-content!important;padding:0!important;
+  }}
+  [data-testid="stTabs"] [data-baseweb="tab-list"],
+  [data-baseweb="tab-list"] {{
+    max-width:100%!important;overflow-x:auto!important;overflow-y:hidden!important;
+    white-space:nowrap!important;scrollbar-width:none!important;
+  }}
+  [data-testid="stTabs"] [data-baseweb="tab-list"]::-webkit-scrollbar,
+  [data-baseweb="tab-list"]::-webkit-scrollbar {{display:none!important;}}
+  [data-testid="stTabs"] [data-baseweb="tab"] {{flex:0 0 auto!important;min-width:max-content!important;padding:0 10px!important;}}
+  [data-testid="stSegmentedControl"] {{max-width:100%!important;overflow-x:auto!important;}}
+  [data-testid="stSegmentedControl"] > div {{width:max-content!important;min-width:100%!important;gap:14px!important;}}
+  [data-testid="stSegmentedControl"] button {{flex:0 0 auto!important;min-width:max-content!important;}}
+  /* Compact header, titles and section spacing. */
+  .sv-app-masthead {{gap:1px!important;margin-bottom:8px!important;}}
+  .sv-app-logo {{width:min(170px,58vw)!important;max-height:72px!important;}}
+  .sv-tagline {{font-size:.52rem!important;letter-spacing:.075em!important;line-height:1.45!important;}}
+  .sv-page-title {{font-size:clamp(1.35rem,6vw,1.7rem)!important;line-height:1.15!important;overflow-wrap:anywhere!important;}}
+  h1 {{font-size:1.55rem!important;line-height:1.18!important;}}
+  h2 {{font-size:1.12rem!important;}}
+  h3 {{font-size:.98rem!important;}}
+  .sv-subtitle {{font-size:.76rem!important;margin-bottom:.8rem!important;}}
+  /* Inputs and buttons need comfortable touch targets without exceeding viewport. */
+  [data-testid="stTextInput"] input,
+  [data-testid="stNumberInput"] input,
+  [data-testid="stDateInput"] input,
+  [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+  [data-testid="stMultiSelect"] [data-baseweb="select"] > div {{
+    min-height:42px!important;max-width:100%!important;font-size:16px!important;
+  }}
+  [data-testid="stTextArea"] textarea {{min-height:105px!important;font-size:16px!important;}}
+  [data-testid="stButton"] > button,
+  [data-testid="stFormSubmitButton"] button,
+  [data-testid="stDownloadButton"] button {{min-height:40px!important;max-width:100%!important;}}
+  [data-testid="stSlider"] {{padding-left:2px!important;padding-right:2px!important;}}
+  [data-testid="stDateInput"] [data-baseweb="popover"],
+  [data-baseweb="popover"], [data-baseweb="calendar"] {{max-width:calc(100vw - 20px)!important;}}
+  /* Cards, metrics and forecast panels become fluid. */
+  [data-testid="stMetric"] {{min-height:78px!important;padding:10px 11px!important;}}
+  [data-testid="stMetricValue"] {{font-size:1.15rem!important;overflow-wrap:anywhere!important;}}
+  .sv-panel {{padding:12px!important;border-radius:11px!important;}}
+  .sv-benchmark-card {{height:104px!important;min-height:104px!important;max-height:104px!important;padding:11px!important;}}
+div[class*="st-key-sv_home_index_card_"] [data-testid="stButton"] > button {{
+ height:100%!important;min-height:104px!important;border-radius:12px!important;
+}}
+  .sv-benchmark-value {{font-size:clamp(1rem,4vw,1.25rem)!important;}}
+  .sv-forecast-kpi {{padding:10px 11px!important;min-height:80px!important;}}
+  .sv-forecast-kpi-value {{font-size:1.12rem!important;overflow-wrap:anywhere!important;}}
+  .sv-risk-metric-grid {{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important;}}
+  .sv-risk-metric-card {{min-width:0!important;padding:10px!important;min-height:96px!important;}}
+  .sv-risk-card-value {{font-size:clamp(1rem,4.2vw,1.25rem)!important;overflow-wrap:anywhere!important;}}
+  .sv-risk-card-label {{font-size:.58rem!important;letter-spacing:.04em!important;}}
+  .sv-rec-panel-shell, .sv-intraday-panel-shell {{
+    width:100%!important;max-width:100%!important;min-width:0!important;
+    margin-left:0!important;margin-right:0!important;
+  }}
+  .sv-rec-main-card {{width:100%!important;max-width:100%!important;min-width:0!important;gap:9px!important;padding:11px!important;flex-wrap:wrap!important;}}
+  .sv-rec-main-left {{min-width:0!important;flex:1 1 140px!important;}}
+  .sv-rec-return-box {{min-width:0!important;flex:0 1 auto!important;}}
+  .sv-rec-return {{font-size:clamp(1.25rem,6vw,1.75rem)!important;}}
+  .sv-rec-price-row {{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;gap:10px!important;}}
+  .sv-rec-value {{font-size:1rem!important;overflow-wrap:anywhere!important;}}
+  .sv-trade-signal {{padding:12px!important;}}
+  .sv-trade-move {{font-size:1.18rem!important;white-space:normal!important;}}
+  .sv-trade-level {{padding:10px!important;gap:8px!important;min-height:54px!important;}}
+  .sv-trade-level-value {{font-size:.98rem!important;overflow-wrap:anywhere!important;}}
+  .sv-etf-profile-grid {{grid-template-columns:repeat(2,minmax(0,1fr))!important;column-gap:12px!important;row-gap:18px!important;}}
+  .sv-etf-profile-item {{min-width:0!important;overflow-wrap:anywhere!important;}}
+  /* Charts and tabular data stay inside the screen; wide tables scroll within their own frame. */
+  [data-testid="stPlotlyChart"], [data-testid="stVegaLiteChart"],
+  [data-testid="stAltairChart"], [data-testid="stImage"],
+  .sv-financial-chart-card {{width:100%!important;max-width:100%!important;min-width:0!important;}}
+  [data-testid="stPlotlyChart"] > div,
+  [data-testid="stPlotlyChart"] iframe,
+  [data-testid="stPlotlyChart"] .js-plotly-plot,
+  [data-testid="stPlotlyChart"] .plot-container {{
+    width:100%!important;max-width:100%!important;min-width:0!important;
+  }}
+  [data-testid="stDataFrame"], [data-testid="stTable"] {{
+    display:block!important;width:100%!important;max-width:100%!important;overflow-x:auto!important;
+  }}
+  [data-testid="stDataFrame"] iframe {{max-width:100%!important;}}
+  [data-testid="stDataFrame"] [role="grid"] {{min-width:560px;}}
+  .sv-fixed-scenario-strip {{width:100%!important;max-width:100%!important;overflow-x:auto!important;scroll-snap-type:x proximity!important;}}
+  .sv-fixed-scenario-card {{flex-basis:min(320px,86vw)!important;width:min(320px,86vw)!important;min-width:min(320px,86vw)!important;max-width:min(320px,86vw)!important;scroll-snap-align:start!important;}}
+  /* Watchlist, alerts and search tools. */
+  .sv-watch-quote {{grid-template-columns:minmax(0,1fr) auto!important;gap:8px!important;padding:12px 2px!important;}}
+  .sv-watch-quote-price {{font-size:.86rem!important;}}
+  .sv-watch-quote-change {{font-size:.66rem!important;}}
+  .sv-watch-toolbar {{grid-template-columns:minmax(0,1fr) 42px 42px!important;gap:6px!important;}}
+  .sv-watch-manager-row {{min-width:0!important;padding:0 4px!important;}}
+  .sv-watch-manager-name {{overflow-wrap:anywhere!important;}}
+  .sv-watchlist-empty {{padding:15px 11px!important;font-size:.82rem!important;}}
+  .sv-under-development {{padding:18px 13px!important;margin:14px auto!important;}}
+  [data-testid="stDialog"] [role="dialog"] {{
+    width:calc(100vw - 16px)!important;max-width:calc(100vw - 16px)!important;
+    max-height:90dvh!important;overflow-y:auto!important;margin:8px!important;
+    border-radius:16px!important;
+  }}
+  /* Fixed market ribbon and bottom navigation respect mobile safe areas. */
+  .sv-market-ticker-fixed {{height:34px!important;width:100vw!important;}}
+  .st-key-sv_bottom_navigation {{
+    left:50%!important;right:auto!important;bottom:calc(6px + env(safe-area-inset-bottom))!important;
+    transform:translateX(-50%)!important;width:calc(100vw - 14px)!important;
+    max-width:calc(100vw - 14px)!important;padding:1px 6px 0!important;
+    border-radius:13px!important;
+  }}
+  .st-key-sv_bottom_navigation iframe,
+  .st-key-sv_bottom_navigation [data-testid="stCustomComponentV1"] {{
+    width:100%!important;max-width:100%!important;height:48px!important;min-height:48px!important;
+  }}
+}}
+@media (max-width: 420px) {{
+  .block-container {{padding-left:.62rem!important;padding-right:.62rem!important;}}
+  .sv-risk-metric-grid {{grid-template-columns:minmax(0,1fr)!important;}}
+  .sv-etf-profile-grid {{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;column-gap:9px!important;}}
+  .sv-rec-main-card {{align-items:flex-start!important;}}
+  .sv-rec-return-box {{flex:1 1 100%!important;text-align:left!important;}}
+  .sv-rec-return,.sv-rec-return-label {{text-align:left!important;}}
+  .sv-rec-price-row {{grid-template-columns:minmax(0,1fr)!important;gap:5px!important;}}
+  .sv-rec-price-box:last-child {{text-align:left!important;}}
+  .sv-trade-level {{align-items:flex-start!important;flex-direction:column!important;}}
+  .sv-trade-level-value {{text-align:left!important;}}
+  .sv-benchmark-label {{font-size:.57rem!important;}}
+  .sv-benchmark-value {{font-size:1rem!important;}}
+}}
+@media (max-width: 360px) {{
+  .block-container {{padding-left:.5rem!important;padding-right:.5rem!important;}}
+  .sv-app-logo {{width:148px!important;}}
+  .sv-tagline {{font-size:.47rem!important;letter-spacing:.045em!important;}}
+  .sv-rec-action {{font-size:1.12rem!important;}}
+  .sv-risk-card-value {{font-size:1rem!important;}}
+  .sv-watch-quote-price {{font-size:.8rem!important;}}
+  .sv-watch-quote-change {{font-size:.61rem!important;}}
+}}
+@media (orientation: landscape) and (max-height: 520px) {{
+  .block-container {{padding-top:2.8rem!important;padding-bottom:5rem!important;}}
+  .st-key-sv_bottom_navigation {{bottom:4px!important;}}
+  div[data-testid="stDialog"] [role="dialog"] {{max-height:94dvh!important;}}
+}}
 
 footer {{ visibility:hidden; }}
 #MainMenu {{ visibility:hidden; }}
@@ -7207,14 +7416,30 @@ if page == "Market Dashboard":
                         _value_text = nfmt(_last)
                     else:
                         _trend, _delta_text, _arrow, _value_text = "neutral", "Quote unavailable", "", "—"
-                    st.markdown(
-                        f"<div class='sv-benchmark-card'>"
-                        f"<div class='sv-benchmark-label'>{_index_name}</div>"
-                        f"<div class='sv-benchmark-value {_trend}'>{_value_text}</div>"
-                        f"<div class='sv-benchmark-delta {_trend}'>{_arrow} {_delta_text}</div>"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
+                    # Keep the benchmark card artwork intact, with a transparent
+                    # full-card hit target that uses the existing Global Search route.
+                    with st.container(key=f"sv_home_index_card_{_slug(_index_name)}"):
+                        st.markdown(
+                            f"<div class='sv-benchmark-card'>"
+                            f"<div class='sv-benchmark-label'>{_index_name}</div>"
+                            f"<div class='sv-benchmark-value {_trend}'>{_value_text}</div>"
+                            f"<div class='sv-benchmark-delta {_trend}'>{_arrow} {_delta_text}</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            f"Open {_index_name} index",
+                            key=f"sv_home_index_open_{_slug(_index_name)}",
+                            type="secondary",
+                            width="stretch",
+                            help=f"Open {_index_name} chart and index research",
+                        ):
+                            route_live_search_selection({
+                                "type": "index",
+                                "value": _index_name,
+                                "label": _index_name,
+                            })
+                            st.rerun()
             if _row_start + 4 < len(snapshot_display_items):
                 st.markdown("<div class='sv-benchmark-row-gap'></div>", unsafe_allow_html=True)
 
