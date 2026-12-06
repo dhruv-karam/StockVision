@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.61"
+APP_VERSION = "4.34.62"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -7457,11 +7457,6 @@ if page == "Market Dashboard":
         "MARKET INTELLIGENCE / INDIA",
         "Market overview",
         "Indian benchmarks, selectable index comparisons and sector/thematic heatmaps.",
-    )
-    st.markdown(
-        f"<span class='sv-pill'>DATA SOURCE · {DATA_SOURCE.upper()}</span> "
-        f"<span class='sv-pill'>RETRIEVED · {datetime.now().strftime('%d %b %Y · %H:%M')}</span>",
-        unsafe_allow_html=True,
     )
     dashboard_view = segmented_choice(
         "Dashboard section", ["Overview", "Index performance", "Market heatmap"],
