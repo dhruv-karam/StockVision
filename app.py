@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.29"
+APP_VERSION = "4.34.30"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1233,6 +1233,30 @@ div[data-testid="stDialog"] [role="dialog"]:has(div[class*="st-key-sv_watchlist_
 .sv-watch-tool-btn button {{min-height:2.55rem!important;min-width:2.55rem!important;border-radius:12px!important;padding:0 .55rem!important;font-weight:800!important;}}
 .sv-watch-toolbar {{display:grid;grid-template-columns:minmax(0,1fr) 48px 48px;gap:9px;align-items:center;margin:8px 0 13px;}}
 .sv-watch-toolbar button {{height:46px!important;min-height:46px!important;border-radius:13px!important;}}
+
+/* Watchlist categories: one real horizontal strip, never a grid of shrinking columns. */
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] > div[role="radiogroup"] {{
+ display:flex!important;flex-flow:row nowrap!important;align-items:stretch!important;gap:0!important;
+ width:100%!important;max-width:100%!important;overflow-x:auto!important;overflow-y:hidden!important;
+ scrollbar-width:thin!important;padding:0 0 2px!important;border-bottom:1px solid rgba(140,158,180,.20)!important;
+}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{
+ flex:0 0 auto!important;width:auto!important;min-width:max-content!important;max-width:none!important;
+ padding:10px 14px 11px!important;margin:0!important;border:0!important;border-bottom:2px solid transparent!important;
+ border-radius:0!important;background:transparent!important;color:#9aa8ba!important;font-weight:650!important;
+ white-space:nowrap!important;justify-content:center!important;
+}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:checked) {{
+ color:#e9eff7!important;border-bottom-color:#159fe8!important;background:transparent!important;
+}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label p {{white-space:nowrap!important;}}
+div[class*="st-key-sv_watch_manager_item_"] {{padding:0 8px!important;border-bottom:1px solid rgba(140,158,180,.18)!important;}}
+div[class*="st-key-sv_watch_manager_item_"] [data-testid="stMarkdownContainer"] p {{margin:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_button_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;
+ border-radius:50%!important;background:#ed5965!important;border:0!important;color:#210d12!important;
+ font-size:22px!important;font-weight:850!important;line-height:1!important;padding:0!important;}}
+div[class*="st-key-sv_watch_manager_delete_button_"] button:hover {{background:#ff6b76!important;color:#210d12!important;}}
+
 .sv-watchlist-meta {{font-size:.68rem;color:#8291a4;margin:2px 0 9px;}}
 .sv-watch-quote {{padding:15px 8px;min-height:84px;}}
 .sv-watch-quote-main {{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:.97rem;font-weight:750;}}
@@ -8432,58 +8456,24 @@ elif page == "Watchlist & Alerts":
                 unsafe_allow_html=True,
             )
 
-            if SV_SORTABLES_AVAILABLE:
-                sorter_col, delete_col = st.columns([10, .78], gap="small", vertical_alignment="top")
-                display_to_name = {name: name for name in names}
-                manager_component_key = (
-                    "sv_watch_manager_sorter_"
-                    + hashlib.md5("\\x1f".join(names).encode("utf-8")).hexdigest()[:10]
-                )
-                with sorter_col:
-                    sorted_display_names = sv_sort_items(
-                        list(display_to_name.keys()),
-                        direction="vertical",
-                        custom_style=SORTABLE_WATCHLIST_STYLE,
-                        key=manager_component_key,
-                    )
-                    sorted_display_names = sorted_display_names or list(display_to_name.keys())
-                with delete_col:
-                    with st.container(key="sv_watch_manager_delete_column"):
-                        for list_index, display_name in enumerate(sorted_display_names):
-                            with st.container(key=f"sv_watch_manager_delete_{list_index}"):
-                                if st.button(
-                                    "×",
-                                    key=f"sv_watch_manager_delete_button_{list_index}",
-                                    help=f"Delete {display_name}",
-                                ):
-                                    st.session_state["sv_watch_delete_confirm"] = display_to_name[display_name]
-                                    st.rerun()
-
-                reordered_names = [display_to_name[label] for label in sorted_display_names if label in display_to_name]
-                if reordered_names != names:
-                    db_reorder_watchlists(reordered_names)
-                    names = list(reordered_names)
-            else:
-                st.info("Drag-to-reorder is available after installing `streamlit-sortables==0.3.1`.")
-                for list_index, list_name in enumerate(names):
-                    name_col, delete_col = st.columns([5.8, .62], vertical_alignment="center")
+            # Use a single native row per watchlist. The label and delete control
+            # share the same Streamlit row, so alignment is deterministic at every
+            # viewport width (the previous parallel sortable/delete columns drifted).
+            for list_index, list_name in enumerate(names):
+                with st.container(key=f"sv_watch_manager_item_{list_index}"):
+                    name_col, delete_col = st.columns([10, .72], vertical_alignment="center", gap="small")
                     with name_col:
                         st.markdown(
-                            f"<div class='sv-watch-manager-row'>"
-                            f"<span style='color:#8190a3;font-size:21px;margin-right:10px'>⠿</span>"
-                            f"<span class='sv-watch-manager-name'>{html_escape(list_name)}</span>"
-                            f"</div>",
+                            f"<div class='sv-watch-manager-name'>{html_escape(list_name)}</div>",
                             unsafe_allow_html=True,
                         )
                     with delete_col:
-                        with st.container(key=f"sv_watch_manager_delete_fallback_{list_index}"):
-                            if st.button(
-                                "×",
-                                key=f"sv_watch_manager_delete_fallback_button_{list_index}",
-                                help=f"Delete {list_name}",
-                            ):
-                                st.session_state["sv_watch_delete_confirm"] = list_name
-                                st.rerun()
+                        if st.button(
+                            "×", key=f"sv_watch_manager_delete_button_{list_index}_{_slug(list_name)}",
+                            help=f"Delete {list_name}", width="stretch",
+                        ):
+                            st.session_state["sv_watch_delete_confirm"] = list_name
+                            st.rerun()
 
             pending_delete = st.session_state.get("sv_watch_delete_confirm")
             if pending_delete:
@@ -8665,25 +8655,24 @@ elif page == "Watchlist & Alerts":
                 st.toast("Watchlist saved.")
                 st.rerun()
         else:
-            # Main watchlist: reference-style tabs, standard search entry and bookmark search results.
+            # Main watchlist: a true horizontally scrollable tab strip. A radio
+            # group avoids the text collision caused by dividing the screen into
+            # one Streamlit column per list name.
             selected_col, manage_col = st.columns([6, .72], gap="small", vertical_alignment="center")
             with selected_col:
+                if st.session_state.get("sv_watchlist_tab_radio") not in names:
+                    st.session_state.pop("sv_watchlist_tab_radio", None)
                 with st.container(key="sv_watchlist_tabs"):
-                    # Content-sized columns; CSS keeps the row on one scrollable line.
-                    tab_widths = [max(1, len(list_name) + 2) for list_name in names]
-                    tab_columns = st.columns(tab_widths, gap="small")
-                    for tab_index, (tab_column, list_name) in enumerate(zip(tab_columns, names)):
-                        with tab_column:
-                            is_active = list_name == selected_name
-                            if st.button(
-                                list_name,
-                                key=f"sv_watch_tab_{tab_index}_{_slug(list_name)}",
-                                type="primary" if is_active else "secondary",
-                                width="stretch",
-                            ):
-                                st.session_state["sv_watchlist_selected_name"] = list_name
-                                st.session_state["sv_selected_watchlist"] = list_name
-                                st.rerun()
+                    active_watchlist = st.radio(
+                        "Watchlists", names, index=names.index(selected_name),
+                        horizontal=True, label_visibility="collapsed",
+                        key="sv_watchlist_tab_radio",
+                    )
+                if active_watchlist != selected_name:
+                    st.session_state["sv_watchlist_selected_name"] = active_watchlist
+                    st.session_state["sv_selected_watchlist"] = active_watchlist
+                    st.rerun()
+                selected_name = active_watchlist
                 st.session_state["sv_watchlist_selected_name"] = selected_name
                 st.session_state["sv_selected_watchlist"] = selected_name
             with manage_col:
