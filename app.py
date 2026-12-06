@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.30"
+APP_VERSION = "4.34.31"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1250,6 +1250,28 @@ div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label:has(input:c
  color:#e9eff7!important;border-bottom-color:#159fe8!important;background:transparent!important;
 }}
 div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label p {{white-space:nowrap!important;}}
+/* Text-only watchlist tabs: hide Streamlit/BaseWeb radio indicators, retain labels and active underline. */
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label > div:first-child,
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label input[type="radio"],
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label [role="radio"],
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label svg {{
+  display:none!important;
+  visibility:hidden!important;
+  width:0!important;
+  min-width:0!important;
+  max-width:0!important;
+  height:0!important;
+  min-height:0!important;
+  margin:0!important;
+  padding:0!important;
+  border:0!important;
+  opacity:0!important;
+}}
+div[class*="st-key-sv_watchlist_tabs"] [data-testid="stRadio"] label {{
+  gap:0!important;
+  padding-left:14px!important;
+  padding-right:14px!important;
+}}
 div[class*="st-key-sv_watch_manager_item_"] {{padding:0 8px!important;border-bottom:1px solid rgba(140,158,180,.18)!important;}}
 div[class*="st-key-sv_watch_manager_item_"] [data-testid="stMarkdownContainer"] p {{margin:0!important;}}
 div[class*="st-key-sv_watch_manager_delete_button_"] button {{height:40px!important;min-height:40px!important;width:40px!important;min-width:40px!important;
