@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.55"
+APP_VERSION = "4.34.56"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -8411,9 +8411,17 @@ elif page == "Explore Stocks":
                         sv_dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
                         st.caption("Yahoo provides ex-dates and dividend amounts only; dividend type and record date are not inferred.")
                     else:
-                        st.info("Dividend records unavailable. Configure MFAPIS_API_KEY for exchange corporate-action data.")
+                        st.markdown(
+                            "<div class='sv-under-development'><div class='title'>Dividend records · Under Development</div>"
+                            "<div class='note'>Verified dividend history with complete exchange dates and details will appear here when the corporate-actions data integration is ready.</div></div>",
+                            unsafe_allow_html=True,
+                        )
                 else:
-                    st.info(f"{event_type} records are unavailable. Configure MFAPIS_API_KEY for exchange corporate-action data.")
+                    st.markdown(
+                        f"<div class='sv-under-development'><div class='title'>{event_type} records · Under Development</div>"
+                        "<div class='note'>Verified exchange corporate-action records will appear here when the official data integration is ready.</div></div>",
+                        unsafe_allow_html=True,
+                    )
             else:
                 meetings = partner_board_meetings(exchange_symbol)
                 if meetings:
@@ -8421,7 +8429,11 @@ elif page == "Explore Stocks":
                     sv_dataframe(pd.DataFrame(table_rows), width="stretch", hide_index=True)
                     st.caption("Source: exchange board-meeting calendar via authenticated provider.")
                 else:
-                    st.info("Board-meeting records are unavailable. Configure MFAPIS_API_KEY for the exchange meeting calendar.")
+                    st.markdown(
+                        "<div class='sv-under-development'><div class='title'>Board meetings · Under Development</div>"
+                        "<div class='note'>Verified exchange board-meeting dates and agendas will appear here when the official data integration is ready.</div></div>",
+                        unsafe_allow_html=True,
+                    )
     else:
         st.warning("Enter a valid company ticker to open its research workspace.")
 
@@ -9715,9 +9727,13 @@ elif page == "Settings":
         "Yahoo Finance through yfinance is an unofficial access route. Quotes and fundamentals may be delayed, incomplete, rate-limited or unavailable. It is not represented as a guaranteed live NSE/BSE feed. Intraday history may be limited."
     )
     if get_partner_api_key():
-        st.success("Optional authenticated India-market provider is configured. BSE OHLCV, quarterly shareholding, financials and corporate-action endpoints are enabled where the provider has records.")
+        st.success("Authenticated India-market data integration is connected. Provider-backed datasets are shown only where verified records are returned.")
     else:
-        st.info("Optional exchange-data integration is not configured. To enable BSE-only symbol master search, richer BSE history, exchange shareholding history, reporting-basis selection and full corporate actions, set MFAPIS_API_KEY as an environment variable or Streamlit secret. No API key is embedded in this application.")
+        st.markdown(
+            "<div class='sv-under-development'><div class='title'>Additional exchange-data integrations · Under Development</div>"
+            "<div class='note'>Features requiring authenticated exchange or partner APIs — including expanded corporate actions, board-meeting calendars, exchange shareholding history and selected BSE datasets — will be enabled here after the data integration is completed and verified.</div></div>",
+            unsafe_allow_html=True,
+        )
     if st.button("Check provider connectivity", type="primary"):
         diagnostics = {}
         for name, ticker in INDEXES.items():
