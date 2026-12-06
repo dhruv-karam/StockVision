@@ -62,7 +62,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.68"
+APP_VERSION = "4.34.69"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -2878,7 +2878,9 @@ def _save_watchlist_picker_change(
         st.session_state["sv_watchlist_picker_error"] = str(exc)
 
 
-def _open_watchlist_picker(symbol: str, label: str) -> None:
+def _open_watchlist_picker(
+    symbol: str, label: str, source: str = "global_search"
+) -> None:
     """Queue a picker request without mutating any checkbox widget state."""
     clean_symbol = str(symbol or "").strip().upper()
     if not clean_symbol:
@@ -2896,6 +2898,7 @@ def _open_watchlist_picker(symbol: str, label: str) -> None:
     st.session_state["sv_watchlist_picker_pending"] = {
         "symbol": clean_symbol,
         "label": str(label or clean_symbol),
+        "source": str(source or "global_search"),
         "picker_id": uuid.uuid4().hex[:12],
         "selected_lists": sorted(existing),
     }
@@ -7385,7 +7388,7 @@ with control_cols[0]:
                     str(item.get("label") or bookmark_symbol),
                     flags=re.I,
                 )
-                _open_watchlist_picker(bookmark_symbol, bookmark_label)
+                _open_watchlist_picker(bookmark_symbol, bookmark_label, source="global_search")
                 st.rerun()
 
         elif action == "query" and event_query != st.session_state.get("sv_live_search_query", ""):
@@ -7510,7 +7513,16 @@ def _render_watchlist_picker_dialog() -> None:
     # No explicit Save button: checkbox changes persist immediately.
 
 
-if st.session_state.get("sv_watchlist_picker_pending"):
+_pending_watchlist_picker = st.session_state.get("sv_watchlist_picker_pending")
+if isinstance(_pending_watchlist_picker, dict):
+    _pending_picker_source = _pending_watchlist_picker.get("source")
+    _current_ui_page = st.session_state.get("sv_page")
+    # Clear a stale request created by the old local-search route; that search
+    # now writes directly to the selected list and must never show a modal.
+    if _current_ui_page == "Watchlist & Alerts" and _pending_picker_source in (None, "watchlist_local"):
+        st.session_state.pop("sv_watchlist_picker_pending", None)
+        _pending_watchlist_picker = None
+if _pending_watchlist_picker:
     _render_watchlist_picker_dialog()
 
 
@@ -8067,7 +8079,7 @@ elif page == "Explore Stocks":
                     help="Manage this stock in your watchlists",
                     width="content",
                 ):
-                    _open_watchlist_picker(exchange_symbol, company_name)
+                    _open_watchlist_picker(exchange_symbol, company_name, source="stock_header")
                     st.rerun()
         price_color = C["green"] if np.isfinite(header_change) and header_change >= 0 else C["red"]
         st.markdown(
@@ -9907,7 +9919,13 @@ elif page == "Watchlist & Alerts":
             with search_col:
                 watch_search_query = st.session_state.get("sv_watch_live_search_query", "")
                 watch_search_options = build_live_search_options(watch_search_query)
-                saved_symbols_for_search = db_get_all_saved_watch_symbols()
+                # In this local search, bookmark state is scoped to the
+                # currently selected list rather than every saved watchlist.
+                saved_symbols_for_search = (
+                    set(watch["symbol"].astype(str).str.upper())
+                    if not watch.empty and "symbol" in watch.columns
+                    else set()
+                )
                 for option in watch_search_options:
                     option_symbol = str(option.get("symbol") or "").upper().strip()
                     option_type = str(option.get("type") or "").lower()
@@ -9953,7 +9971,17 @@ elif page == "Watchlist & Alerts":
                             st.session_state["sv_watch_live_search_dismissed"] = str(
                                 item.get("label") or clean_label
                             ).strip()
-                            _open_watchlist_picker(bookmark_symbol, clean_label)
+                            # This search lives inside the currently selected
+                            # watchlist: save directly here, never open a picker.
+                            was_already_saved = bookmark_symbol in saved_symbols_for_search
+                            try:
+                                db_add_watch(bookmark_symbol, clean_label, selected_name)
+                                if was_already_saved:
+                                    st.toast(f"{clean_label} is already in {selected_name}.")
+                                else:
+                                    st.toast(f"{clean_label} added to {selected_name}.")
+                            except ValueError as exc:
+                                st.error(str(exc))
                             st.rerun()
 
                     elif search_action in {"select", "submit"}:
