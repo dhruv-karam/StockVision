@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.42"
+APP_VERSION = "4.34.44"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -146,8 +146,17 @@ html, body { margin: 0; padding: 0; background: transparent; color: #e9eff7; ove
 .input-wrap { flex:1; min-width:0; }
 input { width:100%; height:41px; border-radius:9px; border:1px solid #4a5362; background:#24262a; color:#f3f6fa; padding:0 13px; font-size:14px; outline:none; }
 input:focus { border-color:#168FE0; box-shadow:0 0 0 1px #168FE0; }
-button.search { flex:0 0 116px; height:41px; border:0; border-radius:9px; background:#168FE0; color:#06140f; font-weight:800; font-size:13px; cursor:pointer; }
-button.search:hover { filter:brightness(1.06); }
+button.search {
+  flex:0 0 116px;height:41px;border:1px solid #168FE0!important;border-radius:9px;
+  background:#168FE0!important;background-color:#168FE0!important;
+  color:#06140f!important;font-weight:800;font-size:13px;cursor:pointer;
+  box-shadow:0 3px 12px rgba(22,143,224,.22);
+}
+button.search:hover,button.search:focus,button.search:active {
+  background:#087FC5!important;background-color:#087FC5!important;
+  border-color:#087FC5!important;color:#06140f!important;
+  filter:none;outline:none;
+}
 .hint { color:#91a0b4; font-size:10px; margin-top:5px; }
 .suggestions { display:none; position:relative; z-index:99999; margin-top:5px; width:100%; max-height:220px; overflow-y:auto; overscroll-behavior:contain; background:#171e29; border:1px solid #344154; border-radius:11px; box-shadow:0 12px 28px rgba(0,0,0,.55); }
 .suggestions.open { display:block; }
@@ -390,10 +399,16 @@ button.bookmark.saved svg { filter:drop-shadow(0 0 4px rgba(22,143,224,.22)); }
 </body>
 </html>"""
 
-_LIVE_SEARCH_DIR = Path(os.getenv("STOCKVISION_SEARCH_COMPONENT_DIR", str(Path(__import__("tempfile").gettempdir()) / "stockvision_live_search_component_v2")))
+_LIVE_SEARCH_DIR = Path(os.getenv(
+    "STOCKVISION_SEARCH_COMPONENT_DIR_V3",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_live_search_component_v3"),
+))
 _LIVE_SEARCH_DIR.mkdir(parents=True, exist_ok=True)
 (_LIVE_SEARCH_DIR / "index.html").write_text(_LIVE_SEARCH_HTML, encoding="utf-8")
-sv_live_search_component = components.declare_component("stockvision_live_search_v2", path=str(_LIVE_SEARCH_DIR))
+sv_live_search_component = components.declare_component(
+    "stockvision_live_search_v3",
+    path=str(_LIVE_SEARCH_DIR),
+)
 
 
 # Drag-and-drop pinned-index manager. The iframe returns an ordered list only
@@ -798,19 +813,20 @@ html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width:
   display: flex; flex: 0 0 auto; width: max-content; min-width: max-content; max-width: none;
   height: 40px; min-height: 40px; max-height: 40px;
   align-items: center; justify-content: center; margin: 0; padding: 0 16px;
-  border: 1px solid #39404b; border-right-width: 0; border-radius: 0;
-  background: #111820; color: #e9eff7; font: 600 12px Manrope, Arial, sans-serif;
+  border: 1px solid rgba(125,145,168,.30); border-right-width: 0; border-radius: 0;
+  background: transparent; color: #aebdce; font: 600 12px Manrope, Arial, sans-serif;
   line-height: 1; letter-spacing: 0; text-align: center; white-space: nowrap;
   overflow: visible; text-overflow: clip; cursor: pointer;
 }
 .tab:first-child { border-radius: 8px 0 0 8px; }
 .tab:last-child { border-right-width: 1px; border-radius: 0 8px 8px 0; }
 .tab:only-child { border-radius: 8px; }
-.tab:hover { background: #192431; border-color: #596779; }
+.tab:hover { background: rgba(22,143,224,.055); border-color: rgba(22,143,224,.55); color:#eaf6ff; }
 .tab[aria-pressed="true"] {
-  position: relative; z-index: 1; color: #ffffff!important;
-  background: #168FE0!important; border: 1px solid #168FE0!important;
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), 0 2px 10px rgba(22,143,224,.24);
+  position: relative; z-index: 1; color: #66c5f4!important;
+  background: transparent!important; border: 1px solid #168FE0!important;
+  box-shadow: inset 0 -2px 0 #168FE0, 0 0 0 1px rgba(22,143,224,.10);
+  font-weight: 800;
 }
 .tab:focus-visible { outline: 2px solid #3ac8a5; outline-offset: -3px; }
 </style>
@@ -837,11 +853,13 @@ html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width:
     return Math.ceil(measureContext.measureText(String(value)).width + 36);
   }
 
+  let eventSequence = 0;
   function sendValue(value) {
+    const eventId = String(Date.now()) + '-' + (++eventSequence);
     window.parent.postMessage({
       isStreamlitMessage: true,
       type: 'streamlit:setComponentValue',
-      value: value,
+      value: { selected: value, event_id: eventId },
       dataType: 'json'
     }, '*');
   }
@@ -927,32 +945,33 @@ html, body { margin: 0; padding: 0; width: max-content; min-width: 0; max-width:
 </html>"""
 _CONTENT_FIT_STOCK_TABS_DIR = Path(
     os.getenv(
-        "STOCKVISION_CONTENT_FIT_TABS_COMPONENT_DIR",
-        str(Path(__import__("tempfile").gettempdir()) / "stockvision_content_fit_tabs_component"),
+        "STOCKVISION_CONTENT_FIT_TABS_COMPONENT_DIR_V2",
+        str(Path(__import__("tempfile").gettempdir()) / "stockvision_content_fit_tabs_component_v2"),
     )
 )
 _CONTENT_FIT_STOCK_TABS_DIR.mkdir(parents=True, exist_ok=True)
 (_CONTENT_FIT_STOCK_TABS_DIR / "index.html").write_text(_CONTENT_FIT_STOCK_TABS_HTML, encoding="utf-8")
 sv_content_fit_stock_tabs_component = components.declare_component(
-    "stockvision_content_fit_stock_tabs", path=str(_CONTENT_FIT_STOCK_TABS_DIR)
+    "stockvision_content_fit_stock_tabs_v2", path=str(_CONTENT_FIT_STOCK_TABS_DIR)
 )
 
 
 def _render_intrinsic_tabs(options, selected, key, tab_height=40):
-    """Render content-width blue tabs using the isolated HTML component."""
+    """Render transparent blue-outline tabs with canonical Streamlit state."""
     clean = [str(x) for x in options]
     if not clean:
         return selected
 
-    current = selected if selected in clean else clean[0]
-    strip_key = "sv_intrinsic_segment_" + re.sub(
-        r"[^a-zA-Z0-9_-]", "_", str(key)
+    state_key = str(key)
+    current = st.session_state.get(state_key, selected)
+    if current not in clean:
+        current = selected if selected in clean else clean[0]
+        st.session_state[state_key] = current
+
+    component_key = "sv_intrinsic_segment_" + re.sub(
+        r"[^a-zA-Z0-9_-]", "_", state_key
     )
-    # Remount when the canonical selection changes to avoid stale component state.
-    current_slug = re.sub(
-        r"[^a-zA-Z0-9_-]", "_", current.lower()
-    )[:40] or "selected"
-    component_key = f"{strip_key}_{current_slug}"
+    event_state_key = component_key + "__last_event"
 
     result = sv_content_fit_stock_tabs_component(
         options=clean,
@@ -962,7 +981,21 @@ def _render_intrinsic_tabs(options, selected, key, tab_height=40):
         key=component_key,
         default=None,
     )
-    return result if isinstance(result, str) and result in clean else current
+
+    if isinstance(result, dict):
+        event_id = str(result.get("event_id") or "")
+        if event_id and st.session_state.get(event_state_key) != event_id:
+            st.session_state[event_state_key] = event_id
+            requested = str(result.get("selected") or "")
+            if requested in clean:
+                st.session_state[state_key] = requested
+                current = requested
+
+    current = st.session_state.get(state_key, current)
+    if current not in clean:
+        current = clean[0]
+        st.session_state[state_key] = current
+    return current
 
 
 DEFAULT_UNIVERSE = [
