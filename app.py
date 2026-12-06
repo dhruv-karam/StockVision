@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.38"
+APP_VERSION = "4.34.39"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -9216,14 +9216,16 @@ _active_bottom_slug = _slug(_active_bottom_name)
 st.markdown(
     f"""
     <style>
-    .st-key-sv_bottom_navigation .st-key-sv_bottom_item_{_active_bottom_slug} [data-testid="stButton"]>button {{
+    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] button,
+    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] [data-testid="stBaseButton-secondary"] {{
         background:#168FE0!important;
+        background-color:#168FE0!important;
         color:#FFFFFF!important;
         border:1px solid #168FE0!important;
-        box-shadow:0 3px 12px rgba(22,143,224,.22)!important;
+        box-shadow:0 3px 12px rgba(22,143,224,.30)!important;
     }}
-    .st-key-sv_bottom_navigation .st-key-sv_bottom_item_{_active_bottom_slug} [data-testid="stButton"]>button span,
-    .st-key-sv_bottom_navigation .st-key-sv_bottom_item_{_active_bottom_slug} [data-testid="stButton"]>button svg {{
+    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] button span,
+    .st-key-sv_bottom_navigation div[class*="st-key-sv_bottom_tab_{_active_bottom_slug}"] button svg {{
         color:#FFFFFF!important;fill:currentColor!important;
     }}
     </style>
@@ -9237,19 +9239,18 @@ with st.container(key="sv_bottom_navigation"):
         [":material/candlestick_chart:", ":material/analytics:", ":material/bookmark:"]
     ):
         with _bottom_col:
-            with st.container(key=f"sv_bottom_item_{_slug(_bottom_name)}"):
-                if st.button(
-                    _bottom_name, key=f"sv_bottom_tab_{_slug(_bottom_name)}",
-                    type="secondary",
-                    icon=_bottom_icon, width="stretch",
-                    help={
-                        "Markets": "Market overview and index performance",
-                        "Stocks": "Stock research and analysis",
-                        "Watchlist": "Watchlists, alerts and settings",
-                    }[_bottom_name],
-                ):
-                    _set_primary_tab(_bottom_name)
-                    st.rerun()
+            if st.button(
+                _bottom_name, key=f"sv_bottom_tab_{_slug(_bottom_name)}",
+                type="secondary",
+                icon=_bottom_icon, width="stretch",
+                help={
+                    "Markets": "Market overview and index performance",
+                    "Stocks": "Stock research and analysis",
+                    "Watchlist": "Watchlists, alerts and settings",
+                }[_bottom_name],
+            ):
+                _set_primary_tab(_bottom_name)
+                st.rerun()
 
 # Keep content clear of the fixed bottom navigation on desktop and mobile.
 st.markdown("<div style='height:78px'></div>", unsafe_allow_html=True)
