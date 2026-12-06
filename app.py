@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.53"
+APP_VERSION = "4.34.54"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -5082,6 +5082,89 @@ def chart_layout(fig: go.Figure, height: int = 420, legend: bool = True) -> go.F
     return fig
 
 
+def _set_alert_choice_value(state_key: str, selected_value: str) -> None:
+    """Set the canonical selected value for an alert-composer choice."""
+    st.session_state[state_key] = selected_value
+
+
+def render_alert_choice_buttons(
+    options: list[str],
+    default: str,
+    key: str,
+    widths: list[float] | None = None,
+) -> str:
+    """Render alert toggles with an explicit blue selected state (no native red skin)."""
+    clean_options = [str(option) for option in options]
+    if not clean_options:
+        return str(default)
+
+    selected = st.session_state.get(key, default)
+    if selected not in clean_options:
+        selected = default if default in clean_options else clean_options[0]
+        st.session_state[key] = selected
+
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", str(key))
+    group_key = f"sv_alert_choice_group_{safe}"
+    active_item_key = f"sv_alert_choice_item_{safe}_{_slug(selected)}"
+
+    st.markdown(
+        f"""
+        <style>
+        .st-key-{group_key} [data-testid="stHorizontalBlock"] {{
+            display:flex!important;align-items:stretch!important;gap:0!important;
+            border:1px solid #465365!important;border-radius:9px!important;
+            overflow:hidden!important;background:transparent!important;
+        }}
+        .st-key-{group_key} [data-testid="column"] {{
+            min-width:0!important;padding:0!important;margin:0!important;
+        }}
+        .st-key-{group_key} [data-testid="stElementContainer"],
+        .st-key-{group_key} [data-testid="stButton"] {{
+            width:100%!important;min-width:0!important;margin:0!important;padding:0!important;
+        }}
+        .st-key-{group_key} [data-testid="stButton"] > button {{
+            display:flex!important;align-items:center!important;justify-content:center!important;
+            width:100%!important;min-width:0!important;height:38px!important;min-height:38px!important;
+            padding:0 8px!important;border:0!important;border-right:1px solid #384657!important;
+            border-radius:0!important;background:transparent!important;background-color:transparent!important;
+            color:#c4d0df!important;font-size:12px!important;font-weight:650!important;
+            box-shadow:none!important;white-space:nowrap!important;
+        }}
+        .st-key-{group_key} [data-testid="column"]:last-child [data-testid="stButton"] > button {{
+            border-right:0!important;
+        }}
+        .st-key-{group_key} .st-key-{active_item_key} [data-testid="stButton"] > button {{
+            background:rgba(22,143,224,.13)!important;background-color:rgba(22,143,224,.13)!important;
+            color:#73C8F5!important;box-shadow:inset 0 0 0 1px #168FE0!important;
+            font-weight:800!important;
+        }}
+        .st-key-{group_key} [data-testid="stButton"] > button:hover {{
+            background:rgba(22,143,224,.07)!important;color:#EAF6FF!important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    column_widths = widths if widths and len(widths) == len(clean_options) else [1] * len(clean_options)
+    with st.container(key=group_key):
+        columns = st.columns(column_widths, gap=None)
+        for column, option in zip(columns, clean_options):
+            with column:
+                item_key = f"sv_alert_choice_item_{safe}_{_slug(option)}"
+                with st.container(key=item_key):
+                    st.button(
+                        option,
+                        key=f"sv_alert_choice_button_{safe}_{_slug(option)}",
+                        type="secondary",
+                        width="stretch",
+                        on_click=_set_alert_choice_value,
+                        args=(key, option),
+                    )
+
+    return st.session_state.get(key, selected)
+
+
 def segmented_choice(label: str, options: list[str], default: str, key: str) -> str:
     """Render a content-width blue segmented selector without native theme styles."""
     clean_options = [str(option) for option in options]
@@ -7616,18 +7699,12 @@ elif page == "Explore Stocks":
                     )
 
                     st.markdown("<div class='sv-alert-section'>Based on</div>", unsafe_allow_html=True)
-                    _alert_segmented = getattr(st, "segmented_control", None)
-                    if callable(_alert_segmented):
-                        _alert_basis = _alert_segmented(
-                            "Based on", ["Price", "Quantity"], default="Price",
-                            key=f"sv_alert_basis_{alert_scope_key}",
-                            label_visibility="collapsed", width="stretch",
-                        )
-                    else:
-                        _alert_basis = st.radio(
-                            "Based on", ["Price", "Quantity"], horizontal=True,
-                            key=f"sv_alert_basis_{alert_scope_key}", label_visibility="collapsed",
-                        )
+                    _alert_basis_key = f"sv_alert_basis_{alert_scope_key}"
+                    _alert_basis = render_alert_choice_buttons(
+                        ["Price", "Quantity"],
+                        default="Price",
+                        key=_alert_basis_key,
+                    )
                     _alert_type = "price" if _alert_basis == "Price" else "quantity"
                     _alert_current = header_price if _alert_type == "price" else current_traded_quantity
                     _alert_current_text = inr(_alert_current) if _alert_type == "price" else (
@@ -7654,18 +7731,15 @@ elif page == "Explore Stocks":
                     if st.session_state.get(_alert_condition_key) not in _alert_condition_options:
                         st.session_state[_alert_condition_key] = "Moves above"
 
-                    if callable(_alert_segmented):
-                        _alert_condition_label = _alert_segmented(
-                            "Condition", _alert_condition_options, default="Moves above",
-                            key=_alert_condition_key,
-                            label_visibility="collapsed", width="stretch",
-                        )
-                    else:
-                        _alert_condition_label = st.radio(
-                            "Condition", _alert_condition_options, horizontal=True,
-                            key=_alert_condition_key,
-                            label_visibility="collapsed",
-                        )
+                    _alert_condition_widths = (
+                        [1, 1] if len(_alert_condition_options) == 2 else [1, 1, 0.58]
+                    )
+                    _alert_condition_label = render_alert_choice_buttons(
+                        _alert_condition_options,
+                        default="Moves above",
+                        key=_alert_condition_key,
+                        widths=_alert_condition_widths,
+                    )
                     _alert_operator = {
                         "Moves above": "above", "Moves below": "below", "Hits": "hits"
                     }[_alert_condition_label]
