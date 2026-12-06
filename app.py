@@ -62,7 +62,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.67"
+APP_VERSION = "4.34.68"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -7376,6 +7376,7 @@ with control_cols[0]:
             if (
                 bookmark_symbol
                 and bookmark_type in {"company", "index"}
+                and not st.session_state.get("sv_watchlist_picker_pending")
                 and st.session_state.get("sv_global_search_bookmark_processed") != bookmark_event_key
             ):
                 st.session_state["sv_global_search_bookmark_processed"] = bookmark_event_key
@@ -9940,6 +9941,7 @@ elif page == "Watchlist & Alerts":
                         if (
                             bookmark_symbol
                             and bookmark_type in {"company", "index"}
+                            and not st.session_state.get("sv_watchlist_picker_pending")
                             and st.session_state.get("sv_watch_live_search_processed") != event_key
                         ):
                             st.session_state["sv_watch_live_search_processed"] = event_key
@@ -9948,6 +9950,9 @@ elif page == "Watchlist & Alerts":
                                 str(item.get("label") or bookmark_symbol),
                                 flags=re.I,
                             )
+                            st.session_state["sv_watch_live_search_dismissed"] = str(
+                                item.get("label") or clean_label
+                            ).strip()
                             _open_watchlist_picker(bookmark_symbol, clean_label)
                             st.rerun()
 
@@ -10351,6 +10356,114 @@ if isinstance(_bottom_result, dict):
 
 # Keep content clear of the fixed bottom navigation on desktop and mobile.
 st.markdown("<div style='height:78px'></div>", unsafe_allow_html=True)
+
+# Final sizing override for the Watchlists picker shell and local-search launcher.
+st.markdown(
+    r"""<style>
+
+/* Watchlist picker: treat Streamlit's outer dialog shell and inner content
+   as one compact panel. This removes the visible empty shell beside it. */
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {
+  display:flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  padding:12px!important;
+  box-sizing:border-box!important;
+}
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) > div,
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [role="dialog"] {
+  width:min(420px,calc(100vw - 28px))!important;
+  min-width:0!important;
+  max-width:min(420px,calc(100vw - 28px))!important;
+  height:auto!important;
+  min-height:0!important;
+  max-height:min(72dvh,520px)!important;
+  margin:0!important;
+  padding:0!important;
+  box-sizing:border-box!important;
+  overflow:hidden!important;
+  background:#101a23!important;
+  background-color:#101a23!important;
+  border:1px solid #314252!important;
+  border-radius:16px!important;
+  box-shadow:0 18px 55px rgba(0,0,0,.48)!important;
+}
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogBody"],
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogContent"] {
+  width:100%!important;
+  min-width:0!important;
+  max-width:100%!important;
+  max-height:min(72dvh,520px)!important;
+  height:auto!important;
+  margin:0!important;
+  padding:13px 15px 12px!important;
+  box-sizing:border-box!important;
+  overflow:hidden!important;
+  background:#101a23!important;
+  background-color:#101a23!important;
+  border:0!important;
+  border-radius:16px!important;
+}
+/* Ensure only the custom in-panel close button is visible. */
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogHeader"],
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogCloseButton"],
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) button[aria-label="Close"],
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) button[title="Close"] {
+  display:none!important;
+}
+/* Remove any blank header/footer wrappers that Streamlit adds around the body. */
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogHeader"] + div {
+  margin-top:0!important;
+}
+div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogFooter"] {
+  display:none!important;
+}
+div[class*="st-key-sv_watchlist_picker_root"] {
+  width:100%!important;
+  min-width:0!important;
+  max-width:100%!important;
+  box-sizing:border-box!important;
+  background:transparent!important;
+  overflow:hidden!important;
+}
+div[class*="st-key-sv_watchlist_picker_list"] {
+  max-height:min(42dvh,300px)!important;
+  overflow-y:auto!important;
+  overflow-x:hidden!important;
+  overscroll-behavior:contain!important;
+  scrollbar-width:thin!important;
+}
+/* On phones, keep a centered modal with a smaller width and scrollable rows. */
+@media(max-width:680px) {
+  div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) {
+    position:fixed!important;
+    inset:0!important;
+    width:100vw!important;
+    max-width:100vw!important;
+    height:100dvh!important;
+    max-height:100dvh!important;
+    padding:10px!important;
+  }
+  div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) > div,
+  div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [role="dialog"] {
+    width:min(420px,calc(100vw - 20px))!important;
+    max-width:calc(100vw - 20px)!important;
+    max-height:min(70dvh,500px)!important;
+    border-radius:15px!important;
+  }
+  div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogBody"],
+  div[data-testid="stDialog"]:has(div[class*="st-key-sv_watchlist_picker_root"]) [data-testid="stDialogContent"] {
+    max-height:min(70dvh,500px)!important;
+    padding:11px 12px 10px!important;
+  }
+  div[class*="st-key-sv_watchlist_picker_list"] {
+    max-height:min(37dvh,260px)!important;
+  }
+}
+
+</style>""",
+    unsafe_allow_html=True,
+)
 
 # Last-in-document wrapper transparency override for the search and tab hosts.
 st.markdown(
