@@ -53,7 +53,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.32"
+APP_VERSION = "4.34.33"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -8443,10 +8443,10 @@ elif page == "AI Stock Scanner":
 elif page == "Watchlist & Alerts":
     page_header(
         "PERSONAL WORKSPACE / SAVED RESEARCH",
-        "Watchlist & alerts",
-        "Manage tracked equities, price/quantity/RSI alerts and saved research notes.",
+        "Watchlists & research",
+        "Manage your watchlists and saved research notes.",
     )
-    watch_tab, alert_tab, notes_tab = st.tabs(["Watchlist", "Alerts", "Research notes"])
+    watch_tab, notes_tab = st.tabs(["Watchlist", "Research notes"])
 
     with watch_tab:
         names = db_get_watchlist_names()
@@ -9041,67 +9041,6 @@ elif page == "Watchlist & Alerts":
                         key="sv_watchlist_download_csv",
                         help="Download this watchlist",
                     )
-
-    with alert_tab:
-        section("Create a threshold alert", "Checked when this page refreshes.")
-        with st.form("sv_create_alert_form"):
-            col_a, col_b, col_c = st.columns(3)
-            alert_symbol = col_a.text_input("Ticker", "TCS")
-            alert_type = col_b.selectbox("Measure", ["price", "quantity", "rsi"])
-            operator = col_c.selectbox("Condition", ["above", "below", "hits"])
-            threshold = st.number_input("Threshold", value=1000.0)
-            submitted = st.form_submit_button("Save alert", type="primary")
-        if submitted:
-            try:
-                db_create_alert(normalize_symbol(alert_symbol), alert_type, operator, threshold)
-                st.success("Alert saved.")
-                st.rerun()
-            except ValueError as exc:
-                st.error(str(exc))
-
-        alerts = db_get_alerts()
-        if alerts.empty:
-            empty_state("No alerts have been created.")
-        else:
-            for _, alert in alerts.iterrows():
-                symbol = str(alert.symbol)
-                history = get_history(symbol, "3mo")
-                price = float(history.Close.iloc[-1]) if not history.empty else np.nan
-                previous_price = float(history.Close.iloc[-2]) if len(history) > 1 else None
-                quantity = float(history.Volume.iloc[-1]) if not history.empty and "Volume" in history.columns and pd.notna(history.Volume.iloc[-1]) else None
-                previous_quantity = float(history.Volume.iloc[-2]) if len(history) > 1 and "Volume" in history.columns and pd.notna(history.Volume.iloc[-2]) else None
-                rsi = None
-                if not history.empty and len(history) >= 20:
-                    latest = add_indicators(history).iloc[-1]
-                    rsi = float(latest.RSI) if pd.notna(latest.RSI) else None
-                is_active = bool(alert.active)
-                triggered = evaluate_alert(
-                    alert, price, rsi, quantity=quantity,
-                    previous_price=previous_price, previous_quantity=previous_quantity,
-                )
-                alert_status = "INACTIVE" if not is_active else "TRIGGERED" if triggered else "NOT TRIGGERED"
-                with st.container(border=True):
-                    col_one, col_two, col_three = st.columns([3, 2, 1])
-                    with col_one:
-                        _alert_type_text = str(alert.alert_type).upper()
-                        _alert_current_text = inr(price) if str(alert.alert_type).lower() == "price" else (
-                            f"{quantity:,.0f}" if quantity is not None and np.isfinite(quantity) else "Not available"
-                        )
-                        _alert_note_text = str(alert.get("note", "") or "").strip()
-                        st.markdown(f"**{symbol}** · {_alert_type_text} {str(alert.operator).upper()} {nfmt(alert.threshold)}")
-                        if _alert_note_text:
-                            st.caption(_alert_note_text)
-                        st.caption(f"Current: {_alert_current_text} · Created {str(alert.created_at)[:10]}")
-                    with col_two:
-                        st.markdown(f"<span class='sv-pill'>{alert_status}</span>", unsafe_allow_html=True)
-                        st.caption("Threshold checks run when this page is opened or refreshed." if is_active else "Disabled — threshold is not being evaluated.")
-                    with col_three:
-                        if st.button("Delete", key=f"delete_alert_{int(alert.id)}"):
-                            db_delete_alert(int(alert.id))
-                            st.rerun()
-                        if st.button("Toggle", key=f"toggle_alert_{int(alert.id)}"):
-                            db_set_alert_active(int(alert.id), not bool(alert.active))
-                            st.rerun()
 
     with notes_tab:
         section("Save a research note")
