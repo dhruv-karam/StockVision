@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.56"
+APP_VERSION = "4.34.57"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -468,6 +468,133 @@ _INDEX_ORDER_DIR = Path(os.getenv("STOCKVISION_INDEX_ORDER_COMPONENT_DIR", str(P
 _INDEX_ORDER_DIR.mkdir(parents=True, exist_ok=True)
 (_INDEX_ORDER_DIR / "index.html").write_text(_INDEX_ORDER_HTML, encoding="utf-8")
 sv_index_order_component = components.declare_component("stockvision_index_order", path=str(_INDEX_ORDER_DIR))
+
+# Full-width, keyboard-accessible Watchlist quote rows. Any point on a row is clickable.
+_WATCH_QUOTE_ROWS_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:auto;min-height:0;background:transparent;color:#e9eff7;overflow:hidden}
+#rows{width:100%;display:flex;flex-direction:column}
+.quote-row{
+ width:100%;min-height:78px;display:grid;grid-template-columns:minmax(0,1fr) auto;
+ align-items:center;gap:16px;padding:12px 2px 11px;margin:0;
+ border:0;border-bottom:1px solid rgba(140,158,180,.18);border-radius:0;
+ background:transparent;color:#e9eff7;text-align:left;cursor:pointer;
+ font:inherit;appearance:none;-webkit-appearance:none;transition:background .12s ease;
+}
+.quote-row:hover{background:rgba(22,143,224,.055)}
+.quote-row:focus-visible{outline:2px solid #168FE0;outline-offset:-2px}
+.quote-left{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:5px}
+.instrument-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.instrument{font-size:13px;font-weight:760;line-height:1.35;color:#edf3fa;overflow-wrap:anywhere}
+.badges{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.badge{display:inline-flex;align-items:center;padding:2px 5px;border-radius:4px;background:rgba(230,184,95,.20);color:#e8c777;font-size:9px;font-weight:800;line-height:1.25}
+.exchange{font-size:10px;color:#8492a5;letter-spacing:.015em}
+.quote-right{min-width:112px;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:5px}
+.price{font:760 14px 'DM Mono',monospace;color:#e9eff7;white-space:nowrap}
+.change{font:650 11px 'DM Mono',monospace;text-align:right;white-space:nowrap}
+.change.positive{color:#43c99c}
+.change.negative{color:#ef777d}
+.change.neutral{color:#91a0b4}
+@media(max-width:480px){
+ .quote-row{min-height:72px;gap:8px;padding:11px 1px}
+ .instrument{font-size:12px}
+ .quote-right{min-width:102px}
+ .price{font-size:13px}
+ .change{font-size:10px}
+}
+</style>
+</head>
+<body>
+<div id="rows" role="list"></div>
+<script>
+(function(){
+ const root=document.getElementById('rows');
+ let items=[],lastArgs='',sequence=0;
+ function send(symbol){
+   const eventId=String(Date.now())+'-'+(++sequence);
+   window.parent.postMessage({
+     isStreamlitMessage:true,
+     type:'streamlit:setComponentValue',
+     value:{action:'open',symbol:symbol,event_id:eventId},
+     dataType:'json'
+   },'*');
+ }
+ function setHeight(){
+   const height=Math.max(1,Math.ceil(root.getBoundingClientRect().height));
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:height},'*');
+ }
+ function createRow(item){
+   const button=document.createElement('button');
+   button.type='button';
+   button.className='quote-row';
+   button.setAttribute('role','listitem');
+   button.setAttribute('aria-label','Open '+String(item.instrument||item.symbol||'stock')+' research');
+   const left=document.createElement('span');left.className='quote-left';
+   const titleLine=document.createElement('span');titleLine.className='instrument-line';
+   const title=document.createElement('span');title.className='instrument';
+   title.textContent=String(item.instrument||item.symbol||'');
+   titleLine.appendChild(title);
+   const badgeWrap=document.createElement('span');badgeWrap.className='badges';
+   (Array.isArray(item.badges)?item.badges:[]).forEach(value=>{
+     const badge=document.createElement('span');badge.className='badge';
+     badge.textContent=String(value);badgeWrap.appendChild(badge);
+   });
+   titleLine.appendChild(badgeWrap);
+   const exchange=document.createElement('span');exchange.className='exchange';
+   exchange.textContent=String(item.exchange||'');
+   left.append(titleLine,exchange);
+   const right=document.createElement('span');right.className='quote-right';
+   const price=document.createElement('span');price.className='price';
+   price.textContent=String(item.price||'—');
+   const change=document.createElement('span');
+   const tone=['positive','negative','neutral'].includes(item.tone)?item.tone:'neutral';
+   change.className='change '+tone;
+   change.textContent=String(item.change||'—');
+   right.append(price,change);
+   button.append(left,right);
+   const open=()=>send(String(item.symbol||''));
+   button.addEventListener('click',open);
+   button.addEventListener('keydown',event=>{
+     if(event.key==='Enter'||event.key===' '){event.preventDefault();open();}
+   });
+   return button;
+ }
+ function render(){
+   root.replaceChildren();
+   items.forEach(item=>root.appendChild(createRow(item)));
+   requestAnimationFrame(setHeight);
+ }
+ window.addEventListener('message',event=>{
+   const data=event.data||{};
+   if(data.type!=='streamlit:render')return;
+   const args=data.args||{};
+   const nextItems=Array.isArray(args.items)?args.items:[];
+   const nextSignature=JSON.stringify(nextItems);
+   if(nextSignature!==lastArgs){lastArgs=nextSignature;items=nextItems;render();}
+   else requestAnimationFrame(setHeight);
+ });
+ window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:componentReady',apiVersion:1},'*');
+ setHeight();
+})();
+</script>
+</body>
+</html>"""
+_WATCH_QUOTE_ROWS_DIR = Path(os.getenv(
+    "STOCKVISION_WATCH_QUOTE_ROWS_COMPONENT_DIR",
+    str(Path(__import__("tempfile").gettempdir()) / "stockvision_watch_quote_rows_component_v1"),
+))
+_WATCH_QUOTE_ROWS_DIR.mkdir(parents=True, exist_ok=True)
+(_WATCH_QUOTE_ROWS_DIR / "index.html").write_text(_WATCH_QUOTE_ROWS_HTML, encoding="utf-8")
+sv_watch_quote_rows_component = components.declare_component(
+    "stockvision_watch_quote_rows_v1",
+    path=str(_WATCH_QUOTE_ROWS_DIR),
+)
 
 # Transparent persistent bottom navigation (custom HTML; no Streamlit button skins).
 _BOTTOM_NAV_HTML = r"""<!doctype html>
@@ -9044,7 +9171,20 @@ elif page == "Watchlist & Alerts":
             st.session_state["sv_watchlist_selected_name"] = selected_name
 
         def _watch_open_stock(symbol: str) -> None:
-            st.session_state.sv_global_symbol = symbol.replace(".NS", "").replace(".BO", "")
+            raw_symbol = str(symbol or "").strip().upper()
+            if not raw_symbol:
+                return
+            # Watchlist research currently opens the NSE research workspace;
+            # preserve the canonical NSE suffix so the next route resolves the
+            # exact saved instrument rather than a stale previous selection.
+            canonical_symbol = raw_symbol if raw_symbol.endswith(".NS") else raw_symbol
+            base_symbol = canonical_symbol[:-3] if canonical_symbol.endswith(".NS") else canonical_symbol
+            st.session_state.sv_global_symbol = base_symbol
+            st.session_state.sv_global_exchange = "NSE"
+            st.session_state["sv_explore_exchange"] = "NSE"
+            st.session_state["sv_explore_last_symbol"] = f"{base_symbol}.NS"
+            st.session_state["sv_explore_forced_etf_symbol"] = ""
+            st.session_state["sv_stock_detail_tab"] = "Overview"
             st.session_state.sv_page = "Explore Stocks"
             st.session_state.sv_primary_tab = "Stocks"
             st.rerun()
@@ -9080,34 +9220,47 @@ elif page == "Watchlist & Alerts":
                 clean = re.sub(r"\.(NS|BO|MCX)$", "", symbol, flags=re.I)
             return clean or symbol, badges
 
-        def _watch_quote_row(row: dict[str, Any]) -> None:
-            left_col, right_col = st.columns([1.55, 1.0], gap="small", vertical_alignment="center")
-            with left_col:
-                if st.button(
-                    row["instrument"],
-                    key=f"sv_watch_stock_open_{_slug(row['symbol'])}",
-                    type="secondary",
-                    help="Open stock research",
-                ):
-                    _watch_open_stock(row["symbol"])
-                badges_html = "".join(
-                    f"<span class='sv-watch-badge'>{html_escape(tag)}</span>"
-                    for tag in row["badges"]
+        def _watch_quote_rows(rows: list[dict[str, Any]]) -> None:
+            """Render full-width rows and route any click to stock research."""
+            component_items = []
+            for row in rows:
+                tone = (
+                    "positive" if np.isfinite(row["change"]) and row["change"] > 0
+                    else "negative" if np.isfinite(row["change"]) and row["change"] < 0
+                    else "neutral"
                 )
-                st.markdown(
-                    f"<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:-2px'>{badges_html}</div>"
-                    f"<div class='sv-watch-quote-exchange'>{html_escape(row['exchange'])}</div>",
-                    unsafe_allow_html=True,
+                change_text = (
+                    f"{inr(row['delta'])} ({pct(row['change'])})"
+                    if np.isfinite(row["delta"]) and np.isfinite(row["change"])
+                    else "—"
                 )
-            with right_col:
-                color = C["green"] if np.isfinite(row["change"]) and row["change"] >= 0 else C["red"]
-                st.markdown(
-                    f"<div class='sv-watch-quote-price'>{inr(row['last'])}</div>"
-                    f"<div class='sv-watch-quote-change' style='color:{color}'>"
-                    f"{inr(row['delta'])} ({pct(row['change'])})</div>",
-                    unsafe_allow_html=True,
-                )
-            st.markdown("<div style='border-bottom:1px solid rgba(140,158,180,.18);margin:0 0 2px'></div>", unsafe_allow_html=True)
+                component_items.append({
+                    "symbol": str(row["symbol"]),
+                    "instrument": str(row["instrument"]),
+                    "badges": [str(tag) for tag in row["badges"]],
+                    "exchange": str(row["exchange"]),
+                    "price": inr(row["last"]) if np.isfinite(row["last"]) else "—",
+                    "change": change_text,
+                    "tone": tone,
+                })
+
+            row_component_key = f"sv_watch_quote_rows_{_slug(selected_name)}"
+            row_event = sv_watch_quote_rows_component(
+                items=component_items,
+                key=row_component_key,
+                default=None,
+            )
+            if isinstance(row_event, dict):
+                event_id = str(row_event.get("event_id") or "")
+                event_state_key = f"{row_component_key}_last_event"
+                if event_id and st.session_state.get(event_state_key) != event_id:
+                    st.session_state[event_state_key] = event_id
+                    action = str(row_event.get("action") or "")
+                    requested_symbol = str(row_event.get("symbol") or "").strip().upper()
+                    allowed_symbols = {str(item["symbol"]).upper() for item in rows}
+                    if action == "open" and requested_symbol in allowed_symbols:
+                        _watch_open_stock(requested_symbol)
+
 
         # Full-screen manager view.
         if st.session_state.get("sv_watch_manage_screen", False):
@@ -9597,8 +9750,7 @@ elif page == "Watchlist & Alerts":
                 )
             else:
                 st.caption(f"{len(stock_rows)} stocks")
-                for row in stock_rows:
-                    _watch_quote_row(row)
+                _watch_quote_rows(stock_rows)
 
                 export_rows = [
                     {
