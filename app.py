@@ -61,7 +61,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "4.34.55"
+APP_VERSION = "4.34.56"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -1426,6 +1426,120 @@ input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
   color:#66c5f4!important;
 }}
 [data-testid="stTextInput"] input:focus, [data-testid="stDateInput"] input:focus, [data-baseweb="select"]:focus-within {{border-color:var(--sv-ui-accent)!important;box-shadow:0 0 0 1px var(--sv-ui-accent)!important;}}
+
+/* Streamlit 1.62+ DateInput uses React Aria rather than the old BaseWeb calendar.
+   Override the actual React Aria date-field segments and calendar-cell states. */
+:root {{
+  --primary-color:#168FE0!important;
+  --st-primary-color:#168FE0!important;
+  --st-colors-primary:#168FE0!important;
+  --st-color-primary:#168FE0!important;
+  --color-accent:#168FE0!important;
+  --accent-color:#168FE0!important;
+}}
+
+/* Focused date segments (the red-highlighted month/day/year token in the field). */
+[data-testid="stDateInput"] [data-focused],
+[data-testid="stDateInput"] [data-focus-visible],
+[data-testid="stDateInput"] [data-focused="true"],
+[data-testid="stDateInput"] [data-focus-visible="true"],
+[data-testid="stDateInput"] [role="spinbutton"]:focus,
+[data-testid="stDateInput"] [role="spinbutton"]:focus-visible {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  color:#FFFFFF!important;
+  outline-color:#168FE0!important;
+  box-shadow:none!important;
+  border-radius:4px!important;
+}}
+
+/* React Aria marks selected range endpoints and interior dates with data attributes.
+   The popover is portaled outside the widget wrapper, so these selectors are global
+   but constrained to calendar grids. */
+[role="grid"] [role="gridcell"][data-selected],
+[role="grid"] [role="gridcell"][data-selection-start],
+[role="grid"] [role="gridcell"][data-selection-end],
+[role="grid"] [role="gridcell"][data-range-start],
+[role="grid"] [role="gridcell"][data-range-end],
+[role="grid"] [role="gridcell"][aria-selected="true"],
+[role="grid"] [data-selected],
+[role="grid"] [data-selection-start],
+[role="grid"] [data-selection-end],
+[role="grid"] [data-range-start],
+[role="grid"] [data-range-end],
+[role="grid"] [aria-selected="true"] {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  color:#FFFFFF!important;
+  border-color:#168FE0!important;
+  accent-color:#168FE0!important;
+}}
+
+/* Style the visible day button/text inside the selected cell as well. */
+[role="grid"] [role="gridcell"][data-selected] *,
+[role="grid"] [role="gridcell"][data-selection-start] *,
+[role="grid"] [role="gridcell"][data-selection-end] *,
+[role="grid"] [role="gridcell"][data-range-start] *,
+[role="grid"] [role="gridcell"][data-range-end] *,
+[role="grid"] [role="gridcell"][aria-selected="true"] *,
+[role="grid"] [data-selected] *,
+[role="grid"] [data-selection-start] *,
+[role="grid"] [data-selection-end] *,
+[role="grid"] [data-range-start] *,
+[role="grid"] [data-range-end] * {{
+  color:#FFFFFF!important;
+}}
+
+/* Interior dates of a selected range. */
+[role="grid"] [role="gridcell"][data-in-range],
+[role="grid"] [role="gridcell"][data-range-middle],
+[role="grid"] [data-in-range],
+[role="grid"] [data-range-middle] {{
+  background:rgba(22,143,224,.24)!important;
+  background-color:rgba(22,143,224,.24)!important;
+  color:#DDEEFF!important;
+  border-color:transparent!important;
+}}
+[role="grid"] [role="gridcell"][data-in-range] *,
+[role="grid"] [role="gridcell"][data-range-middle] *,
+[role="grid"] [data-in-range] *,
+[role="grid"] [data-range-middle] * {{
+  color:#DDEEFF!important;
+}}
+
+/* Selected endpoints take precedence over the range interior. */
+[role="grid"] [role="gridcell"][data-selection-start],
+[role="grid"] [role="gridcell"][data-selection-end],
+[role="grid"] [role="gridcell"][data-range-start],
+[role="grid"] [role="gridcell"][data-range-end],
+[role="grid"] [role="gridcell"][data-selected],
+[role="grid"] [role="gridcell"][aria-selected="true"] {{
+  background:#168FE0!important;
+  background-color:#168FE0!important;
+  color:#FFFFFF!important;
+  border-radius:999px!important;
+}}
+
+/* Keyboard focus and today's date use blue, without changing positive/negative data. */
+[role="grid"] [role="gridcell"]:focus-visible,
+[role="grid"] [role="gridcell"][data-focus-visible],
+[role="grid"] [role="gridcell"] [data-focus-visible] {{
+  outline:2px solid #168FE0!important;
+  outline-offset:1px!important;
+}}
+[role="grid"] [role="gridcell"][data-today]:not([data-selected]),
+[role="grid"] [role="gridcell"][data-today]:not([data-selection-start]):not([data-selection-end]) {{
+  box-shadow:inset 0 0 0 1px rgba(22,143,224,.85)!important;
+}}
+
+/* Keep any React Aria date-picker primary/focus marker blue inside the portaled popover. */
+[role="dialog"] [data-selected],
+[role="dialog"] [data-selection-start],
+[role="dialog"] [data-selection-end] {{
+  --primary-color:#168FE0!important;
+  --st-primary-color:#168FE0!important;
+  accent-color:#168FE0!important;
+}}
 
 /* Date picker: override Streamlit/BaseWeb calendar's independent theme accent. */
 [data-testid="stDateInput"] [data-baseweb="input"]:focus-within,
