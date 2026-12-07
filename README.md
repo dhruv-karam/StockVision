@@ -48,7 +48,7 @@ Open the local URL printed by Streamlit (normally http://localhost:8501) and sig
 
 Do not commit `.streamlit/secrets.toml`, OAuth client secrets, API keys, or production database files. For hosted deployments, mount a persistent writable volume for `STOCKVISION_DB`; local container storage may be ephemeral.
 
-The application currently uses Yahoo Finance through `yfinance` as its public fallback. This is an unofficial source and can be delayed, rate-limited, or changed without notice. The app uses raw (unadjusted) OHLCV bars consistently across the app and reusable market-data adapter. Optional partner data may be available when configured.
+The application currently uses Yahoo Finance through `yfinance` as its public fallback. This is an unofficial source and can be delayed, rate-limited, or changed without notice. The primary app history paths and reusable market-data adapter use raw (unadjusted) OHLCV bars consistently. Optional partner data may be available when configured.
 
 ## Repository map
 
@@ -66,7 +66,7 @@ The application currently uses Yahoo Finance through `yfinance` as its public fa
 | `stockvision_watchlist_ui.py` | Watchlist picker UI helpers. |
 | `config.py` | Shared defaults and application settings for the modular engines. |
 
-**Persistence note:** `storage.py` is a separate, older storage implementation with its own schema and default database path. The current Streamlit app imports `stockvision_database.py`, not `storage.py`. Do not mix the two APIs or assume their database files contain the same records; consolidate or explicitly migrate before building new features on `storage.py`.
+**Persistence note:** `storage.py` is a separate, older storage implementation with its own schema and default database path. The current Streamlit app imports `stockvision_database.py`, not `storage.py`. Do not mix the two APIs or assume their database files contain the same records; consolidate or explicitly migrate before building new features on `storage.py`. On the first authenticated-schema migration, the app now renames older unscoped personal tables to `legacy_unscoped_v1_*` rather than dropping them. Those rows are not automatically assigned to a Google account because their original ownership cannot be verified.
 
 **Architecture note:** `app.py` is still a large module and contains some legacy calculations/provider code that overlaps with the reusable engine modules. New business logic should be added to the focused modules and called by thin UI renderers. A future refactor should migrate existing logic incrementally, with parity tests, rather than rewriting the whole app in one change.
 
