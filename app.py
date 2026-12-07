@@ -216,7 +216,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.35.1"
+APP_VERSION = "4.36.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -3157,40 +3157,219 @@ def _shareholding_official_url(value: Any) -> str:
 
 
 def _shareholding_category(members: list[str]) -> str | None:
-    """Map taxonomy dimension members to parent ownership roll-ups."""
+    """Map filing taxonomy members to parent ownership roll-ups.
+
+    NSE taxonomy member identifiers vary between filings. Use conservative
+    keyword matching on the taxonomy member, not on a holder's display label.
+    Mutual funds are resolved before DII because they are a DII subcategory.
+    """
     normalized = {_shareholding_normalise_name(member) for member in members}
-    # Mutual funds must be recognised before domestic institutions because
-    # mutual funds are a component of DII, not an additional ownership bucket.
     if any("mutualfund" in member or member in {"mutualfundsoruti", "mutualfundanduti"} for member in normalized):
         return "mutual_funds"
     if any(
-        member in {
-            "shareholdingofpromoterandpromotergroupmember",
-            "promoterandpromotergroupmember",
-            "promotergroupmember",
-        }
+        "shareholdingofpromoterandpromotergroup" in member
+        or "promoterandpromotergroup" in member
+        or member in {"promotergroupmember", "promotermember"}
         for member in normalized
     ):
         return "promoter"
-    if any(member in {"publicshareholdingmember", "publicshareholdermember"} for member in normalized):
-        return "public"
     if any(
-        member in {
-            "institutionsforeignmember", "foreignportfolioinvestorsmember",
-            "foreigninstitutionalinvestorsmember", "foreigninstitutionmember",
-        }
+        "foreignportfolioinvestor" in member
+        or "foreigninstitutionalinvestor" in member
+        or member in {"institutionsforeignmember", "foreigninstitutionmember", "fiimember", "fpimember"}
         for member in normalized
     ):
         return "fii"
     if any(
-        member in {
-            "institutionsdomesticmember", "domesticinstitutionsmember",
-            "domesticinstitutionalinvestorsmember", "institutionaldomesticmember",
-        }
+        "domesticinstitution" in member
+        or "institutionaldomestic" in member
+        or member in {"institutionsdomesticmember", "diimember"}
         for member in normalized
     ):
         return "dii"
+    if any(
+        "publicshareholding" in member
+        or "publicshareholder" in member
+        or member in {"publicmember", "publiccategorymember"}
+        for member in normalized
+    ):
+        return "public"
     return None
+
+
+def _shareholding_member_label(value: Any) -> str:
+    """Turn an XBRL taxonomy member QName/local name into a readable label."""
+    label = _shareholding_local_name(value)
+    label = re.sub(r"Member$", "", label, flags=re.IGNORECASE)
+    label = label.replace("_", " ").replace("-", " ")
+    label = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", label)
+    label = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", label)
+    label = re.sub(r"\s+", " ", label).strip()
+    return label or "Unknown shareholder"
+
+
+def _parse_nse_shareholding_holder_details(xml_payload: bytes) -> list[dict[str, Any]]:
+    """Extract named shareholder rows from XBRL dimensions and facts.
+
+    NSE filings do not all expose the same taxonomy axis names. This parser
+    therefore prefers an axis explicitly named for shareholders/holders, then
+    falls back to non-category entity dimensions. It never derives a holder
+    name from an aggregate category label.
+    """
+    try:
+        root = ET.fromstring(xml_payload)
+    except (ET.ParseError, ValueError, TypeError):
+        return []
+
+    contexts: dict[str, dict[str, Any]] = {}
+    for context in root.iter():
+        if _shareholding_local_name(context.tag).lower() != "context":
+            continue
+        context_id = str(context.attrib.get("id", "")).strip()
+        if not context_id:
+            continue
+        dimensions: list[tuple[str, str]] = []
+        for node in context.iter():
+            if _shareholding_local_name(node.tag).lower() != "explicitmember" or not node.text:
+                continue
+            axis = _shareholding_local_name(node.attrib.get("dimension", ""))
+            member = _shareholding_local_name(node.text.strip())
+            if member:
+                dimensions.append((axis, member))
+        if not dimensions:
+            continue
+
+        non_holder_members = [
+            member for axis, member in dimensions
+            if not (
+                "shareholder" in _shareholding_normalise_name(axis)
+                and "category" not in _shareholding_normalise_name(axis)
+            ) and not any(token in _shareholding_normalise_name(axis) for token in (
+                "nameofholder", "holdername", "nameofentity", "entityname",
+            ))
+        ]
+        category = _shareholding_category(non_holder_members)
+        if category is None:
+            # Some older filings use generic dimension names; only fall back
+            # when a distinct category member is unambiguously recognised.
+            category = _shareholding_category([
+                member for _, member in dimensions
+                if _shareholding_category([member]) is not None
+            ])
+        category_axis_values = {
+            "promoter": "PROMOTER",
+            "fii": "FII / FPI",
+            "dii": "DII",
+            "mutual_funds": "MUTUAL FUND",
+            "public": "PUBLIC",
+        }
+        category_label = category_axis_values.get(category or "", "")
+
+        holder_candidates = []
+        for axis, member in dimensions:
+            axis_norm = _shareholding_normalise_name(axis)
+            member_norm = _shareholding_normalise_name(member)
+            is_category_axis = any(token in axis_norm for token in (
+                "category", "subcategory", "investortype", "shareholdertype", "promotergroup",
+            ))
+            # A real shareholder can itself be a mutual fund, so an axis that
+            # explicitly names the shareholder takes precedence over a
+            # keyword match in the member's company name.
+            if not is_category_axis and (
+                "shareholder" in axis_norm
+                or any(token in axis_norm for token in (
+                    "nameofholder", "holdername", "nameofentity", "entityname",
+                ))
+            ):
+                holder_candidates.append((0, member))
+                continue
+            if _shareholding_category([member]) is not None:
+                continue
+            if not is_category_axis and any(token in axis_norm for token in ("holder", "shareholdingentity", "entity")):
+                holder_candidates.append((1, member))
+            elif axis_norm and not any(token in axis_norm for token in (
+                "classofshare", "typeofshare", "categoryofshareholder", "shareholdercategory",
+                "subcategory", "promotergroup", "country", "securitytype",
+            )):
+                holder_candidates.append((2, member))
+            elif not axis_norm and member_norm not in {"equityshares", "equityshare", "total"}:
+                holder_candidates.append((3, member))
+
+        # Prefer a clear shareholder-name axis. If the taxonomy does not name
+        # that axis, use the first remaining entity dimension conservatively.
+        holder_candidates.sort(key=lambda item: item[0])
+        holder_name = _shareholding_member_label(holder_candidates[0][1]) if holder_candidates else ""
+        if not holder_name or _shareholding_normalise_name(holder_name) in {
+            "promoter", "promoters", "promoterandpromotergroup", "public", "dii", "fii",
+            "mutualfunds", "totalshareholders", "totalnumberofshareholders",
+        }:
+            continue
+        if not category_label:
+            # Do not label unknown dimensions as FII/DII by guessing from the
+            # holder's company name. The filing must carry a recognised class.
+            continue
+        contexts[context_id] = {
+            "name": holder_name,
+            "category": category_label,
+            "shares": np.nan,
+            "shares_pct": np.nan,
+        }
+
+    share_fact_names = {
+        "numberofshares", "numberofsharesheld", "numberofequityshares",
+        "numberofequitysharesheld", "totalnumberofsharesheld", "noofshares",
+        "noofequityshares", "sharesheld",
+    }
+    percentage_roots = (
+        "shareholdingasapercentageoftotalnumberofshares",
+        "shareholdingasapercentageoftotalnumberofsharescalculatedasperscrr1957",
+    )
+    for fact in root.iter():
+        context_id = str(fact.attrib.get("contextRef", "")).strip()
+        if context_id not in contexts:
+            continue
+        fact_name = _shareholding_normalise_name(fact.tag)
+        value = _shareholding_number(fact.text)
+        if not np.isfinite(value):
+            continue
+        if fact_name in share_fact_names or any(fact_name.startswith(name) for name in share_fact_names):
+            contexts[context_id]["shares"] = value
+        elif any(fact_name == root_name or fact_name.startswith(root_name) for root_name in percentage_roots):
+            contexts[context_id]["shares_pct"] = value
+
+    rows = [row for row in contexts.values() if np.isfinite(row["shares"]) or np.isfinite(row["shares_pct"])]
+    if not rows:
+        return []
+
+    # A holder may be reported in multiple share-class contexts. Combine those
+    # contexts only within the same category; do not combine categories.
+    combined: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (row["name"], row["category"])
+        if key not in combined:
+            combined[key] = {**row, "shares": 0.0, "shares_pct": 0.0,
+                             "_shares_seen": False, "_pct_seen": False}
+        target = combined[key]
+        if np.isfinite(row["shares"]):
+            target["shares"] += float(row["shares"])
+            target["_shares_seen"] = True
+        if np.isfinite(row["shares_pct"]):
+            target["shares_pct"] += float(row["shares_pct"])
+            target["_pct_seen"] = True
+
+    output = []
+    for row in combined.values():
+        output.append({
+            "name": row["name"],
+            "category": row["category"],
+            "shares": row["shares"] if row["_shares_seen"] else np.nan,
+            "shares_pct": row["shares_pct"] if row["_pct_seen"] else np.nan,
+        })
+    output.sort(key=lambda row: (
+        -(row["shares_pct"] if np.isfinite(row["shares_pct"]) else -1),
+        row["name"].casefold(),
+    ))
+    return output
 
 
 def _parse_nse_shareholding_xbrl(
@@ -3381,6 +3560,7 @@ def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
                     opener, xbrl_url, user_agent, referer, 12 * 1024 * 1024,
                 )
                 parsed = _parse_nse_shareholding_xbrl(xml_payload, promoter, public)
+                holder_details = _parse_nse_shareholding_holder_details(xml_payload)
                 if np.isfinite(parsed.get("promoter", np.nan)):
                     promoter = parsed["promoter"]
                 if np.isfinite(parsed.get("public", np.nan)):
@@ -3394,20 +3574,27 @@ def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
             except Exception:
                 # Keep verified summary fields even when the linked XBRL file
                 # is temporarily unavailable or the taxonomy has changed.
-                pass
+                holder_details = []
+        else:
+            holder_details = []
 
+        submission_date = str(
+            filing.get("submissionDate") or filing.get("submission_date")
+            or filing.get("broadcastDate") or filing.get("broadcast_date") or ""
+        )
+        revised_status = str(filing.get("revisedData") or filing.get("revisedStatus") or "")
         records.append({
             "as_on": pd.Timestamp(as_on).normalize(),
-            "submission_date": str(
-                filing.get("submissionDate") or filing.get("submission_date")
-                or filing.get("broadcastDate") or filing.get("broadcast_date") or ""
-            ),
+            "submission_date": submission_date,
+            "submission_timestamp": pd.to_datetime(submission_date, dayfirst=True, errors="coerce"),
+            "revised_rank": revised_status.strip().lower() in {"y", "yes", "true", "revised", "1"},
+            "holders": holder_details,
             "promoter": promoter,
             "fii": fii,
             "dii": dii,
             "mutual_funds": mutual_funds,
             "public": public,
-            "revised": str(filing.get("revisedData") or filing.get("revisedStatus") or ""),
+            "revised": revised_status,
             "record_id": str(filing.get("recordId") or filing.get("record_id") or ""),
             "xbrl_url": xbrl_url,
         })
@@ -3415,8 +3602,18 @@ def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
     if not records:
         return pd.DataFrame(), "NSE returned filings, but no usable reporting dates were found."
 
-    history = pd.DataFrame(records).sort_values("as_on", ascending=False)
+    history = pd.DataFrame(records)
+    # Choose the latest submission for each reporting date. This prevents an
+    # earlier filing from hiding a later revised submission for the same quarter.
+    history["_feed_order"] = np.arange(len(history))
+    history = history.sort_values(
+        ["as_on", "submission_timestamp", "revised_rank", "_feed_order"],
+        ascending=[False, False, False, True],
+        na_position="last",
+        kind="stable",
+    )
     history = history.drop_duplicates(subset=["as_on"], keep="first").reset_index(drop=True)
+    history = history.drop(columns=["_feed_order"])
     history["other_public"] = np.where(
         history["public"].notna() & history["fii"].notna() & history["dii"].notna(),
         history["public"] - history["fii"] - history["dii"],
@@ -7002,8 +7199,176 @@ def render_fixed_long_term_scenario_cards(
 
 # 09. COMPANY RESEARCH / TAB RENDERERS --------------------------------------
 
+def render_donut(
+    data: pd.DataFrame,
+    title: str,
+    centre_label: str,
+    key_name: str,
+    animation_epoch: int = 0,
+    funding_by_category: dict[str, float] | None = None,
+    value_format: str = "currency",
+):
+    """Render a browser-side interactive SVG donut without Streamlit reruns.
+
+    The chart supports category focus/pop-out, dimming, hover tooltips, legend
+    include/exclude, reset, a centre total, focused-category metrics, optional
+    funding metrics and a sortable breakdown table. ``value_format='percent'``
+    is used by shareholding analysis; the default remains suitable for rupee
+    portfolio allocation charts.
+    """
+    st.subheader(title)
+    if data is None or data.empty:
+        st.info("No allocation data is available for this chart.")
+        if funding_by_category is not None:
+            st.metric("Funds Required to Reach Target", "₹0.00")
+        return
+
+    chart_data = data.copy().reset_index(drop=True)
+    if not {"Category", "Value"}.issubset(chart_data.columns):
+        st.info("The donut chart needs Category and Value columns.")
+        return
+    chart_data["Category"] = chart_data["Category"].astype(str).str.strip()
+    chart_data["Value"] = pd.to_numeric(chart_data["Value"], errors="coerce")
+    chart_data = chart_data.dropna(subset=["Category", "Value"])
+    finite_values = np.isfinite(chart_data["Value"].to_numpy(dtype=float))
+    chart_data = chart_data.loc[finite_values]
+    chart_data = chart_data[(chart_data["Category"] != "") & (chart_data["Value"] > 0)]
+    chart_data = chart_data.groupby("Category", as_index=False, sort=False)["Value"].sum()
+    chart_data = chart_data.reset_index(drop=True)
+    if chart_data.empty:
+        st.info("No positive allocation values are available.")
+        if funding_by_category is not None:
+            st.metric("Funds Required to Reach Target", "₹0.00")
+        return
+
+    donut_colors = [C["blue"], C["gold"], C["green"], C["purple"], C["red"], C["accent"], "#53B8D8", "#D28BC6"]
+    items = [{
+        "label": str(row["Category"]),
+        "value": float(row["Value"]),
+        "color": donut_colors[index % len(donut_colors)],
+    } for index, row in chart_data.iterrows()]
+
+    funding_payload = None
+    if funding_by_category is not None:
+        funding_payload = {}
+        for label, value in funding_by_category.items():
+            try:
+                numeric_value = float(value)
+            except (TypeError, ValueError):
+                numeric_value = 0.0
+            funding_payload[str(label)] = numeric_value if np.isfinite(numeric_value) else 0.0
+
+    last_animated_epoch_key = f"{key_name}_last_animated_epoch"
+    last_animated_epoch = st.session_state.get(last_animated_epoch_key)
+    should_animate = last_animated_epoch != animation_epoch
+    if should_animate:
+        st.session_state[last_animated_epoch_key] = animation_epoch
+
+    dashboard_theme = {
+        "background": C["bg"],
+        "panel": C["surface"],
+        "text": C["text"],
+        "muted": C["muted"],
+        "grid": C["border"],
+        "raisedPanel": C["surface2"],
+        "headerPanel": C["surface2"],
+        "type": "dark" if DARK else "light",
+    }
+    payload = {
+        "items": items,
+        "title": str(title),
+        "centreLabel": str(centre_label),
+        "storageKey": str(key_name),
+        "animateOnMount": bool(should_animate),
+        "fundingByCategory": funding_payload,
+        "valueFormat": "percent" if value_format == "percent" else "currency",
+        "theme": dashboard_theme,
+    }
+    payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    payload_json = (payload_json.replace("<", "\\u003c").replace(">", "\\u003e")
+                    .replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+    html_doc = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--bg:#090D14;--panel:#141C28;--text:#E9EFF7;--muted:#91A0B4;--grid:#2C394B;--gold:#E6B85F;--raised:#1B2736;--header:#1B2736}
+*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;background:var(--bg);color:var(--text);font:13px/1.45 Manrope,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.root{width:100%;padding:3px 4px 12px}.summary{color:var(--muted);margin:0 0 3px}.stage{position:relative;width:100%;min-height:360px}.chart{display:block;width:100%;max-width:540px;height:370px;margin:0 auto;overflow:visible}
+.slice{cursor:pointer;outline:none;transition:opacity .15s ease,filter .15s ease}.slice:hover{filter:drop-shadow(0 2px 8px rgba(0,0,0,.4))}.slice:focus-visible{stroke:var(--text)!important;stroke-width:4px!important}
+.centre-label{fill:var(--muted);font-size:14px;text-anchor:middle}.centre-total{fill:var(--text);font-size:21px;font-weight:700;text-anchor:middle}.tooltip{display:none;position:absolute;z-index:20;pointer-events:none;min-width:175px;max-width:min(280px,82vw);padding:10px 12px;border:1px solid var(--grid);border-radius:8px;background:var(--panel);color:var(--text);box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:12px}
+.tooltip-title{font-weight:700;margin-bottom:5px;overflow-wrap:anywhere}.tooltip-category{display:flex;align-items:center;gap:7px;margin-bottom:4px}.tooltip-dot{width:9px;height:9px;border-radius:50%;flex:0 0 9px}.focus-panel{display:none;grid-template-columns:1.5fr 1fr 1fr;gap:10px;padding:13px 14px;margin:0 0 12px;border:1px solid var(--grid);border-radius:10px;background:var(--panel)}
+.focus-item{min-width:0}.focus-heading{color:var(--gold);font-size:11px;font-weight:700;margin-bottom:4px}.focus-value{font-size:15px;font-weight:650;overflow-wrap:anywhere}.button{border:1px solid var(--grid);border-radius:7px;color:var(--text);background:var(--raised);padding:7px 11px;font-size:12px;cursor:pointer;margin:0 0 10px}.button:hover{border-color:var(--muted)}.hint{color:var(--muted);font-size:12px;margin:0 0 12px}
+.section-title{font-size:14px;font-weight:700;margin:5px 0 8px}.legend{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px 8px;margin-bottom:10px}.legend-button{display:flex;align-items:center;gap:8px;min-width:0;width:100%;padding:6px 5px;border:0;border-radius:6px;color:var(--text);background:transparent;text-align:left;cursor:pointer;font:inherit;font-size:12px}.legend-button:hover,.legend-button:focus-visible{background:var(--raised);outline:none}.legend-dot{width:6px;height:2.6em;border-radius:6px;flex:0 0 6px}.legend-label{min-width:0;overflow-wrap:anywhere}.legend-button.excluded .legend-dot{opacity:.3}.legend-button.excluded .legend-label{opacity:.45;text-decoration:line-through}
+.funding{display:none;border:1px solid var(--grid);border-radius:9px;background:var(--panel);padding:10px 12px;margin:10px 0 14px}.funding-title{color:var(--muted);font-size:12px}.funding-value{font-size:18px;font-weight:700;margin-top:3px}.table-shell{max-height:300px;overflow:auto;border:1px solid var(--grid);border-radius:8px}table{width:100%;border-collapse:collapse;font-size:12px}thead{position:sticky;top:0;z-index:2;background:var(--header)}th{font-weight:700;text-align:left;padding:9px 10px;border-bottom:1px solid var(--grid)}th[data-sort]{cursor:pointer;user-select:none}th[data-sort]:hover{background:var(--raised)}td{padding:8px 10px;border-bottom:1px solid var(--grid);line-height:1.35}tbody tr:last-child td{border-bottom:0}tbody tr.focused{background:rgba(230,184,95,.1)}th.numeric,td.numeric{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.empty{color:var(--muted);text-align:center;padding:16px}
+@keyframes reveal{from{opacity:.1;transform:scale(.94)}to{opacity:1;transform:scale(1)}}.chart.reveal{animation:reveal .8s cubic-bezier(.2,.75,.25,1) both;transform-origin:center}
+@media(max-width:600px){.stage{min-height:300px}.chart{height:315px}.legend{grid-template-columns:repeat(2,minmax(0,1fr))}.focus-panel{grid-template-columns:1fr 1fr}.focus-item:first-child{grid-column:1/-1}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+</style></head><body><div class="root">
+<p class="summary" id="summary"></p><div class="stage" id="stage"><svg class="chart" id="chart" viewBox="0 0 520 370" role="img" aria-label="Interactive allocation donut chart" xmlns="http://www.w3.org/2000/svg"></svg><div class="tooltip" id="tooltip" role="status" aria-live="polite"></div></div>
+<div class="focus-panel" id="focus-panel"><div class="focus-item"><div class="focus-heading">Focused category</div><div class="focus-value" id="focus-category"></div></div><div class="focus-item"><div class="focus-heading" id="value-heading">Value</div><div class="focus-value" id="focus-value"></div></div><div class="focus-item"><div class="focus-heading">Allocation</div><div class="focus-value" id="focus-allocation"></div></div></div>
+<button class="button" id="clear-focus" type="button" style="display:none">Clear slice focus</button><p class="hint" id="hint">Select a slice to focus it. Click legend items to include or exclude categories.</p>
+<div class="section-title">Categories</div><div class="legend" id="legend"></div><button class="button" id="reset" type="button" style="display:none">Reset selection</button>
+<div class="funding" id="funding"><div class="funding-title">Funds Required to Reach Target</div><div class="funding-value" id="funding-value"></div></div>
+<div class="section-title">Allocation Breakdown</div><div class="table-shell"><table><thead><tr><th data-sort="category" tabindex="0" role="button">Category ↕</th><th data-sort="value" tabindex="0" role="button" class="numeric" id="value-column">Value (₹) ↕</th><th data-sort="allocation" tabindex="0" role="button" class="numeric">Allocation (%) ↕</th></tr></thead><tbody id="breakdown"></tbody></table></div>
+</div><script>(()=>{"use strict";const DATA=__PAYLOAD__;
+const root=document.documentElement,theme=DATA.theme||{};for(const [k,v] of Object.entries({"--bg":theme.background,"--panel":theme.panel,"--text":theme.text,"--muted":theme.muted,"--grid":theme.grid,"--raised":theme.raisedPanel,"--header":theme.headerPanel,"--gold":"#E6B85F"})){if(v)root.style.setProperty(k,v)}root.style.colorScheme=theme.type||"dark";
+const NS="http://www.w3.org/2000/svg",items=Array.isArray(DATA.items)?DATA.items:[],byLabel=new Map(items.map(x=>[x.label,x])),fmtMoney=v=>new Intl.NumberFormat("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(v)||0),fmtWhole=v=>new Intl.NumberFormat("en-IN",{maximumFractionDigits:0}).format(Number(v)||0),isPct=DATA.valueFormat==="percent",valueText=v=>isPct?`${(Number(v)||0).toFixed(2)}%`:`₹${fmtMoney(v)}`,pctText=v=>`${(Number(v)||0).toFixed(2)}%`,el=id=>document.getElementById(id),svg=el("chart"),stage=el("stage"),tip=el("tooltip");let excluded=[],focused=null,sortBy=null,sortDir=1,rendered=false;
+const storeKey=`stockvision_donut_state:${DATA.storageKey}`;try{const saved=JSON.parse(sessionStorage.getItem(storeKey)||"{}");if(Array.isArray(saved.excluded))excluded=saved.excluded.filter(x=>byLabel.has(x));if(typeof saved.focused==="string"&&byLabel.has(saved.focused))focused=saved.focused}catch(e){}excluded=[...new Set(excluded)];if(excluded.includes(focused))focused=null;
+const save=()=>{try{sessionStorage.setItem(storeKey,JSON.stringify({excluded,focused}))}catch(e){}};const included=()=>items.filter(x=>!excluded.includes(x.label));const total=rows=>rows.reduce((s,x)=>s+Number(x.value||0),0);const node=(tag,attrs={})=>{const n=document.createElementNS(NS,tag);Object.entries(attrs).forEach(([k,v])=>n.setAttribute(k,String(v)));return n};
+function hideTip(){tip.style.display="none"}function positionTip(e){if(tip.style.display==="none")return;const r=stage.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,w=tip.offsetWidth||190,h=tip.offsetHeight||80;tip.style.left=`${Math.max(4,Math.min(x+13,r.width-w-4))}px`;tip.style.top=`${Math.max(4,Math.min(y+12,r.height-h-4))}px`}
+function showTip(item,allocation,e){tip.replaceChildren();const title=document.createElement("div");title.className="tooltip-title";title.textContent=DATA.title;const cat=document.createElement("div");cat.className="tooltip-category";const dot=document.createElement("span");dot.className="tooltip-dot";dot.style.backgroundColor=item.color;const name=document.createElement("span");name.textContent=item.label;cat.append(dot,name);const v=document.createElement("div");v.textContent=`Value: ${valueText(item.value)}`;const a=document.createElement("div");a.textContent=`Allocation: ${pctText(allocation)}`;tip.append(title,cat,v,a);tip.style.display="block";positionTip(e)}
+function attach(path,item,allocation){path.addEventListener("click",()=>{focused=focused===item.label?null:item.label;save();update()});path.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();focused=focused===item.label?null:item.label;save();update()}});path.addEventListener("pointerenter",e=>showTip(item,allocation,e));path.addEventListener("pointermove",positionTip);path.addEventListener("pointerleave",hideTip)}
+function chart(rows,sum){svg.replaceChildren();const cx=260,cy=164,outer=132,inner=86;if(DATA.animateOnMount&&!rendered)svg.classList.add("reveal");if(!rows.length||sum<=0){const t=node("text",{x:cx,y:cy+5,fill:"var(--muted)","text-anchor":"middle"});t.textContent="No categories included";svg.append(t)}else if(rows.length===1){const item=rows[0],active=focused===item.label,dim=focused!==null&&!active;const c=node("circle",{cx,cy,r:(outer+inner)/2,fill:"none",stroke:item.color,"stroke-width":outer-inner,opacity:dim?.22:1,class:"slice",tabindex:0,role:"button","aria-label":`${item.label}, ${valueText(item.value)}, allocation 100%`});if(active)c.setAttribute("transform",`translate(0,-14)`);attach(c,item,100);svg.append(c)}else{let angle=-90;rows.forEach(item=>{const sweep=360*Number(item.value)/sum,start=angle,end=angle+sweep,mid=(start+end)/2*Math.PI/180,active=focused===item.label,dim=focused!==null&&!active,off=active?14:0,dx=Math.cos(mid)*off,dy=Math.sin(mid)*off,pt=(r,d)=>({x:cx+dx+r*Math.cos(d*Math.PI/180),y:cy+dy+r*Math.sin(d*Math.PI/180)}),p1=pt(outer,start),p2=pt(outer,end),p3=pt(inner,end),p4=pt(inner,start),large=sweep>180?1:0,d=`M ${p1.x} ${p1.y} A ${outer} ${outer} 0 ${large} 1 ${p2.x} ${p2.y} L ${p3.x} ${p3.y} A ${inner} ${inner} 0 ${large} 0 ${p4.x} ${p4.y} Z`,path=node("path",{d,fill:item.color,stroke:"var(--bg)","stroke-width":active?3:2.5,opacity:dim?.22:1,class:"slice",tabindex:0,role:"button","aria-label":`${item.label}, ${valueText(item.value)}, allocation ${pctText(item.value/sum*100)}`});if(active){path.setAttribute("stroke","var(--text)");path.setAttribute("stroke-width","3")}attach(path,item,item.value/sum*100);svg.append(path);angle=end})}const label=node("text",{x:cx,y:cy-5,class:"centre-label"});label.textContent=DATA.centreLabel;const value=node("text",{x:cx,y:cy+25,class:"centre-total"});value.textContent=isPct?`${sum.toFixed(2)}%`:`₹${fmtWhole(sum)}`;if(value.textContent.length>13)value.setAttribute("font-size","16");svg.append(label,value);rendered=true}
+function renderFocus(rows,sum){const item=focused?byLabel.get(focused):null;if(!item||excluded.includes(focused)||sum<=0){focused=null;el("focus-panel").style.display="none";el("clear-focus").style.display="none";el("hint").style.display="block";return}el("focus-panel").style.display="grid";el("clear-focus").style.display="inline-block";el("hint").style.display="none";el("focus-category").textContent=item.label;el("focus-value").textContent=valueText(item.value);el("focus-allocation").textContent=pctText(item.value/sum*100)}
+function renderLegend(){const box=el("legend");box.replaceChildren();items.forEach(item=>{const off=excluded.includes(item.label),b=document.createElement("button");b.type="button";b.className=`legend-button${off?" excluded":""}`;b.setAttribute("aria-pressed",String(!off));b.title=off?`Restore ${item.label}`:`Exclude ${item.label}`;const dot=document.createElement("span");dot.className="legend-dot";dot.style.backgroundColor=item.color;const label=document.createElement("span");label.className="legend-label";label.textContent=item.label;b.append(dot,label);b.addEventListener("click",()=>{if(off)excluded=excluded.filter(x=>x!==item.label);else{excluded.push(item.label);if(focused===item.label)focused=null}save();update()});box.append(b)});el("reset").style.display=excluded.length?"inline-block":"none"}
+function renderTable(rows,sum){const body=el("breakdown");body.replaceChildren();document.querySelectorAll("th[data-sort]").forEach(h=>{const active=h.dataset.sort===sortBy,base=h.dataset.sort==="category"?"Category":h.dataset.sort==="value"?(isPct?"Value (%)":"Value (₹)"):"Allocation (%)";h.textContent=active?`${base} ${sortDir===1?"▲":"▼"}`:`${base} ↕`});if(!rows.length||sum<=0){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=3;td.className="empty";td.textContent="All categories are excluded. Restore a category above to see the breakdown.";tr.append(td);body.append(tr);return}let sorted=[...rows];if(sortBy==="category")sorted.sort((a,b)=>a.label.localeCompare(b.label)*sortDir);else if(sortBy==="value")sorted.sort((a,b)=>(a.value-b.value)*sortDir);else if(sortBy==="allocation")sorted.sort((a,b)=>(a.value/sum-b.value/sum)*sortDir);sorted.forEach(item=>{const tr=document.createElement("tr");if(focused===item.label)tr.className="focused";const c=document.createElement("td"),v=document.createElement("td"),a=document.createElement("td");c.textContent=item.label;v.className="numeric";v.textContent=valueText(item.value);a.className="numeric";a.textContent=pctText(item.value/sum*100);tr.append(c,v,a);body.append(tr)})}
+function renderFunding(rows){if(DATA.fundingByCategory===null)return;const amount=rows.reduce((s,x)=>s+(Number(DATA.fundingByCategory[x.label])||0),0);el("funding").style.display="block";el("funding-value").textContent=`₹${fmtMoney(amount)}`}
+function update(){const rows=included(),sum=total(rows);el("summary").textContent=`Included: ${rows.length} of ${items.length} categories · Included value: ${valueText(sum)}`;chart(rows,sum);renderFocus(rows,sum);renderLegend();renderTable(rows,sum);renderFunding(rows)}
+function sort(key){if(sortBy===key)sortDir*=-1;else{sortBy=key;sortDir=1}const rows=included();renderTable(rows,total(rows))}document.querySelectorAll("th[data-sort]").forEach(h=>{h.addEventListener("click",()=>sort(h.dataset.sort));h.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();sort(h.dataset.sort)}})});el("clear-focus").addEventListener("click",()=>{focused=null;save();update()});el("reset").addEventListener("click",()=>{excluded=[];focused=null;save();update()});stage.addEventListener("pointerleave",hideTip);update();})();</script></body></html>"""
+    html_doc = html_doc.replace("__PAYLOAD__", payload_json)
+    iframe_height = max(760, 650 + ((len(items) + 2) // 3) * 38)
+    components.html(html_doc, height=iframe_height, scrolling=True)
+
+
+def _shareholding_quarter_label(value: Any) -> str:
+    """Return an Indian fiscal-quarter label for a reporting date."""
+    stamp = pd.to_datetime(value, errors="coerce")
+    if pd.isna(stamp):
+        return str(value)
+    month = int(stamp.month)
+    if month in (4, 5, 6):
+        quarter, fy_end = "Q1", stamp.year + 1
+    elif month in (7, 8, 9):
+        quarter, fy_end = "Q2", stamp.year + 1
+    elif month in (10, 11, 12):
+        quarter, fy_end = "Q3", stamp.year + 1
+    else:
+        quarter, fy_end = "Q4", stamp.year
+    return f"{quarter} FY{str(fy_end)[-2:]}"
+
+
+def _shareholding_trend_summary(series: pd.Series, dates: pd.Series, label: str) -> str:
+    """Describe the change between the earliest and latest actual reported values."""
+    values = pd.to_numeric(series, errors="coerce")
+    valid = pd.DataFrame({"date": pd.to_datetime(dates, errors="coerce"), "value": values}).dropna()
+    if valid.empty:
+        return f"{label}: no historical values were available in the retrieved filings."
+    valid = valid.sort_values("date")
+    first, last = valid.iloc[0], valid.iloc[-1]
+    if len(valid) == 1:
+        return f"{label}: {first['value']:.2f}% in {_shareholding_quarter_label(first['date'])}; more reported quarters are needed to establish a trend."
+    change = float(last["value"] - first["value"])
+    direction = "increased" if change > 0.005 else "decreased" if change < -0.005 else "was broadly unchanged"
+    span = len(valid)
+    return (
+        f"{label} {direction} from {first['value']:.2f}% in {_shareholding_quarter_label(first['date'])} "
+        f"to {last['value']:.2f}% in {_shareholding_quarter_label(last['date'])} "
+        f"({change:+.2f} percentage points across {span} reported quarters)."
+    )
+
+
 def render_research_shareholding(symbol: str) -> None:
-    """Render shareholding-pattern analysis from NSE quarterly filings."""
+    """Render detailed shareholding analysis from NSE quarterly filings."""
     st.markdown("### Shareholding analysis")
     clean_symbol = str(symbol or "").upper().replace(".NS", "").replace(".BO", "")
     filing_page = (
@@ -7029,7 +7394,7 @@ def render_research_shareholding(symbol: str) -> None:
 
     if history.empty:
         st.warning(status)
-        st.caption("No substitute or estimated ownership percentages are displayed.")
+        st.caption("No substitute or estimated ownership percentages or named shareholders are displayed.")
         return
 
     latest = history.iloc[0]
@@ -7046,8 +7411,7 @@ def render_research_shareholding(symbol: str) -> None:
         prior_value = safe_num(previous.get(column))
         if not (np.isfinite(current_value) and np.isfinite(prior_value)):
             return None
-        change = current_value - prior_value
-        return f"{change:+.2f} pp vs previous filing"
+        return f"{current_value - prior_value:+.2f} pp vs previous filing"
 
     metric_columns = st.columns(4)
     metric_items = [
@@ -7057,12 +7421,7 @@ def render_research_shareholding(symbol: str) -> None:
         ("Mutual funds", "mutual_funds", "Subset of DII; not additive"),
     ]
     for column, (label, field, help_text) in zip(metric_columns, metric_items):
-        column.metric(
-            label,
-            _percent_text(latest.get(field)),
-            delta=_quarter_delta(field),
-            help=help_text,
-        )
+        column.metric(label, _percent_text(latest.get(field)), delta=_quarter_delta(field), help=help_text)
 
     as_on_label = pd.Timestamp(latest["as_on"]).strftime("%d %b %Y")
     submission_label = str(latest.get("submission_date") or "").strip()
@@ -7073,8 +7432,46 @@ def render_research_shareholding(symbol: str) -> None:
     )
     st.markdown(f"<div class='sv-note'>{html_escape(status)}</div>", unsafe_allow_html=True)
 
-    # The NSE summary provides promoter and public totals. FII and DII are
-    # roll-ups within the public holding; mutual funds are a DII subcategory.
+    # Named holders are extracted from explicit XBRL shareholder dimensions.
+    st.markdown("#### Detailed shareholder holdings")
+    holder_records = latest.get("holders", [])
+    if isinstance(holder_records, list) and holder_records:
+        holder_frame = pd.DataFrame(holder_records)
+        required = {"name", "category", "shares", "shares_pct"}
+        if required.issubset(holder_frame.columns):
+            holder_frame = holder_frame.rename(columns={
+                "name": "NAME", "category": "CATEGORY", "shares": "SHARES", "shares_pct": "SHARES %",
+            })
+            holder_frame["SHARES"] = pd.to_numeric(holder_frame["SHARES"], errors="coerce")
+            holder_frame["SHARES %"] = pd.to_numeric(holder_frame["SHARES %"], errors="coerce")
+            search_col, category_col = st.columns([2.2, 1.0], vertical_alignment="bottom")
+            with search_col:
+                holder_search = st.text_input(
+                    "Search shareholders", key=f"sv_shareholder_search_{_slug(clean_symbol)}",
+                    placeholder="Search company or institution name…",
+                ).strip().casefold()
+            with category_col:
+                categories = ["All categories"] + sorted(holder_frame["CATEGORY"].dropna().astype(str).unique().tolist())
+                selected_category = st.selectbox(
+                    "Category", categories, key=f"sv_shareholder_category_{_slug(clean_symbol)}",
+                )
+            if holder_search:
+                holder_frame = holder_frame[
+                    holder_frame["NAME"].astype(str).str.casefold().str.contains(holder_search, na=False)
+                ]
+            if selected_category != "All categories":
+                holder_frame = holder_frame[holder_frame["CATEGORY"] == selected_category]
+            holder_frame = holder_frame.sort_values("SHARES %", ascending=False, na_position="last")
+            sv_dataframe(holder_frame[["NAME", "CATEGORY", "SHARES", "SHARES %"]], width="stretch", hide_index=True)
+            st.caption("Sort the table by clicking a column heading. The values are extracted from the latest linked NSE XBRL filing.")
+        else:
+            st.info("The latest XBRL filing did not expose the expected named-holder fields.")
+    else:
+        st.info(
+            "The retrieved filing did not expose named shareholder dimensions in the accessible XBRL. "
+            "Individual shareholder rows are therefore unavailable; no names or share counts have been inferred."
+        )
+
     promoter = safe_num(latest.get("promoter"))
     fii = safe_num(latest.get("fii"))
     dii = safe_num(latest.get("dii"))
@@ -7084,60 +7481,59 @@ def render_research_shareholding(symbol: str) -> None:
     st.markdown("#### Latest ownership mix")
     if all(np.isfinite(value) for value in (promoter, fii, dii, public, other_public)):
         if min(promoter, fii, dii, public, other_public) >= 0 and abs((promoter + public) - 100.0) <= 1.5:
-            mix = go.Figure(go.Pie(
-                labels=["Promoter", "FII / FPI", "DII", "Other public"],
-                values=[promoter, fii, dii, other_public],
-                hole=0.58,
-                sort=False,
-                textinfo="label+percent",
-                hovertemplate="%{label}: %{value:.2f}%<extra></extra>",
-            ))
-            mix.update_layout(
+            mix = pd.DataFrame({
+                "Category": ["Promoter", "FII / FPI", "DII", "Other public"],
+                "Value": [promoter, fii, dii, other_public],
+            })
+            mix = mix[mix["Value"] > 0]
+            render_donut(
+                mix,
                 title="Shareholding distribution · % of total equity",
-                showlegend=True,
-                legend=dict(orientation="h", y=-0.12, x=0),
+                centre_label="Total ownership",
+                key_name=f"{_slug(clean_symbol)}_shareholding_mix",
+                animation_epoch=int(pd.Timestamp(latest["as_on"]).strftime("%Y%m%d")),
+                value_format="percent",
             )
-            render_chart(chart_layout(mix, 360), width="stretch", config={"displayModeBar": False})
             st.caption("Mutual funds are shown separately in the metric above but are already included within DII.")
         else:
             st.info("The retrieved category totals do not reconcile closely enough for a distribution chart. Raw filed percentages remain available below.")
     else:
         st.info("A complete institutional split was not present in the retrieved filing, so no partial or estimated ownership chart is shown.")
 
-    st.markdown("#### Quarterly ownership trend")
+    st.markdown("#### Historical shareholding trends")
     trend = history.sort_values("as_on", ascending=True).copy()
-    trend_figure = go.Figure()
-    trend_lines = [
-        ("promoter", "Promoter", C["blue"]),
-        ("fii", "FII / FPI", C["gold"]),
-        ("dii", "DII · incl. mutual funds", C["green"]),
-        ("mutual_funds", "Mutual funds · subset of DII", C["purple"] if "purple" in C else C["cyan"]),
+    trend["quarter_label"] = trend["as_on"].map(_shareholding_quarter_label)
+    trend_specs = [
+        ("promoter", "Historical Promoter Holding (%)", C["blue"]),
+        ("fii", "Historical FII / FPI Holding (%)", C["gold"]),
+        ("mutual_funds", "Historical Mutual Fund Holding (%)", C["purple"]),
     ]
-    added_traces = 0
-    for field, label, color in trend_lines:
-        values = pd.to_numeric(trend[field], errors="coerce")
-        if values.notna().any():
-            trend_figure.add_trace(go.Scatter(
-                x=trend["as_on"],
-                y=values,
-                mode="lines+markers",
-                name=label,
-                line=dict(width=2.2, color=color),
-                marker=dict(size=6),
-                connectgaps=False,
-                hovertemplate="%{x|%d %b %Y}<br>" + label + ": %{y:.2f}%<extra></extra>",
-            ))
-            added_traces += 1
-    if added_traces:
+    for field, chart_title, color in trend_specs:
+        series = pd.to_numeric(trend[field], errors="coerce")
+        if not series.notna().any():
+            st.markdown(f"**{chart_title}**")
+            st.info("This category was not available in the retrieved quarterly filings; no values are estimated.")
+            continue
+        st.markdown(f"**{chart_title}**")
+        trend_figure = go.Figure(go.Bar(
+            x=trend["quarter_label"],
+            y=series,
+            name=chart_title,
+            marker_color=color,
+            text=[_percent_text(value) if np.isfinite(safe_num(value)) else "" for value in series],
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="%{x}<br>Holding: %{y:.2f}%<extra></extra>",
+        ))
         trend_figure.update_layout(
-            title="Quarterly shareholding trend",
+            title=chart_title,
             yaxis_title="Shareholding (%)",
             yaxis_ticksuffix="%",
-            xaxis_title="Reporting date",
+            xaxis_title="Quarter", showlegend=False,
+            margin=dict(l=20, r=20, t=55, b=45),
         )
-        render_chart(chart_layout(trend_figure, 390), width="stretch", config={"displayModeBar": False})
-    else:
-        st.info("No quarterly category percentages are available to chart.")
+        render_chart(chart_layout(trend_figure, 320, legend=False), width="stretch", config={"displayModeBar": False})
+        st.caption(_shareholding_trend_summary(trend[field], trend["as_on"], chart_title.replace(" (%)", "")))
 
     st.markdown("#### Filing history")
     history_display = history.sort_values("as_on", ascending=False).copy()
@@ -7162,9 +7558,10 @@ def render_research_shareholding(symbol: str) -> None:
                 st.markdown(f"- [{filing_date} · Open NSE XBRL filing]({filing['xbrl_url']})")
 
     st.caption(
-        "Promoter and public totals are taken from the NSE shareholding-pattern master feed. "
-        "Institutional breakdowns are parsed from linked NSE XBRL filings when available. "
-        "FII/FPI and DII are parts of public ownership; mutual funds are a subset of DII."
+        "Quarterly totals are taken from the NSE shareholding-pattern master feed. "
+        "Named holders and institutional detail are shown only when exposed by the linked XBRL filing. "
+        "FII/FPI and DII are components of public ownership; mutual funds are a subset of DII and are not added again. "
+        "When the exchange does not provide a category or named-holder fact, StockVision leaves it unavailable."
     )
 
 
