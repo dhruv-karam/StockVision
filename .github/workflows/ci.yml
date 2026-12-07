@@ -29,6 +29,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-dev.txt
       - name: Compile Python source
-        run: python -m compileall -q app.py config.py fundamentals.py intelligence.py market_data.py ml_model.py quant_engine.py stockvision_database.py stockvision_watchlist_ui.py storage.py technical.py ui_compat.py valuation.py tests
+        run: python -m compileall -q app.py config.py fundamentals.py intelligence.py market_data.py ml_model.py quant_engine.py stockvision_database.py stockvision_watchlist_ui.py technical.py ui_compat.py valuation.py tests
       - name: Run tests
         run: python -m pytest -q
