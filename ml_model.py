@@ -18,7 +18,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.0.0"
+MODEL_VERSION = "1.1.0"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -118,41 +118,95 @@ def build_features(frame: pd.DataFrame) -> pd.DataFrame:
     return data.replace([np.inf, -np.inf], np.nan)
 
 
+PRICE_FEATURES = [
+    "ret_1", "ret_2", "ret_3", "ret_5", "ret_10", "ret_20",
+    "volatility_20", "volume_change", "sma20_gap", "sma50_gap",
+    "rsi_scaled", "macd_scaled", "atr_scaled",
+]
+
+
+def _prepare_forecast_data(
+    frame: pd.DataFrame,
+    horizon: int,
+    news_features: pd.DataFrame | None = None,
+    include_news: bool = False,
+) -> tuple[pd.DataFrame, list[str], pd.DataFrame]:
+    """Prepare features and forward labels while retaining original bar positions."""
+    if frame is None or frame.empty:
+        raise ValueError("No market observations are available.")
+
+    data = build_features(frame)
+    if data.empty:
+        raise ValueError("Unable to build model features from the supplied history.")
+
+    # Retain original bar positions so purging remains correct when timestamped
+    # news coverage filters out intermediate sessions.
+    data["_original_position"] = np.arange(len(data), dtype=int)
+    data["target"] = data.Close.shift(-horizon) / data.Close - 1
+    features = list(PRICE_FEATURES)
+
+    if news_features is not None:
+        news_aligned = news_features.reindex(data.index)
+        if "news_coverage" not in news_aligned.columns:
+            raise ValueError("News feature coverage flag is missing.")
+        covered_mask = (
+            pd.to_numeric(news_aligned["news_coverage"], errors="coerce")
+            .fillna(0)
+            .gt(0)
+        )
+        data = data.loc[covered_mask].copy()
+        news_aligned = news_aligned.loc[covered_mask]
+        for column in FORECAST_NEWS_FEATURES + ["news_coverage"]:
+            if column in news_aligned.columns:
+                data[column] = news_aligned[column].to_numpy()
+
+        if include_news:
+            missing_news = [
+                column for column in FORECAST_NEWS_FEATURES
+                if column not in data.columns
+            ]
+            if missing_news:
+                raise ValueError(
+                    "Required timestamped news features are missing: "
+                    + ", ".join(missing_news)
+                )
+            features.extend(FORECAST_NEWS_FEATURES)
+    elif include_news:
+        raise ValueError(
+            "News inputs were requested but no timestamped news feature frame was supplied."
+        )
+
+    clean = data.dropna(subset=features + ["target"]).copy()
+    return data, features, clean
+
+
 def run_forecast(
     frame: pd.DataFrame,
     horizon: int,
     model_name: str,
     news_features: pd.DataFrame | None = None,
     include_news: bool = False,
+    target_end_before_position: int | None = None,
 ) -> dict[str, Any]:
-    data = build_features(frame)
-    # Calculate the forward target on the complete daily price series BEFORE
-    # filtering to sessions with archived news coverage. This preserves the
-    # requested horizon in actual trading bars rather than compressing gaps.
-    data["_original_position"] = np.arange(len(data), dtype=int)
-    data["target"] = data.Close.shift(-horizon) / data.Close - 1
-    price_features = [
-        "ret_1", "ret_2", "ret_3", "ret_5", "ret_10", "ret_20",
-        "volatility_20", "volume_change", "sma20_gap", "sma50_gap",
-        "rsi_scaled", "macd_scaled", "atr_scaled",
-    ]
-    features = list(price_features)
-    if news_features is not None:
-        news_aligned = news_features.reindex(data.index)
-        if "news_coverage" not in news_aligned.columns:
-            raise ValueError("News feature coverage flag is missing.")
-        covered_mask = pd.to_numeric(news_aligned["news_coverage"], errors="coerce").fillna(0).gt(0)
-        data = data.loc[covered_mask].copy()
-        news_aligned = news_aligned.loc[covered_mask]
-        for column in FORECAST_NEWS_FEATURES + ["news_coverage"]:
-            if column in news_aligned.columns:
-                data[column] = news_aligned[column].to_numpy()
-        if include_news:
-            features.extend(FORECAST_NEWS_FEATURES)
-    elif include_news:
-        raise ValueError("News inputs were requested but no timestamped news feature frame was supplied.")
+    """Fit a model and report a purged chronological holdout evaluation.
 
-    clean = data.dropna(subset=features + ["target"]).copy()
+    target_end_before_position is an internal selection boundary. When provided,
+    only labelled observations whose forward target ends strictly before that
+    original bar position are eligible for model selection.
+    """
+    if horizon <= 0:
+        raise ValueError("Forecast horizon must be positive.")
+
+    data, features, clean = _prepare_forecast_data(
+        frame, horizon, news_features, include_news
+    )
+
+    if target_end_before_position is not None:
+        boundary = int(target_end_before_position)
+        clean = clean.loc[
+            clean["_original_position"] + int(horizon) < boundary
+        ].copy()
+
     if len(clean) < max(200, horizon + 180):
         raise ValueError(
             f"Not enough clean observations for a {horizon}-bar forecast. "
@@ -163,13 +217,18 @@ def run_forecast(
     if split >= len(clean):
         raise ValueError("Not enough observations for a chronological holdout.")
     test_start_position = int(clean["_original_position"].iloc[split])
+
     # Purge training rows whose forward target windows could overlap the first
-    # holdout date. The gap is measured in original trading bars even when the
-    # news archive has missing coverage sessions.
-    train = clean.loc[clean["_original_position"] < (test_start_position - horizon)]
+    # holdout date. The gap is measured in original trading bars even when
+    # news archive coverage has missing sessions.
+    train = clean.loc[
+        clean["_original_position"] < (test_start_position - horizon)
+    ]
     test = clean.iloc[split:]
     if len(train) < 120 or len(test) < 25:
-        raise ValueError("Not enough observations after the chronological purge gap.")
+        raise ValueError(
+            "Not enough observations after the chronological purge gap."
+        )
 
     x_train = train[features]
     y_train = train.target
@@ -195,6 +254,7 @@ def run_forecast(
     }
     if model_name not in models:
         raise ValueError("Unknown model selection.")
+
     model = models[model_name]
     model.fit(x_train, y_train)
     prediction = model.predict(x_test)
@@ -204,9 +264,16 @@ def run_forecast(
         raise ValueError("Latest feature row is incomplete.")
     latest_features = latest_rows[features].iloc[[-1]]
     estimated_return = float(model.predict(latest_features)[0])
+
     residual = y_test.to_numpy() - prediction
-    low_residual, high_residual = np.quantile(residual, [0.10, 0.90]) if len(residual) >= 10 else (np.nan, np.nan)
-    spot = float(frame.Close.iloc[-1])
+    low_residual, high_residual = (
+        np.quantile(residual, [0.10, 0.90])
+        if len(residual) >= 10 else (np.nan, np.nan)
+    )
+    close_series = pd.to_numeric(frame["Close"], errors="coerce").dropna()
+    if close_series.empty:
+        raise ValueError("No valid closing prices are available.")
+    spot = float(close_series.iloc[-1])
 
     importance = getattr(model, "feature_importances_", None)
     if importance is None and model_name == "Ridge Regression":
@@ -219,21 +286,94 @@ def run_forecast(
         "spot": spot,
         "estimate": spot * (1 + estimated_return),
         "return": estimated_return,
-        "empirical_low": spot * (1 + estimated_return + low_residual) if np.isfinite(low_residual) else np.nan,
-        "empirical_high": spot * (1 + estimated_return + high_residual) if np.isfinite(high_residual) else np.nan,
+        "empirical_low": (
+            spot * (1 + estimated_return + low_residual)
+            if np.isfinite(low_residual) else np.nan
+        ),
+        "empirical_high": (
+            spot * (1 + estimated_return + high_residual)
+            if np.isfinite(high_residual) else np.nan
+        ),
         "mae": float(mean_absolute_error(y_test, prediction)),
         "rmse": float(np.sqrt(mean_squared_error(y_test, prediction))),
-        "baseline_mae": float(mean_absolute_error(y_test, np.zeros(len(y_test)))),
-        "directional_accuracy": float(np.mean(np.sign(y_test) == np.sign(prediction))),
+        "baseline_mae": float(
+            mean_absolute_error(y_test, np.zeros(len(y_test)))
+        ),
+        "directional_accuracy": float(
+            np.mean(np.sign(y_test) == np.sign(prediction))
+        ),
         "test_index": y_test.index,
+        "evaluation_start": str(y_test.index.min()),
+        "evaluation_end": str(y_test.index.max()),
         "actual": y_test.to_numpy(),
         "predicted": prediction,
         "test_count": int(len(y_test)),
         "importance": importance,
         "features": features,
         "news_used": bool(include_news),
-        "news_coverage_sessions": int(len(clean)) if news_features is not None else 0,
+        "news_coverage_sessions": (
+            int(len(clean)) if news_features is not None else 0
+        ),
     }
+
+
+def _holdout_start_position(
+    frame: pd.DataFrame,
+    horizon: int,
+    news_features: pd.DataFrame | None = None,
+    include_news: bool = False,
+) -> int:
+    """Return the first original bar in a given final holdout sample."""
+    _, _, clean = _prepare_forecast_data(
+        frame, horizon, news_features, include_news
+    )
+    if len(clean) < max(200, horizon + 180):
+        raise ValueError("Not enough observations to establish a final holdout.")
+
+    split = int(len(clean) * 0.8)
+    test_start_position = int(clean["_original_position"].iloc[split])
+    train = clean.loc[
+        clean["_original_position"] < (test_start_position - horizon)
+    ]
+    test = clean.iloc[split:]
+    if len(train) < 120 or len(test) < 25:
+        raise ValueError(
+            "Not enough observations after the final holdout purge gap."
+        )
+    return test_start_position
+
+
+def _selection_boundary(
+    frame: pd.DataFrame,
+    horizon: int,
+    news_features: pd.DataFrame | None = None,
+) -> int:
+    """Find a conservative bar boundary before each possible final test sample."""
+    boundaries: list[int] = []
+    samples = [(None, False)]
+    if news_features is not None and not news_features.empty:
+        samples.extend([
+            (news_features, False),
+            (news_features, True),
+        ])
+
+    for aligned_news, include_news in samples:
+        try:
+            boundaries.append(
+                _holdout_start_position(
+                    frame, horizon, aligned_news, include_news
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    if not boundaries:
+        raise ValueError(
+            "Insufficient history to create separate model-selection and final-holdout periods."
+        )
+    # If a news-covered sample is available, reserve its earliest possible
+    # holdout too, so model selection cannot consume those final test labels.
+    return min(boundaries)
 
 def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, Any]:
     """Turn a model return estimate into a cautious, validation-aware verdict."""
@@ -276,12 +416,13 @@ def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, A
         "validation_note": validation_note,
     }
 
-def choose_best_forecast(
+def _choose_best_forecast_in_sample(
     frame: pd.DataFrame,
     horizon: int,
     news_features: pd.DataFrame | None = None,
+    target_end_before_position: int | None = None,
 ) -> dict[str, Any]:
-    """Select a model by chronological holdout tests; use news only when it adds measurable value."""
+    """Choose a model using only a pre-final-holdout development sample."""
     candidates = ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"]
 
     def select_candidate(
@@ -296,6 +437,7 @@ def choose_best_forecast(
                     frame, horizon, name,
                     news_features=aligned_news,
                     include_news=use_news,
+                    target_end_before_position=target_end_before_position,
                 )
                 result["selected_model"] = name
                 tested.append(result)
@@ -361,10 +503,12 @@ def choose_best_forecast(
         matched_price = run_forecast(
             frame, horizon, selected_name,
             news_features=aligned, include_news=False,
+            target_end_before_position=target_end_before_position,
         )
         news_candidate = run_forecast(
             frame, horizon, selected_name,
             news_features=aligned, include_news=True,
+            target_end_before_position=target_end_before_position,
         )
     except Exception as exc:
         baseline["news_model_status"] = f"News features are archived, but the matched news comparison could not be completed: {exc}"
@@ -391,6 +535,59 @@ def choose_best_forecast(
         "The price/technical model was retained."
     )
     return baseline
+
+def choose_best_forecast(
+    frame: pd.DataFrame,
+    horizon: int,
+    news_features: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Select on development history, then evaluate once on an untouched holdout."""
+    boundary = _selection_boundary(frame, horizon, news_features)
+    selected = _choose_best_forecast_in_sample(
+        frame,
+        horizon,
+        news_features=news_features,
+        target_end_before_position=boundary,
+    )
+    selected_model = str(selected["selected_model"])
+    selected_news = bool(selected.get("news_used", False))
+
+    try:
+        evaluated = run_forecast(
+            frame,
+            horizon,
+            selected_model,
+            news_features=news_features if selected_news else None,
+            include_news=selected_news,
+        )
+    except Exception as exc:
+        if not selected_news:
+            raise
+        evaluated = run_forecast(frame, horizon, selected_model)
+        selected_news = False
+        evaluated["news_model_status"] = (
+            "News was selected during development, but the final holdout did not "
+            f"support the news sample ({exc}). The price-only model was evaluated instead."
+        )
+
+    evaluated["selected_model"] = selected_model
+    evaluated["selection_test_count"] = int(selected.get("test_count", 0))
+    evaluated["selection_validation_passed"] = bool(
+        forecast_verdict(selected, 0.0).get("validation_passed", False)
+    )
+    evaluated["selection_period_end"] = str(frame.index[boundary - 1])
+    evaluated["news_used"] = selected_news
+    evaluated["evaluation_scheme"] = (
+        "Nested chronological holdout: model selection used only labels ending "
+        "before the final test window; the final holdout was evaluated once."
+    )
+    if selected_news and not evaluated.get("news_model_status"):
+        evaluated["news_model_status"] = (
+            "News features were selected on development history and evaluated "
+            "on a separate final chronological holdout."
+        )
+    return evaluated
+
 
 def recommendation_action_from_return(signed_target_return: float) -> tuple[str, str]:
     """Map forecast return to the user's requested ±3% neutral core.
