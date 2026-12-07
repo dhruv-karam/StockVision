@@ -216,7 +216,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.36.1"
+APP_VERSION = "4.36.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -7468,7 +7468,6 @@ def render_research_shareholding(symbol: str) -> None:
         + (f" · Submitted: {submission_label}" if submission_label else "")
         + " · Source: NSE corporate shareholding-pattern filings"
     )
-    st.markdown(f"<div class='sv-note'>{html_escape(status)}</div>", unsafe_allow_html=True)
 
     # Named holders are extracted from explicit XBRL shareholder dimensions.
     st.markdown("#### Detailed shareholder holdings")
@@ -7550,34 +7549,60 @@ def render_research_shareholding(symbol: str) -> None:
         ("fii", "Historical FII / FPI Holding (%)", C["gold"]),
         ("mutual_funds", "Historical Mutual Fund Holding (%)", C["purple"]),
     ]
-    for field, chart_title, color in trend_specs:
+    # Keep each trend plot in a compact, equal-sized card. Two columns preserve
+    # readable quarter labels on desktop; Streamlit stacks the cards on mobile.
+    trend_columns = st.columns(2, gap="small")
+    trend_chart_height = 230
+    for chart_index, (field, chart_title, color) in enumerate(trend_specs):
         series = pd.to_numeric(trend[field], errors="coerce")
-        if not series.notna().any():
-            st.markdown(f"**{chart_title}**")
-            st.info("This category was not available in the retrieved quarterly filings; no values are estimated.")
-            continue
-        st.markdown(f"**{chart_title}**")
-        trend_figure = go.Figure(go.Bar(
-            x=trend["quarter_label"],
-            y=series,
-            name=chart_title,
-            marker_color=color,
-            text=[_percent_text(value) if np.isfinite(safe_num(value)) else "" for value in series],
-            textposition="outside",
-            cliponaxis=False,
-            hovertemplate="%{x}<br>Holding: %{y:.2f}%<extra></extra>",
-        ))
-        trend_figure.update_layout(
-            title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=13)),
-            height=340,
-            yaxis_title="Shareholding (%)",
-            yaxis_ticksuffix="%",
-            xaxis_title="Quarter", showlegend=False,
-            margin=dict(l=18, r=18, t=48, b=38),
-            bargap=0.24,
-        )
-        render_chart(chart_layout(trend_figure, 340, legend=False), width="stretch", config={"displayModeBar": False})
-        st.caption(_shareholding_trend_summary(trend[field], trend["as_on"], chart_title.replace(" (%)", "")))
+        with trend_columns[chart_index % 2]:
+            with st.container(border=True):
+                if not series.notna().any():
+                    st.markdown(f"**{chart_title}**")
+                    st.caption("Not available in the retrieved quarterly filings.")
+                    continue
+                trend_figure = go.Figure(go.Bar(
+                    x=trend["quarter_label"],
+                    y=series,
+                    name=chart_title,
+                    marker_color=color,
+                    text=[_percent_text(value) if np.isfinite(safe_num(value)) else "" for value in series],
+                    textposition="outside",
+                    cliponaxis=False,
+                    hovertemplate="%{x}<br>Holding: %{y:.2f}%<extra></extra>",
+                ))
+                trend_figure.update_layout(
+                    title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=11)),
+                    height=trend_chart_height,
+                    showlegend=False,
+                    margin=dict(l=10, r=8, t=38, b=38),
+                    bargap=0.28,
+                )
+                trend_figure.update_xaxes(
+                    title_text="Quarter",
+                    tickangle=-28,
+                    tickfont=dict(size=8),
+                    title_font=dict(size=9),
+                    automargin=True,
+                )
+                trend_figure.update_yaxes(
+                    title_text="Holding (%)",
+                    ticksuffix="%",
+                    tickfont=dict(size=8),
+                    title_font=dict(size=9),
+                    rangemode="tozero",
+                    automargin=True,
+                )
+                render_chart(
+                    chart_layout(trend_figure, trend_chart_height, legend=False),
+                    width="stretch",
+                    config={"displayModeBar": False},
+                )
+                st.caption(
+                    _shareholding_trend_summary(
+                        trend[field], trend["as_on"], chart_title.replace(" (%)", "")
+                    )
+                )
 
     st.markdown("#### Filing history")
     history_display = history.sort_values("as_on", ascending=False).copy()
