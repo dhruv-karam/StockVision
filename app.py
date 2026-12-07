@@ -7360,23 +7360,17 @@ def _shareholding_quarter_label(value: Any) -> str:
 
 
 def _shareholding_trend_summary(series: pd.Series, dates: pd.Series, label: str) -> str:
-    """Describe the change between the earliest and latest actual reported values."""
+    """Return a compact comparison of the first and latest filed percentages."""
     values = pd.to_numeric(series, errors="coerce")
     valid = pd.DataFrame({"date": pd.to_datetime(dates, errors="coerce"), "value": values}).dropna()
     if valid.empty:
-        return f"{label}: no historical values were available in the retrieved filings."
+        return "No reported quarterly values"
     valid = valid.sort_values("date")
     first, last = valid.iloc[0], valid.iloc[-1]
     if len(valid) == 1:
-        return f"{label}: {first['value']:.2f}% in {_shareholding_quarter_label(first['date'])}; more reported quarters are needed to establish a trend."
+        return f"{label}: {first['value']:.2f}% · {_shareholding_quarter_label(first['date'])}"
     change = float(last["value"] - first["value"])
-    direction = "increased" if change > 0.005 else "decreased" if change < -0.005 else "was broadly unchanged"
-    span = len(valid)
-    return (
-        f"{label} {direction} from {first['value']:.2f}% in {_shareholding_quarter_label(first['date'])} "
-        f"to {last['value']:.2f}% in {_shareholding_quarter_label(last['date'])} "
-        f"({change:+.2f} percentage points across {span} reported quarters)."
-    )
+    return f"{label}: {first['value']:.2f}% → {last['value']:.2f}% ({change:+.2f} pp)"
 
 
 def render_research_shareholding(symbol: str) -> None:
@@ -7561,12 +7555,12 @@ def render_research_shareholding(symbol: str) -> None:
         ("fii", "Historical FII / FPI Holding (%)", C["gold"]),
         ("mutual_funds", "Historical Mutual Fund Holding (%)", C["purple"]),
     ]
-    # Keep the Plotly canvas fixed at 300 x 190 px. Let Streamlit columns
-    # determine card width naturally; fixed-width parent CSS caused overflow
-    # and overlapping captions at narrower browser widths.
-    trend_columns = st.columns(2, gap="medium")
-    trend_chart_width = 300
-    trend_chart_height = 190
+    # Give the chart cards more visual weight while keeping each Plotly canvas
+    # fixed-size. The parent cards remain column-sized (no forced CSS widths),
+    # so they cannot spill into adjacent columns as the viewport changes.
+    trend_columns = st.columns(2, gap="large")
+    trend_chart_width = 350
+    trend_chart_height = 220
     for chart_index, (field, chart_title, color) in enumerate(trend_specs):
         series = pd.to_numeric(trend[field], errors="coerce")
         with trend_columns[chart_index % 2]:
@@ -7586,26 +7580,26 @@ def render_research_shareholding(symbol: str) -> None:
                     hovertemplate="%{x}<br>Holding: %{y:.2f}%<extra></extra>",
                 ))
                 trend_figure.update_layout(
-                    title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=10)),
+                    title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=12)),
                     width=trend_chart_width,
                     height=trend_chart_height,
                     autosize=False,
                     showlegend=False,
-                    margin=dict(l=8, r=6, t=32, b=34),
+                    margin=dict(l=12, r=10, t=36, b=38),
                     bargap=0.28,
                 )
                 trend_figure.update_xaxes(
                     title_text="Quarter",
                     tickangle=-28,
-                    tickfont=dict(size=7),
-                    title_font=dict(size=8),
+                    tickfont=dict(size=9),
+                    title_font=dict(size=10),
                     automargin=True,
                 )
                 trend_figure.update_yaxes(
                     title_text="Holding (%)",
                     ticksuffix="%",
-                    tickfont=dict(size=7),
-                    title_font=dict(size=8),
+                    tickfont=dict(size=9),
+                    title_font=dict(size=10),
                     rangemode="tozero",
                     automargin=True,
                 )
@@ -7615,10 +7609,15 @@ def render_research_shareholding(symbol: str) -> None:
                     fixed_dimensions=True,
                     config={"displayModeBar": False},
                 )
-                st.caption(
-                    _shareholding_trend_summary(
-                        trend[field], trend["as_on"], chart_title.replace(" (%)", "")
-                    )
+                trend_summary = _shareholding_trend_summary(
+                    trend[field], trend["as_on"], chart_title.replace(" (%)", "")
+                )
+                st.markdown(
+                    "<div style='min-height:34px;max-width:100%;white-space:normal;"
+                    "overflow-wrap:anywhere;line-height:1.35;font-size:11px;"
+                    "color:var(--text-color);opacity:.78;padding:3px 2px 0;'>"
+                    f"{html_escape(trend_summary)}</div>",
+                    unsafe_allow_html=True,
                 )
 
     st.markdown("#### Filing history")
