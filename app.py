@@ -7560,7 +7560,7 @@ def render_research_shareholding(symbol: str) -> None:
     # so they cannot spill into adjacent columns as the viewport changes.
     trend_columns = st.columns(2, gap="large")
     trend_chart_width = 350
-    trend_chart_height = 220
+    trend_chart_height = 440
     for chart_index, (field, chart_title, color) in enumerate(trend_specs):
         series = pd.to_numeric(trend[field], errors="coerce")
         with trend_columns[chart_index % 2]:
