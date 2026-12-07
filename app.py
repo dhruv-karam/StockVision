@@ -1971,6 +1971,12 @@ input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
 .sv-sentiment.neutral {{color:#bac5d2;background:rgba(145,160,180,.12);border-color:rgba(145,160,180,.24);}}
 .sv-sentiment.negative {{color:#f28b98;background:rgba(239,119,125,.13);border-color:rgba(239,119,125,.28);}}
 .sv-financial-chart-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:8px 10px 2px;min-height:350px;}}
+.st-key-sv_shareholding_trend_card_0,
+.st-key-sv_shareholding_trend_card_1,
+.st-key-sv_shareholding_trend_card_2 {{
+  box-sizing:border-box!important;width:400px!important;min-width:400px!important;
+  max-width:400px!important;flex:0 0 400px!important;overflow:visible!important;
+}}
 .sv-under-development {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:14px;padding:26px 24px;text-align:center;max-width:680px;margin:22px auto;}}
 .sv-under-development .title {{font-size:1.05rem;font-weight:850;color:var(--sv-text);}}
 .sv-under-development .note {{font-size:.78rem;color:var(--sv-muted);margin-top:7px;}}
@@ -5826,10 +5832,13 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
     else:
         chart_key = f"sv_chart_{versioned_identity}_{_CHART_RENDER_INDEX}"
 
+    fixed_dimensions = bool(kwargs.pop("fixed_dimensions", False))
     config = dict(kwargs.pop("config", {}) or {})
     config.update({
         "scrollZoom": False,
-        "responsive": True,
+        # Fixed-size cards must not be resized by Plotly when the browser
+        # viewport changes. All other charts retain their responsive behavior.
+        "responsive": not fixed_dimensions,
         "displaylogo": False,
         "doubleClick": False,
     })
@@ -5851,9 +5860,15 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
     height = getattr(fig.layout, "height", None) or 420
     # No drag-mode: pointer drags cannot create selection rectangles, pan the
     # plot, or zoom into a box. Normal browser/page scrolling is unaffected.
+    fixed_width = kwargs.get("width") if fixed_dimensions else None
+    if fixed_dimensions:
+        if not isinstance(fixed_width, (int, float)):
+            fixed_width = getattr(fig.layout, "width", None) or 380
+        fixed_width = int(fixed_width)
     fig.update_layout(
         height=int(height),
-        autosize=True,
+        width=fixed_width if fixed_dimensions else getattr(fig.layout, "width", None),
+        autosize=not fixed_dimensions,
         dragmode=False,
         selections=[],
         selectionrevision=f"sv_no_selection_{versioned_identity}",
@@ -5864,7 +5879,10 @@ def render_chart(fig: go.Figure, *args: Any, **kwargs: Any) -> Any:
             axis = fig.layout[axis_name]
             if axis.type == "date" and axis.range is None:
                 axis.autorange = True
-    kwargs.setdefault("width", "stretch")
+    if fixed_dimensions:
+        kwargs["width"] = fixed_width
+    else:
+        kwargs.setdefault("width", "stretch")
     return st.plotly_chart(fig, *args, key=chart_key, config=config, **kwargs)
 
 
@@ -7552,11 +7570,12 @@ def render_research_shareholding(symbol: str) -> None:
     # Keep each trend plot in a compact, equal-sized card. Two columns preserve
     # readable quarter labels on desktop; Streamlit stacks the cards on mobile.
     trend_columns = st.columns(2, gap="small")
+    trend_chart_width = 380
     trend_chart_height = 230
     for chart_index, (field, chart_title, color) in enumerate(trend_specs):
         series = pd.to_numeric(trend[field], errors="coerce")
         with trend_columns[chart_index % 2]:
-            with st.container(border=True):
+            with st.container(border=True, key=f"sv_shareholding_trend_card_{chart_index}"):
                 if not series.notna().any():
                     st.markdown(f"**{chart_title}**")
                     st.caption("Not available in the retrieved quarterly filings.")
@@ -7573,7 +7592,9 @@ def render_research_shareholding(symbol: str) -> None:
                 ))
                 trend_figure.update_layout(
                     title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=11)),
+                    width=trend_chart_width,
                     height=trend_chart_height,
+                    autosize=False,
                     showlegend=False,
                     margin=dict(l=10, r=8, t=38, b=38),
                     bargap=0.28,
@@ -7595,7 +7616,8 @@ def render_research_shareholding(symbol: str) -> None:
                 )
                 render_chart(
                     chart_layout(trend_figure, trend_chart_height, legend=False),
-                    width="stretch",
+                    width=trend_chart_width,
+                    fixed_dimensions=True,
                     config={"displayModeBar": False},
                 )
                 st.caption(
