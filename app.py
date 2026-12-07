@@ -7559,8 +7559,10 @@ def render_research_shareholding(symbol: str) -> None:
     # fixed-size. The parent cards remain column-sized (no forced CSS widths),
     # so they cannot spill into adjacent columns as the viewport changes.
     trend_columns = st.columns(2, gap="large")
-    trend_chart_width = 350
-    trend_chart_height = 440
+    # Match the Financials chart-card behaviour: the card and Plotly canvas
+    # stretch to the available column width, while the chart height stays fixed.
+    # 330 px is 25% shorter than the previous 440 px setting.
+    trend_chart_height = 330
     for chart_index, (field, chart_title, color) in enumerate(trend_specs):
         series = pd.to_numeric(trend[field], errors="coerce")
         with trend_columns[chart_index % 2]:
@@ -7581,9 +7583,8 @@ def render_research_shareholding(symbol: str) -> None:
                 ))
                 trend_figure.update_layout(
                     title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=12)),
-                    width=trend_chart_width,
                     height=trend_chart_height,
-                    autosize=False,
+                    autosize=True,
                     showlegend=False,
                     margin=dict(l=12, r=10, t=36, b=38),
                     bargap=0.28,
@@ -7605,8 +7606,7 @@ def render_research_shareholding(symbol: str) -> None:
                 )
                 render_chart(
                     chart_layout(trend_figure, trend_chart_height, legend=False),
-                    width=trend_chart_width,
-                    fixed_dimensions=True,
+                    width="stretch",
                     config={"displayModeBar": False},
                 )
                 trend_summary = _shareholding_trend_summary(
