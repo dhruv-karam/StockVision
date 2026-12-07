@@ -3124,7 +3124,7 @@ def _history_from_yfinance_download(symbol: str, period: str, interval: str) -> 
     try:
         downloaded = yf.download(
             tickers=[str(symbol)], period=period, interval=interval,
-            auto_adjust=True, actions=False, progress=False, threads=False,
+            auto_adjust=False, actions=False, progress=False, threads=False,
             group_by="column", timeout=25,
         )
         if downloaded is None or downloaded.empty:
@@ -3165,7 +3165,7 @@ def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.Dat
         frame = yf.Ticker(symbol).history(
             period=period,
             interval=interval,
-            auto_adjust=True,
+            auto_adjust=False,
             actions=False,
         )
         cleaned = clean_ohlcv_frame(frame)
