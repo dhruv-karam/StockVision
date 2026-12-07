@@ -1,6 +1,5 @@
 """
-STOCKVISION AI
-Fundamental Analysis Engine
+STOCKVISION AI — Fundamental Analysis Engine
 
 Features:
 - Company fundamental snapshots
@@ -132,9 +131,7 @@ def _first_valid(
     mapping: dict[str, Any],
     keys: list[str],
 ) -> float:
-    """
-    Return the first valid value from a mapping.
-    """
+    """Return the first valid value from a mapping."""
 
     for key in keys:
 
@@ -155,9 +152,7 @@ def _safe_divide(
     numerator: Any,
     denominator: Any,
 ) -> float:
-    """
-    Divide two values safely.
-    """
+    """Divide two values safely."""
 
     n = _number(numerator)
     d = _number(denominator)
@@ -175,9 +170,7 @@ def _percentage(
     numerator: Any,
     denominator: Any,
 ) -> float:
-    """
-    Return a percentage ratio.
-    """
+    """Return a percentage ratio."""
 
     value = _safe_divide(
         numerator,
@@ -193,9 +186,7 @@ def _percentage(
 def _clean_mapping(
     mapping: Any,
 ) -> dict[str, Any]:
-    """
-    Normalize a provider dictionary.
-    """
+    """Normalize a provider dictionary."""
 
     if mapping is None:
         return {}
@@ -275,19 +266,13 @@ def _statement_series(
     """
 
     if statement is None:
-        return pd.Series(
-            dtype=float
-        )
+        return pd.Series(dtype=float)
 
     if not isinstance(statement, pd.DataFrame):
-        return pd.Series(
-            dtype=float
-        )
+        return pd.Series(dtype=float)
 
     if statement.empty:
-        return pd.Series(
-            dtype=float
-        )
+        return pd.Series(dtype=float)
 
     normalized_index = {
         str(index).strip().lower(): index
@@ -305,9 +290,7 @@ def _statement_series(
             break
 
     if matched_index is None:
-        return pd.Series(
-            dtype=float
-        )
+        return pd.Series(dtype=float)
 
     row = statement.loc[
         matched_index
@@ -344,9 +327,7 @@ def _statement_series(
 def extract_income_statement(
     income: pd.DataFrame | None,
 ) -> dict[str, float]:
-    """
-    Extract important income-statement line items.
-    """
+    """Extract important income-statement line items."""
 
     revenue = _latest_statement_value(
         income,
@@ -433,9 +414,7 @@ def extract_income_statement(
 def extract_balance_sheet(
     balance: pd.DataFrame | None,
 ) -> dict[str, float]:
-    """
-    Extract important balance-sheet line items.
-    """
+    """Extract important balance-sheet line items."""
 
     total_assets = _latest_statement_value(
         balance,
@@ -521,9 +500,7 @@ def extract_balance_sheet(
 def extract_cash_flow(
     cashflow: pd.DataFrame | None,
 ) -> dict[str, float]:
-    """
-    Extract important cash-flow statement line items.
-    """
+    """Extract important cash-flow statement line items."""
 
     operating_cash_flow = _latest_statement_value(
         cashflow,
@@ -577,9 +554,7 @@ def profitability_ratios(
     balance_data: dict[str, float],
     info: dict[str, Any],
 ) -> dict[str, float]:
-    """
-    Calculate profitability ratios.
-    """
+    """Calculate profitability ratios."""
 
     revenue = income_data.get(
         "revenue",
@@ -692,9 +667,7 @@ def profitability_ratios(
 def valuation_ratios(
     info: dict[str, Any],
 ) -> dict[str, float]:
-    """
-    Extract provider-reported valuation ratios.
-    """
+    """Extract provider-reported valuation ratios."""
 
     return {
         "pe": _first_valid(
@@ -756,9 +729,7 @@ def balance_sheet_ratios(
     income_data: dict[str, float],
     info: dict[str, Any],
 ) -> dict[str, float]:
-    """
-    Calculate leverage and liquidity ratios.
-    """
+    """Calculate leverage and liquidity ratios."""
 
     debt = balance_data.get(
         "total_debt",
@@ -859,9 +830,7 @@ def cash_flow_ratios(
     cashflow_data: dict[str, float],
     income_data: dict[str, float],
 ) -> dict[str, float]:
-    """
-    Calculate cash-flow measures.
-    """
+    """Calculate cash-flow measures."""
 
     operating_cash_flow = cashflow_data.get(
         "operating_cash_flow",
@@ -927,16 +896,6 @@ def financial_health_score(
 
     The score is not a credit rating, investment recommendation,
     or prediction of future returns.
-
-    Checks:
-        Positive ROE
-        Positive ROA
-        Positive operating margin
-        Positive net margin
-        Debt-to-equity below 1
-        Current ratio above 1
-        Positive free cash flow
-        Positive operating cash flow
     """
 
     if not isinstance(fundamentals, dict):
@@ -944,82 +903,50 @@ def financial_health_score(
 
     checks = {
         "Positive ROE": (
-            _number(
-                fundamentals.get("roe")
-            ) > 0
-            if np.isfinite(
-                _number(fundamentals.get("roe"))
-            )
+            _number(fundamentals.get("roe")) > 0
+            if np.isfinite(_number(fundamentals.get("roe")))
             else None
         ),
 
         "Positive ROA": (
-            _number(
-                fundamentals.get("roa")
-            ) > 0
-            if np.isfinite(
-                _number(fundamentals.get("roa"))
-            )
+            _number(fundamentals.get("roa")) > 0
+            if np.isfinite(_number(fundamentals.get("roa")))
             else None
         ),
 
         "Positive operating margin": (
-            _number(
-                fundamentals.get("operating_margin")
-            ) > 0
-            if np.isfinite(
-                _number(fundamentals.get("operating_margin"))
-            )
+            _number(fundamentals.get("operating_margin")) > 0
+            if np.isfinite(_number(fundamentals.get("operating_margin")))
             else None
         ),
 
         "Positive net margin": (
-            _number(
-                fundamentals.get("net_margin")
-            ) > 0
-            if np.isfinite(
-                _number(fundamentals.get("net_margin"))
-            )
+            _number(fundamentals.get("net_margin")) > 0
+            if np.isfinite(_number(fundamentals.get("net_margin")))
             else None
         ),
 
         "Debt-to-equity below 1": (
-            _number(
-                fundamentals.get("debt_to_equity")
-            ) < 1
-            if np.isfinite(
-                _number(fundamentals.get("debt_to_equity"))
-            )
+            _number(fundamentals.get("debt_to_equity")) < 1
+            if np.isfinite(_number(fundamentals.get("debt_to_equity")))
             else None
         ),
 
         "Current ratio above 1": (
-            _number(
-                fundamentals.get("current_ratio")
-            ) > 1
-            if np.isfinite(
-                _number(fundamentals.get("current_ratio"))
-            )
+            _number(fundamentals.get("current_ratio")) > 1
+            if np.isfinite(_number(fundamentals.get("current_ratio")))
             else None
         ),
 
         "Positive free cash flow": (
-            _number(
-                fundamentals.get("free_cash_flow")
-            ) > 0
-            if np.isfinite(
-                _number(fundamentals.get("free_cash_flow"))
-            )
+            _number(fundamentals.get("free_cash_flow")) > 0
+            if np.isfinite(_number(fundamentals.get("free_cash_flow")))
             else None
         ),
 
         "Positive operating cash flow": (
-            _number(
-                fundamentals.get("operating_cash_flow")
-            ) > 0
-            if np.isfinite(
-                _number(fundamentals.get("operating_cash_flow"))
-            )
+            _number(fundamentals.get("operating_cash_flow")) > 0
+            if np.isfinite(_number(fundamentals.get("operating_cash_flow")))
             else None
         ),
     }
@@ -1036,13 +963,8 @@ def financial_health_score(
         if value
     }
 
-    available_count = len(
-        available
-    )
-
-    passed_count = len(
-        passed
-    )
+    available_count = len(available)
+    passed_count = len(passed)
 
     score = (
         passed_count / available_count * 100
@@ -1145,13 +1067,8 @@ def statement_growth(
     if not isinstance(statements, dict):
         statements = {}
 
-    income = statements.get(
-        "income"
-    )
-
-    cashflow = statements.get(
-        "cashflow"
-    )
+    income = statements.get("income")
+    cashflow = statements.get("cashflow")
 
     revenue_series = _statement_series(
         income,
@@ -1233,9 +1150,7 @@ def fundamentals_snapshot(
     Missing information is represented as NaN.
     """
 
-    company = _clean_mapping(
-        info
-    )
+    company = _clean_mapping(info)
 
     statement_data = (
         statements
@@ -1243,17 +1158,9 @@ def fundamentals_snapshot(
         else {}
     )
 
-    income_frame = statement_data.get(
-        "income"
-    )
-
-    balance_frame = statement_data.get(
-        "balance"
-    )
-
-    cashflow_frame = statement_data.get(
-        "cashflow"
-    )
+    income_frame = statement_data.get("income")
+    balance_frame = statement_data.get("balance")
+    cashflow_frame = statement_data.get("cashflow")
 
     income = extract_income_statement(
         income_frame
@@ -1296,7 +1203,6 @@ def fundamentals_snapshot(
     if np.isfinite(roce):
         roce *= 100
 
-    # Combine the normalized output.
     result = {
         "symbol": company.get(
             "symbol",
@@ -1449,16 +1355,11 @@ def fundamentals_snapshot(
         numeric_fields
     )
 
-    health = financial_health_score(
-        result
-    )
+    health = financial_health_score(result)
 
     result["health_score"] = health["score"]
-
     result["health_category"] = health["category"]
-
     result["health_passed_checks"] = health["passed_checks"]
-
     result["health_available_checks"] = health["available_checks"]
 
     return result
@@ -1591,9 +1492,7 @@ def peer_table(
 # ============================================================
 
 def ratio_explanations() -> dict[str, str]:
-    """
-    Return explanations for fundamental ratios.
-    """
+    """Return explanations for fundamental ratios."""
 
     return RATIO_EXPLANATIONS.copy()
 
@@ -1609,9 +1508,7 @@ def ratio_interpretation(
     Industry-specific thresholds are not assumed.
     """
 
-    number = _number(
-        value
-    )
+    number = _number(value)
 
     if not np.isfinite(number):
         return "Unavailable"
@@ -1689,9 +1586,7 @@ def ratio_interpretation(
 def fundamental_data_quality(
     fundamentals: dict[str, Any],
 ) -> dict[str, Any]:
-    """
-    Assess the completeness of a fundamental snapshot.
-    """
+    """Assess the completeness of a fundamental snapshot."""
 
     fields = [
         "market_cap",
@@ -1708,7 +1603,6 @@ def fundamental_data_quality(
     ]
 
     available = []
-
     missing = []
 
     for field in fields:
@@ -1747,9 +1641,7 @@ def fundamental_data_quality(
 def fundamental_summary(
     fundamentals: dict[str, Any],
 ) -> dict[str, Any]:
-    """
-    Create a concise company-fundamentals summary.
-    """
+    """Create a concise company-fundamentals summary."""
 
     if not isinstance(fundamentals, dict):
         return {
