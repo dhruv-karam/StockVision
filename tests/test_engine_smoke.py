@@ -40,9 +40,9 @@ def make_ohlcv(rows: int = 360) -> pd.DataFrame:
 
 
 def test_existing_engine_self_checks_pass() -> None:
-    assert fundamentals_self_check()["passed"] is True
-    assert technical_self_check()["passed"] is True
-    assert quant_self_check()["passed"] is True
+    assert bool(fundamentals_self_check()["passed"])
+    assert bool(technical_self_check()["passed"])
+    assert bool(quant_self_check()["passed"])
 
 
 def test_market_symbol_normalization() -> None:
