@@ -2783,7 +2783,7 @@ def get_bulk_heatmap_closes(
     try:
         download_args: dict[str, Any] = {
             "tickers": list(symbols), "interval": interval,
-            "auto_adjust": True, "actions": False, "group_by": "ticker",
+            "auto_adjust": False, "actions": False, "group_by": "ticker",
             "threads": True, "progress": False, "timeout": 50,
         }
         if start_date and end_date:
