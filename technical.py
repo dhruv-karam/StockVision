@@ -1,13 +1,12 @@
 """
-STOCKVISION AI
-Technical Analysis Engine
+STOCKVISION AI — Technical Analysis Engine
 
 Provides:
-- Moving averages: SMA and EMA
-- Momentum indicators: RSI, MACD, ROC
-- Volatility indicators: Bollinger Bands, ATR
-- Trend indicators: ADX, +DI, -DI
-- Volume indicators: OBV, rolling VWAP
+- Moving averages: SMA, EMA and WMA
+- Momentum indicators: RSI, MACD and ROC
+- Volatility indicators: Bollinger Bands and ATR
+- Trend indicators: ADX, +DI and -DI
+- Volume indicators: OBV, VWAP and volume ratio
 - Stochastic oscillator
 - Donchian channels
 - Candlestick pattern recognition
@@ -62,15 +61,7 @@ DEFAULT_WINDOWS = {
 # ============================================================
 
 def validate_ohlcv(frame: pd.DataFrame) -> pd.DataFrame:
-    """
-    Validate and normalize an OHLCV DataFrame.
-
-    Returns a copy containing numeric OHLCV columns.
-
-    Raises:
-        TypeError: If input is not a DataFrame.
-        ValueError: If required columns are missing.
-    """
+    """Validate and normalize an OHLCV DataFrame."""
 
     if not isinstance(frame, pd.DataFrame):
         raise TypeError("Expected a pandas DataFrame.")
@@ -117,18 +108,14 @@ def validate_ohlcv(frame: pd.DataFrame) -> pd.DataFrame:
         & (data["Low"] > 0)
     ]
 
-    data = data.sort_index()
-
-    return data
+    return data.sort_index()
 
 
 def _series(
     frame: pd.DataFrame,
     name: str,
 ) -> pd.Series:
-    """
-    Retrieve a numeric OHLCV series.
-    """
+    """Retrieve a numeric OHLCV series."""
 
     if name not in frame.columns:
         raise ValueError(
@@ -142,9 +129,7 @@ def _series(
 
 
 def _safe_float(value: Any) -> float:
-    """
-    Convert a value to float safely.
-    """
+    """Convert a value to float safely."""
 
     try:
         result = float(value)
@@ -166,9 +151,7 @@ def sma(
     close: pd.Series,
     window: int,
 ) -> pd.Series:
-    """
-    Simple Moving Average.
-    """
+    """Simple Moving Average."""
 
     if window <= 0:
         raise ValueError(
@@ -185,9 +168,7 @@ def ema(
     close: pd.Series,
     window: int,
 ) -> pd.Series:
-    """
-    Exponential Moving Average.
-    """
+    """Exponential Moving Average."""
 
     if window <= 0:
         raise ValueError(
@@ -205,9 +186,7 @@ def weighted_moving_average(
     close: pd.Series,
     window: int = 20,
 ) -> pd.Series:
-    """
-    Linear Weighted Moving Average.
-    """
+    """Linear Weighted Moving Average."""
 
     if window <= 0:
         raise ValueError(
@@ -237,9 +216,7 @@ def weighted_moving_average(
 def moving_average_state(
     frame: pd.DataFrame,
 ) -> dict[str, Any]:
-    """
-    Describe the latest moving-average structure.
-    """
+    """Describe the latest moving-average structure."""
 
     if frame.empty:
         return {
@@ -252,7 +229,9 @@ def moving_average_state(
     data = enrich(frame)
     last = data.iloc[-1]
 
-    close = _safe_float(last.get("Close"))
+    close = _safe_float(
+        last.get("Close")
+    )
 
     comparisons = {}
 
@@ -300,11 +279,8 @@ def rsi(
     """
     Wilder-style Relative Strength Index.
 
-    RSI interpretation:
-        Above 70: traditionally considered overbought.
-        Below 30: traditionally considered oversold.
-
-    These are reference levels, not trading guarantees.
+    Above 70: traditionally considered overbought.
+    Below 30: traditionally considered oversold.
     """
 
     if window <= 0:
@@ -371,9 +347,7 @@ def rsi(
 def rsi_interpretation(
     value: float,
 ) -> str:
-    """
-    Interpret a numerical RSI value.
-    """
+    """Interpret a numerical RSI value."""
 
     if not np.isfinite(value):
         return "Unavailable"
@@ -440,9 +414,7 @@ def macd(
         min_periods=signal,
     ).mean()
 
-    histogram = (
-        macd_line - signal_line
-    )
+    histogram = macd_line - signal_line
 
     return (
         macd_line,
@@ -456,9 +428,7 @@ def macd_interpretation(
     signal_value: float,
     histogram_value: float,
 ) -> str:
-    """
-    Interpret current MACD configuration.
-    """
+    """Interpret current MACD configuration."""
 
     if not all(
         np.isfinite(value)
@@ -493,11 +463,7 @@ def bollinger(
     close: pd.Series,
     window: int = 20,
     deviations: float = 2.0,
-) -> tuple[
-    pd.Series,
-    pd.Series,
-    pd.Series,
-]:
+) -> tuple[pd.Series, pd.Series, pd.Series]:
     """
     Bollinger Bands.
 
@@ -540,9 +506,7 @@ def bollinger_width(
     middle: pd.Series,
     lower: pd.Series,
 ) -> pd.Series:
-    """
-    Bollinger Band width as a percentage of middle band.
-    """
+    """Bollinger Band width as a percentage of middle band."""
 
     return (
         (upper - lower)
@@ -557,24 +521,11 @@ def bollinger_width(
 def true_range(
     frame: pd.DataFrame,
 ) -> pd.Series:
-    """
-    Calculate True Range.
-    """
+    """Calculate True Range."""
 
-    high = _series(
-        frame,
-        "High",
-    )
-
-    low = _series(
-        frame,
-        "Low",
-    )
-
-    close = _series(
-        frame,
-        "Close",
-    )
+    high = _series(frame, "High")
+    low = _series(frame, "Low")
+    close = _series(frame, "Close")
 
     previous_close = close.shift(1)
 
@@ -587,27 +538,21 @@ def true_range(
         axis=1,
     )
 
-    return ranges.max(
-        axis=1,
-    )
+    return ranges.max(axis=1)
 
 
 def atr(
     frame: pd.DataFrame,
     window: int = 14,
 ) -> pd.Series:
-    """
-    Average True Range using a rolling mean.
-    """
+    """Average True Range using a rolling mean."""
 
     if window <= 0:
         raise ValueError(
             "ATR window must be positive."
         )
 
-    return true_range(
-        frame
-    ).rolling(
+    return true_range(frame).rolling(
         window,
         min_periods=window,
     ).mean()
@@ -617,19 +562,14 @@ def atr_percentage(
     frame: pd.DataFrame,
     window: int = 14,
 ) -> pd.Series:
-    """
-    ATR expressed as a percentage of closing price.
-    """
+    """ATR expressed as a percentage of closing price."""
 
     average_true_range = atr(
         frame,
         window,
     )
 
-    close = _series(
-        frame,
-        "Close",
-    )
+    close = _series(frame, "Close")
 
     return (
         average_true_range
@@ -664,10 +604,7 @@ def rolling_vwap(
     denominator = volume.rolling(
         window,
         min_periods=window,
-    ).sum().replace(
-        0,
-        np.nan,
-    )
+    ).sum().replace(0, np.nan)
 
     numerator = (
         typical_price * volume
@@ -686,7 +623,7 @@ def session_vwap(
     Session VWAP when the input is intraday data.
 
     Session boundaries are derived from the index date.
-    For daily data this naturally behaves as a one-row
+    For daily data, this naturally behaves as a one-row
     session and is not useful as a daily trend indicator.
     """
 
@@ -700,16 +637,12 @@ def session_vwap(
     ) / 3
 
     date_key = pd.Index(
-        pd.to_datetime(
-            frame.index
-        ).date
+        pd.to_datetime(frame.index).date
     )
 
     temporary = pd.DataFrame(
         {
-            "weighted_price": (
-                typical_price * volume
-            ),
+            "weighted_price": typical_price * volume,
             "volume": volume,
         },
         index=frame.index,
@@ -740,19 +673,10 @@ def session_vwap(
 def obv(
     frame: pd.DataFrame,
 ) -> pd.Series:
-    """
-    On Balance Volume.
-    """
+    """On Balance Volume."""
 
-    close = _series(
-        frame,
-        "Close",
-    )
-
-    volume = _series(
-        frame,
-        "Volume",
-    )
+    close = _series(frame, "Close")
+    volume = _series(frame, "Volume")
 
     direction = np.sign(
         close.diff()
@@ -767,14 +691,9 @@ def volume_sma(
     frame: pd.DataFrame,
     window: int = 20,
 ) -> pd.Series:
-    """
-    Average traded volume.
-    """
+    """Average traded volume."""
 
-    volume = _series(
-        frame,
-        "Volume",
-    )
+    volume = _series(frame, "Volume")
 
     return volume.rolling(
         window,
@@ -786,14 +705,9 @@ def volume_ratio(
     frame: pd.DataFrame,
     window: int = 20,
 ) -> pd.Series:
-    """
-    Current volume divided by average volume.
-    """
+    """Current volume divided by average volume."""
 
-    volume = _series(
-        frame,
-        "Volume",
-    )
+    volume = _series(frame, "Volume")
 
     average_volume = volume_sma(
         frame,
@@ -814,13 +728,8 @@ def stochastic(
     frame: pd.DataFrame,
     window: int = 14,
     smooth: int = 3,
-) -> tuple[
-    pd.Series,
-    pd.Series,
-]:
-    """
-    Stochastic %K and %D.
-    """
+) -> tuple[pd.Series, pd.Series]:
+    """Stochastic %K and %D."""
 
     lowest_low = _series(
         frame,
@@ -838,17 +747,11 @@ def stochastic(
         min_periods=window,
     ).max()
 
-    close = _series(
-        frame,
-        "Close",
-    )
+    close = _series(frame, "Close")
 
     denominator = (
         highest_high - lowest_low
-    ).replace(
-        0,
-        np.nan,
-    )
+    ).replace(0, np.nan)
 
     percent_k = (
         100
@@ -861,10 +764,7 @@ def stochastic(
         min_periods=smooth,
     ).mean()
 
-    return (
-        percent_k,
-        percent_d,
-    )
+    return percent_k, percent_d
 
 
 # ============================================================
@@ -874,11 +774,7 @@ def stochastic(
 def adx(
     frame: pd.DataFrame,
     window: int = 14,
-) -> tuple[
-    pd.Series,
-    pd.Series,
-    pd.Series,
-]:
+) -> tuple[pd.Series, pd.Series, pd.Series]:
     """
     Average Directional Index.
 
@@ -888,18 +784,10 @@ def adx(
         Negative Directional Indicator
     """
 
-    high = _series(
-        frame,
-        "High",
-    )
-
-    low = _series(
-        frame,
-        "Low",
-    )
+    high = _series(frame, "High")
+    low = _series(frame, "Low")
 
     upward_move = high.diff()
-
     downward_move = -low.diff()
 
     positive_dm = upward_move.where(
@@ -914,9 +802,7 @@ def adx(
         0.0,
     )
 
-    tr = true_range(
-        frame
-    )
+    tr = true_range(frame)
 
     smoothed_tr = tr.ewm(
         alpha=1 / window,
@@ -950,10 +836,7 @@ def adx(
 
     denominator = (
         positive_di + negative_di
-    ).replace(
-        0,
-        np.nan,
-    )
+    ).replace(0, np.nan)
 
     dx = (
         100
@@ -981,24 +864,11 @@ def adx(
 def donchian_channels(
     frame: pd.DataFrame,
     window: int = 20,
-) -> tuple[
-    pd.Series,
-    pd.Series,
-    pd.Series,
-]:
-    """
-    Donchian upper, middle and lower channels.
-    """
+) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Donchian upper, middle and lower channels."""
 
-    high = _series(
-        frame,
-        "High",
-    )
-
-    low = _series(
-        frame,
-        "Low",
-    )
+    high = _series(frame, "High")
+    low = _series(frame, "Low")
 
     upper = high.rolling(
         window,
@@ -1010,15 +880,9 @@ def donchian_channels(
         min_periods=window,
     ).min()
 
-    middle = (
-        upper + lower
-    ) / 2
+    middle = (upper + lower) / 2
 
-    return (
-        upper,
-        middle,
-        lower,
-    )
+    return upper, middle, lower
 
 
 # ============================================================
@@ -1029,16 +893,11 @@ def rate_of_change(
     close: pd.Series,
     window: int = 10,
 ) -> pd.Series:
-    """
-    Percentage rate of change.
-    """
+    """Percentage rate of change."""
 
     previous = close.shift(
         window,
-    ).replace(
-        0,
-        np.nan,
-    )
+    ).replace(0, np.nan)
 
     return (
         close / previous - 1
@@ -1055,45 +914,7 @@ def enrich(
     """
     Add technical indicators to an OHLCV DataFrame.
 
-    The original OHLCV fields remain unchanged.
-
-    The returned DataFrame includes:
-        SMA_20
-        SMA_50
-        SMA_100
-        SMA_200
-        EMA_9
-        EMA_21
-        EMA_50
-        WMA_20
-        RSI_14
-        MACD
-        MACD_SIGNAL
-        MACD_HIST
-        BB_UPPER
-        BB_MIDDLE
-        BB_LOWER
-        BB_WIDTH
-        ATR_14
-        ATR_PERCENT
-        VWAP_20
-        OBV
-        VOLUME_SMA_20
-        VOLUME_RATIO
-        STOCH_K
-        STOCH_D
-        ADX_14
-        PLUS_DI
-        MINUS_DI
-        DONCHIAN_UPPER
-        DONCHIAN_MIDDLE
-        DONCHIAN_LOWER
-        ROC_10
-        DAILY_RETURN
-        RETURN_5D
-        RETURN_21D
-        RETURN_63D
-        VOLATILITY_20D
+    Original OHLCV fields remain unchanged.
     """
 
     if frame is None:
@@ -1104,53 +925,22 @@ def enrich(
     if frame.empty:
         return frame.copy()
 
-    data = validate_ohlcv(
-        frame
-    )
+    data = validate_ohlcv(frame)
 
     if data.empty:
         return data
 
-    close = _series(
-        data,
-        "Close",
-    )
+    close = _series(data, "Close")
 
     # Moving averages
-    data["SMA_20"] = sma(
-        close,
-        20,
-    )
+    data["SMA_20"] = sma(close, 20)
+    data["SMA_50"] = sma(close, 50)
+    data["SMA_100"] = sma(close, 100)
+    data["SMA_200"] = sma(close, 200)
 
-    data["SMA_50"] = sma(
-        close,
-        50,
-    )
-
-    data["SMA_100"] = sma(
-        close,
-        100,
-    )
-
-    data["SMA_200"] = sma(
-        close,
-        200,
-    )
-
-    data["EMA_9"] = ema(
-        close,
-        9,
-    )
-
-    data["EMA_21"] = ema(
-        close,
-        21,
-    )
-
-    data["EMA_50"] = ema(
-        close,
-        50,
-    )
+    data["EMA_9"] = ema(close, 9)
+    data["EMA_21"] = ema(close, 21)
+    data["EMA_50"] = ema(close, 50)
 
     data["WMA_20"] = weighted_moving_average(
         close,
@@ -1168,18 +958,14 @@ def enrich(
         data["MACD"],
         data["MACD_SIGNAL"],
         data["MACD_HIST"],
-    ) = macd(
-        close,
-    )
+    ) = macd(close)
 
     # Bollinger Bands
     (
         data["BB_UPPER"],
         data["BB_MIDDLE"],
         data["BB_LOWER"],
-    ) = bollinger(
-        close,
-    )
+    ) = bollinger(close)
 
     data["BB_WIDTH"] = bollinger_width(
         data["BB_UPPER"],
@@ -1188,81 +974,41 @@ def enrich(
     )
 
     # Volatility
-    data["ATR_14"] = atr(
-        data,
-        14,
-    )
-
-    data["ATR_PERCENT"] = atr_percentage(
-        data,
-        14,
-    )
+    data["ATR_14"] = atr(data, 14)
+    data["ATR_PERCENT"] = atr_percentage(data, 14)
 
     # Volume
-    data["VWAP_20"] = rolling_vwap(
-        data,
-        20,
-    )
-
-    data["OBV"] = obv(
-        data,
-    )
-
-    data["VOLUME_SMA_20"] = volume_sma(
-        data,
-        20,
-    )
-
-    data["VOLUME_RATIO"] = volume_ratio(
-        data,
-        20,
-    )
+    data["VWAP_20"] = rolling_vwap(data, 20)
+    data["OBV"] = obv(data)
+    data["VOLUME_SMA_20"] = volume_sma(data, 20)
+    data["VOLUME_RATIO"] = volume_ratio(data, 20)
 
     # Stochastic
     (
         data["STOCH_K"],
         data["STOCH_D"],
-    ) = stochastic(
-        data,
-    )
+    ) = stochastic(data)
 
     # Trend strength
     (
         data["ADX_14"],
         data["PLUS_DI"],
         data["MINUS_DI"],
-    ) = adx(
-        data,
-    )
+    ) = adx(data)
 
     # Donchian channels
     (
         data["DONCHIAN_UPPER"],
         data["DONCHIAN_MIDDLE"],
         data["DONCHIAN_LOWER"],
-    ) = donchian_channels(
-        data,
-    )
+    ) = donchian_channels(data)
 
     # Momentum
-    data["ROC_10"] = rate_of_change(
-        close,
-        10,
-    )
-
+    data["ROC_10"] = rate_of_change(close, 10)
     data["DAILY_RETURN"] = close.pct_change()
-
-    data["RETURN_5D"] = close.pct_change(
-        5,
-    )
-
-    data["RETURN_21D"] = close.pct_change(
-        21,
-    )
-
-    data["RETURN_63D"] = close.pct_change(
-        63,
-    )
+    data["RETURN_5D"] = close.pct_change(5)
+    data["RETURN_21D"] = close.pct_change(21)
+    data["RETURN_63D"] = close.pct_change(63)
 
     data["VOLATILITY_20D"] = (
         data["DAILY_RETURN"]
@@ -1301,11 +1047,7 @@ def pivot_levels(
             "Lookback must be positive."
         )
 
-    data = validate_ohlcv(
-        frame
-    ).tail(
-        lookback
-    )
+    data = validate_ohlcv(frame).tail(lookback)
 
     if data.empty:
         return {}
@@ -1345,9 +1087,10 @@ def classic_pivots(
     if frame is None or frame.empty:
         return {}
 
-    data = validate_ohlcv(
-        frame
-    )
+    data = validate_ohlcv(frame)
+
+    if data.empty:
+        return {}
 
     last = data.iloc[-1]
 
@@ -1355,33 +1098,14 @@ def classic_pivots(
     low = float(last["Low"])
     close = float(last["Close"])
 
-    pivot = (
-        high + low + close
-    ) / 3
+    pivot = (high + low + close) / 3
 
-    r1 = (
-        2 * pivot - low
-    )
-
-    s1 = (
-        2 * pivot - high
-    )
-
-    r2 = (
-        pivot + high - low
-    )
-
-    s2 = (
-        pivot - high + low
-    )
-
-    r3 = (
-        high + 2 * (pivot - low)
-    )
-
-    s3 = (
-        low - 2 * (high - pivot)
-    )
+    r1 = 2 * pivot - low
+    s1 = 2 * pivot - high
+    r2 = pivot + high - low
+    s2 = pivot - high + low
+    r3 = high + 2 * (pivot - low)
+    s3 = low - 2 * (high - pivot)
 
     return {
         "pivot": pivot,
@@ -1398,10 +1122,7 @@ def swing_levels(
     frame: pd.DataFrame,
     left: int = 3,
     right: int = 3,
-) -> tuple[
-    pd.Series,
-    pd.Series,
-]:
+) -> tuple[pd.Series, pd.Series]:
     """
     Detect local swing highs and swing lows.
 
@@ -1410,10 +1131,7 @@ def swing_levels(
     """
 
     if frame is None or frame.empty:
-        empty = pd.Series(
-            dtype=float
-        )
-
+        empty = pd.Series(dtype=float)
         return empty, empty
 
     if left < 1 or right < 1:
@@ -1421,19 +1139,10 @@ def swing_levels(
             "Swing windows must be at least 1."
         )
 
-    high = _series(
-        frame,
-        "High",
-    )
+    high = _series(frame, "High")
+    low = _series(frame, "Low")
 
-    low = _series(
-        frame,
-        "Low",
-    )
-
-    total_window = (
-        left + right + 1
-    )
+    total_window = left + right + 1
 
     rolling_high = high.rolling(
         total_window,
@@ -1453,10 +1162,7 @@ def swing_levels(
         low == rolling_low
     ].dropna()
 
-    return (
-        swing_high,
-        swing_low,
-    )
+    return swing_high, swing_low
 
 
 # ============================================================
@@ -1468,8 +1174,6 @@ def candle_patterns(
 ) -> pd.DataFrame:
     """
     Recognize selected candlestick patterns.
-
-    Adds a PATTERN column to the returned DataFrame.
 
     Patterns:
         Bullish engulfing
@@ -1491,47 +1195,22 @@ def candle_patterns(
             "Input frame cannot be None."
         )
 
-    data = validate_ohlcv(
-        frame
-    )
+    data = validate_ohlcv(frame)
 
     if data.empty:
-        data["PATTERN"] = pd.Series(
-            dtype="object",
-        )
-
+        data["PATTERN"] = pd.Series(dtype="object")
         return data
 
-    opening = _series(
-        data,
-        "Open",
-    )
+    opening = _series(data, "Open")
+    high = _series(data, "High")
+    low = _series(data, "Low")
+    close = _series(data, "Close")
 
-    high = _series(
-        data,
-        "High",
-    )
-
-    low = _series(
-        data,
-        "Low",
-    )
-
-    close = _series(
-        data,
-        "Close",
-    )
-
-    body = (
-        close - opening
-    ).abs()
+    body = (close - opening).abs()
 
     candle_range = (
         high - low
-    ).replace(
-        0,
-        np.nan,
-    )
+    ).replace(0, np.nan)
 
     upper_shadow = (
         high
@@ -1549,31 +1228,21 @@ def candle_patterns(
         - low
     )
 
-    body_ratio = (
-        body / candle_range
-    )
+    body_ratio = body / candle_range
 
     previous_open = opening.shift(1)
     previous_close = close.shift(1)
-
     previous_high = high.shift(1)
     previous_low = low.shift(1)
 
     bullish = close > opening
     bearish = close < opening
 
-    previous_bullish = (
-        previous_close > previous_open
-    )
-
-    previous_bearish = (
-        previous_close < previous_open
-    )
+    previous_bullish = previous_close > previous_open
+    previous_bearish = previous_close < previous_open
 
     # Individual candle patterns
-    doji = (
-        body_ratio <= 0.10
-    )
+    doji = body_ratio <= 0.10
 
     hammer = (
         (lower_shadow >= 2 * body)
@@ -1658,25 +1327,10 @@ def candle_patterns(
     data["PATTERN"] = "None"
 
     # Assign weaker/simpler patterns first.
-    data.loc[
-        doji,
-        "PATTERN",
-    ] = "Doji"
-
-    data.loc[
-        hammer,
-        "PATTERN",
-    ] = "Hammer"
-
-    data.loc[
-        shooting_star,
-        "PATTERN",
-    ] = "Shooting star"
-
-    data.loc[
-        inside_bar,
-        "PATTERN",
-    ] = "Inside bar"
+    data.loc[doji, "PATTERN"] = "Doji"
+    data.loc[hammer, "PATTERN"] = "Hammer"
+    data.loc[shooting_star, "PATTERN"] = "Shooting star"
+    data.loc[inside_bar, "PATTERN"] = "Inside bar"
 
     data.loc[
         bullish_marubozu,
@@ -1747,38 +1401,23 @@ def breakout_state(
             "Breakout window must be positive."
         )
 
-    data = validate_ohlcv(
-        frame
-    )
+    data = validate_ohlcv(frame)
 
     if len(data) < window + 2:
         return {
             "state": "Insufficient history",
         }
 
-    close = float(
-        data["Close"].iloc[-1]
-    )
+    close = float(data["Close"].iloc[-1])
 
     prior = data.iloc[
         -(window + 1):-1
     ]
 
-    prior_high = float(
-        prior["High"].max()
-    )
-
-    prior_low = float(
-        prior["Low"].min()
-    )
-
-    average_volume = float(
-        prior["Volume"].mean()
-    )
-
-    current_volume = float(
-        data["Volume"].iloc[-1]
-    )
+    prior_high = float(prior["High"].max())
+    prior_low = float(prior["Low"].min())
+    average_volume = float(prior["Volume"].mean())
+    current_volume = float(data["Volume"].iloc[-1])
 
     if close > prior_high:
         state = "Upside breakout"
@@ -1825,33 +1464,13 @@ def trend_classification(
 
     latest = enriched.iloc[-1]
 
-    close = _safe_float(
-        latest.get("Close")
-    )
-
-    sma_20 = _safe_float(
-        latest.get("SMA_20")
-    )
-
-    sma_50 = _safe_float(
-        latest.get("SMA_50")
-    )
-
-    sma_200 = _safe_float(
-        latest.get("SMA_200")
-    )
-
-    adx_value = _safe_float(
-        latest.get("ADX_14")
-    )
-
-    positive_di = _safe_float(
-        latest.get("PLUS_DI")
-    )
-
-    negative_di = _safe_float(
-        latest.get("MINUS_DI")
-    )
+    close = _safe_float(latest.get("Close"))
+    sma_20 = _safe_float(latest.get("SMA_20"))
+    sma_50 = _safe_float(latest.get("SMA_50"))
+    sma_200 = _safe_float(latest.get("SMA_200"))
+    adx_value = _safe_float(latest.get("ADX_14"))
+    positive_di = _safe_float(latest.get("PLUS_DI"))
+    negative_di = _safe_float(latest.get("MINUS_DI"))
 
     bullish_checks = [
         np.isfinite(close)
@@ -1929,33 +1548,13 @@ def signal_summary(
 
     latest = enriched.iloc[-1]
 
-    close = _safe_float(
-        latest.get("Close")
-    )
-
-    sma_50 = _safe_float(
-        latest.get("SMA_50")
-    )
-
-    sma_200 = _safe_float(
-        latest.get("SMA_200")
-    )
-
-    macd_value = _safe_float(
-        latest.get("MACD")
-    )
-
-    macd_signal_value = _safe_float(
-        latest.get("MACD_SIGNAL")
-    )
-
-    rsi_value = _safe_float(
-        latest.get("RSI_14")
-    )
-
-    adx_value = _safe_float(
-        latest.get("ADX_14")
-    )
+    close = _safe_float(latest.get("Close"))
+    sma_50 = _safe_float(latest.get("SMA_50"))
+    sma_200 = _safe_float(latest.get("SMA_200"))
+    macd_value = _safe_float(latest.get("MACD"))
+    macd_signal_value = _safe_float(latest.get("MACD_SIGNAL"))
+    rsi_value = _safe_float(latest.get("RSI_14"))
+    adx_value = _safe_float(latest.get("ADX_14"))
 
     checks = {
         "Close above SMA50": (
@@ -2004,9 +1603,7 @@ def signal_summary(
         bias = "Weak"
 
     reasons = [
-        (
-            f"{'✓' if value else '–'} {name}"
-        )
+        f"{'✓' if value else '–'} {name}"
         for name, value in checks.items()
     ]
 
@@ -2026,11 +1623,7 @@ def signal_summary(
 def indicator_snapshot(
     enriched: pd.DataFrame,
 ) -> dict[str, float]:
-    """
-    Return the latest available indicator values.
-
-    Missing values are omitted.
-    """
+    """Return the latest available indicator values."""
 
     if enriched is None or enriched.empty:
         return {}
@@ -2070,13 +1663,10 @@ def indicator_snapshot(
     result = {}
 
     for key in keys:
-
         if key not in latest.index:
             continue
 
-        value = _safe_float(
-            latest[key]
-        )
+        value = _safe_float(latest[key])
 
         if np.isfinite(value):
             result[key] = value
@@ -2091,52 +1681,24 @@ def indicator_snapshot(
 def indicator_interpretations(
     enriched: pd.DataFrame,
 ) -> dict[str, str]:
-    """
-    Generate human-readable descriptions of key indicators.
-    """
+    """Generate human-readable descriptions of key indicators."""
 
     if enriched is None or enriched.empty:
         return {}
 
     latest = enriched.iloc[-1]
 
-    rsi_value = _safe_float(
-        latest.get("RSI_14")
-    )
-
-    macd_value = _safe_float(
-        latest.get("MACD")
-    )
-
-    macd_signal_value = _safe_float(
-        latest.get("MACD_SIGNAL")
-    )
-
-    histogram = _safe_float(
-        latest.get("MACD_HIST")
-    )
-
-    adx_value = _safe_float(
-        latest.get("ADX_14")
-    )
-
-    close = _safe_float(
-        latest.get("Close")
-    )
-
-    upper_band = _safe_float(
-        latest.get("BB_UPPER")
-    )
-
-    lower_band = _safe_float(
-        latest.get("BB_LOWER")
-    )
+    rsi_value = _safe_float(latest.get("RSI_14"))
+    macd_value = _safe_float(latest.get("MACD"))
+    macd_signal_value = _safe_float(latest.get("MACD_SIGNAL"))
+    histogram = _safe_float(latest.get("MACD_HIST"))
+    adx_value = _safe_float(latest.get("ADX_14"))
+    close = _safe_float(latest.get("Close"))
+    upper_band = _safe_float(latest.get("BB_UPPER"))
+    lower_band = _safe_float(latest.get("BB_LOWER"))
 
     interpretations = {
-        "RSI": rsi_interpretation(
-            rsi_value
-        ),
-
+        "RSI": rsi_interpretation(rsi_value),
         "MACD": macd_interpretation(
             macd_value,
             macd_signal_value,
@@ -2145,17 +1707,14 @@ def indicator_interpretations(
     }
 
     if np.isfinite(adx_value):
-
         if adx_value >= 25:
             interpretations["ADX"] = (
                 "Trend strength is relatively strong"
             )
-
         else:
             interpretations["ADX"] = (
                 "Trend strength is relatively weak"
             )
-
     else:
         interpretations["ADX"] = "Unavailable"
 
@@ -2199,7 +1758,7 @@ def technical_analysis_summary(
     """
     Generate a consolidated technical-analysis result.
 
-    This helper combines:
+    Combines:
         Indicator calculations
         Current signal summary
         Trend classification
@@ -2214,9 +1773,7 @@ def technical_analysis_summary(
             "message": "No historical market data available.",
         }
 
-    enriched = enrich(
-        frame
-    )
+    enriched = enrich(frame)
 
     if enriched.empty:
         return {
@@ -2226,31 +1783,15 @@ def technical_analysis_summary(
 
     return {
         "available": True,
-        "indicators": indicator_snapshot(
-            enriched
-        ),
-        "signals": signal_summary(
-            enriched
-        ),
-        "trend": trend_classification(
-            enriched
-        ),
-        "breakout": breakout_state(
-            frame
-        ),
-        "pivot_levels": pivot_levels(
-            frame
-        ),
-        "interpretations": indicator_interpretations(
-            enriched
-        ),
-        "candlestick_patterns": candle_patterns(
-            frame
-        ),
+        "indicators": indicator_snapshot(enriched),
+        "signals": signal_summary(enriched),
+        "trend": trend_classification(enriched),
+        "breakout": breakout_state(frame),
+        "pivot_levels": pivot_levels(frame),
+        "interpretations": indicator_interpretations(enriched),
+        "candlestick_patterns": candle_patterns(frame),
         "data_points": len(enriched),
-        "latest_date": str(
-            enriched.index[-1]
-        ),
+        "latest_date": str(enriched.index[-1]),
     }
 
 
@@ -2265,7 +1806,7 @@ def self_check() -> dict[str, Any]:
 
     Synthetic observations are used only inside this check.
     They are not market data and are never returned by
-    the market-data provider functions.
+    market-data provider functions.
     """
 
     dates = pd.date_range(
@@ -2297,9 +1838,7 @@ def self_check() -> dict[str, Any]:
         index=dates,
     )
 
-    enriched = enrich(
-        test_data
-    )
+    enriched = enrich(test_data)
 
     required_indicators = [
         "SMA_20",
@@ -2328,14 +1867,7 @@ def self_check() -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-
     result = self_check()
 
-    print(
-        "STOCKVISION AI Technical Engine"
-    )
-
-    print(
-        "Self-check:",
-        result,
-    )
+    print("STOCKVISION AI Technical Engine")
+    print("Self-check:", result)
