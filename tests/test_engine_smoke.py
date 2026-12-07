@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sqlite3
+
 import numpy as np
 import pandas as pd
 
@@ -11,6 +13,7 @@ from ml_model import (
     recommendation_action_from_return,
 )
 from quant_engine import make_forecast_dataset, self_check as quant_self_check
+from stockvision_database import _archive_legacy_unscoped_tables
 from technical import self_check as technical_self_check
 
 
@@ -165,3 +168,59 @@ def test_recommendation_thresholds_keep_a_symmetric_neutral_band() -> None:
     assert recommendation_action_from_return(-0.031)[0] == "REDUCE"
     assert recommendation_action_from_return(0.12)[0] == "BUY"
     assert recommendation_action_from_return(-0.12)[0] == "SELL"
+
+
+
+def test_legacy_personal_tables_are_archived_without_losing_rows() -> None:
+    connection = sqlite3.connect(":memory:")
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute(
+        "CREATE TABLE saved_watchlists (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE saved_watchlist_items (watchlist_id INTEGER NOT NULL "
+        "REFERENCES saved_watchlists(id), symbol TEXT NOT NULL)"
+    )
+    for table_name, column in (
+        ("watchlist", "symbol"),
+        ("alerts", "symbol"),
+        ("research_notes", "body"),
+        ("app_settings", "setting_key"),
+    ):
+        connection.execute(f'CREATE TABLE "{table_name}" ("{column}" TEXT)')
+        connection.execute(
+            f'INSERT INTO "{table_name}" ("{column}") VALUES (?)',
+            (f"keep-{table_name}",),
+        )
+    connection.execute(
+        "INSERT INTO saved_watchlists(id, name) VALUES (1, 'My old list')"
+    )
+    connection.execute(
+        "INSERT INTO saved_watchlist_items(watchlist_id, symbol) "
+        "VALUES (1, 'RELIANCE.NS')"
+    )
+
+    archived = _archive_legacy_unscoped_tables(connection)
+
+    assert len(archived) == 6
+    assert connection.execute(
+        "SELECT name FROM legacy_unscoped_v1_saved_watchlists"
+    ).fetchone()[0] == "My old list"
+    assert connection.execute(
+        "SELECT symbol FROM legacy_unscoped_v1_saved_watchlist_items"
+    ).fetchone()[0] == "RELIANCE.NS"
+    for table_name, column in (
+        ("watchlist", "symbol"),
+        ("alerts", "symbol"),
+        ("research_notes", "body"),
+        ("app_settings", "setting_key"),
+    ):
+        assert connection.execute(
+            f'SELECT "{column}" FROM "legacy_unscoped_v1_{table_name}"'
+        ).fetchone()[0] == f"keep-{table_name}"
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        ).fetchone() is None
+
+    connection.close()
