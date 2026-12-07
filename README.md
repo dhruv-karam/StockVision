@@ -70,6 +70,10 @@ The application currently uses Yahoo Finance through `yfinance` as its public fa
 
 **Architecture note:** `app.py` is still a large module and contains some legacy calculations/provider code that overlaps with the reusable engine modules. New business logic should be added to the focused modules and called by thin UI renderers. A future refactor should migrate existing logic incrementally, with parity tests, rather than rewriting the whole app in one change.
 
+## Forecast validation
+
+The ML workflow uses a nested chronological evaluation. Candidate estimators and the 3–12 month recommendation horizon are selected using development observations whose forward-return labels end before the final test window. The chosen estimator/horizon is then evaluated once on the untouched final holdout. A horizon is skipped when there is insufficient history to form both periods. A forecast is marked validated only when the final holdout MAE beats the zero-return baseline and directional accuracy exceeds 50%; these are historical diagnostics, not guarantees of future performance.
+
 ## Tests
 
 Install the development dependencies and run the deterministic engine checks:
