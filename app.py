@@ -1971,12 +1971,6 @@ input[type=checkbox] {{accent-color:var(--sv-ui-accent)!important;}}
 .sv-sentiment.neutral {{color:#bac5d2;background:rgba(145,160,180,.12);border-color:rgba(145,160,180,.24);}}
 .sv-sentiment.negative {{color:#f28b98;background:rgba(239,119,125,.13);border-color:rgba(239,119,125,.28);}}
 .sv-financial-chart-card {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:12px;padding:8px 10px 2px;min-height:350px;}}
-.st-key-sv_shareholding_trend_card_0,
-.st-key-sv_shareholding_trend_card_1,
-.st-key-sv_shareholding_trend_card_2 {{
-  box-sizing:border-box!important;width:400px!important;min-width:400px!important;
-  max-width:400px!important;flex:0 0 400px!important;overflow:visible!important;
-}}
 .sv-under-development {{background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:14px;padding:26px 24px;text-align:center;max-width:680px;margin:22px auto;}}
 .sv-under-development .title {{font-size:1.05rem;font-weight:850;color:var(--sv-text);}}
 .sv-under-development .note {{font-size:.78rem;color:var(--sv-muted);margin-top:7px;}}
@@ -7567,19 +7561,16 @@ def render_research_shareholding(symbol: str) -> None:
         ("fii", "Historical FII / FPI Holding (%)", C["gold"]),
         ("mutual_funds", "Historical Mutual Fund Holding (%)", C["purple"]),
     ]
-    # Keep each trend plot in a compact, equal-sized card. Two columns preserve
-    # readable quarter labels on desktop; Streamlit stacks the cards on mobile.
-    # Keep the actual Plotly canvas smaller than each Streamlit column.
-    # A fixed 300 x 190 px chart fits inside the card at desktop widths; the
-    # previous 380 px canvas exceeded the column width and overlapped its
-    # neighbouring card and trend caption.
+    # Keep the Plotly canvas fixed at 300 x 190 px. Let Streamlit columns
+    # determine card width naturally; fixed-width parent CSS caused overflow
+    # and overlapping captions at narrower browser widths.
     trend_columns = st.columns(2, gap="medium")
     trend_chart_width = 300
     trend_chart_height = 190
     for chart_index, (field, chart_title, color) in enumerate(trend_specs):
         series = pd.to_numeric(trend[field], errors="coerce")
         with trend_columns[chart_index % 2]:
-            with st.container(border=True, key=f"sv_shareholding_trend_card_{chart_index}"):
+            with st.container(border=True):
                 if not series.notna().any():
                     st.markdown(f"**{chart_title}**")
                     st.caption("Not available in the retrieved quarterly filings.")
