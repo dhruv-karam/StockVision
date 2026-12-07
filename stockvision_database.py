@@ -77,6 +77,48 @@ def db_connection():
         yield con
 
 
+def _archive_legacy_unscoped_tables(con: sqlite3.Connection) -> list[str]:
+    """Rename prior shared personal-data tables instead of silently deleting them.
+
+    Archived rows are deliberately not imported into any authenticated account:
+    the old schema did not provide trustworthy per-Google-user ownership.
+    """
+    legacy_tables = (
+        "saved_watchlist_items",
+        "saved_watchlists",
+        "watchlist",
+        "alerts",
+        "research_notes",
+        "app_settings",
+    )
+    archived: list[str] = []
+    for table_name in legacy_tables:
+        exists = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        ).fetchone()
+        if exists is None:
+            continue
+
+        archive_name = f"legacy_unscoped_v1_{table_name}"
+        archive_exists = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (archive_name,),
+        ).fetchone()
+        if archive_exists is not None:
+            raise RuntimeError(
+                f"Cannot safely archive {table_name}: {archive_name} already exists."
+            )
+
+        # The identifiers are selected exclusively from the fixed allowlist above.
+        con.execute(
+            f'ALTER TABLE "{table_name}" RENAME TO "{archive_name}"'
+        )
+        archived.append(archive_name)
+
+    return archived
+
+
 def db_init() -> None:
     """Create shared market-data tables and clean, owner-scoped user tables."""
     owner_user_id = _active_user_id()
@@ -96,13 +138,9 @@ def db_init() -> None:
         ).fetchone()
 
         if applied is None:
-            # The owner confirmed a clean start. Retire the previous shared
-            # personal records once; never copy them into a new Google account.
-            for table_name in (
-                "saved_watchlist_items", "saved_watchlists", "watchlist",
-                "alerts", "research_notes", "app_settings",
-            ):
-                con.execute(f"DROP TABLE IF EXISTS {table_name}")
+            # Keep older shared records available for an explicit, owner-reviewed
+            # migration. Never assign unscoped legacy records to the first login.
+            _archive_legacy_unscoped_tables(con)
 
         con.executescript(
             """
