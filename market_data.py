@@ -1,5 +1,3 @@
-# market_data.py — Part 1 of 2
-
 """
 STOCKVISION AI — Market Data Layer
 
@@ -74,9 +72,6 @@ class DataStatus:
     observation_count: int = 0
     message: str = ""
 
-
-# Latest status information is kept in process memory.
-# This is diagnostic metadata, not a permanent audit log.
 
 _STATUS: dict[str, DataStatus] = {}
 
@@ -220,7 +215,6 @@ def _clean_ohlcv(frame: pd.DataFrame | None) -> pd.DataFrame:
         for col in data.columns
     ]
 
-    # Some provider responses include adjusted close.
     # The app uses the provider's Close field consistently.
     # It does not silently replace Close with adjusted close.
     missing = [
@@ -390,7 +384,7 @@ def history(
                 "Close",
                 "Volume",
             ]
-        )# market_data.py — Part 2 of 2
+        )
 
 
 # ============================================================
@@ -427,9 +421,7 @@ def _company_info_cached(symbol: str) -> dict:
 
 
 def company_info(symbol: str) -> dict:
-    """
-    Public company-profile interface.
-    """
+    """Public company-profile interface."""
 
     normalized = normalize_symbol(symbol)
     return _company_info_cached(normalized)
@@ -498,9 +490,7 @@ def _statements_cached(symbol: str) -> dict:
 
 
 def statements(symbol: str) -> dict:
-    """
-    Return available financial statement tables.
-    """
+    """Return available financial statement tables."""
 
     normalized = normalize_symbol(symbol)
     return _statements_cached(normalized)
