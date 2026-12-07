@@ -5,12 +5,15 @@ import sqlite3
 import numpy as np
 import pandas as pd
 
+import ml_model
+
 from fundamentals import self_check as fundamentals_self_check
 from market_data import _clean_ohlcv, normalize_symbol
 from ml_model import (
     build_features as build_ml_features,
     forecast_verdict,
     recommendation_action_from_return,
+    run_forecast,
 )
 from quant_engine import make_forecast_dataset, self_check as quant_self_check
 from stockvision_database import _archive_legacy_unscoped_tables
@@ -224,3 +227,171 @@ def test_legacy_personal_tables_are_archived_without_losing_rows() -> None:
         ).fetchone() is None
 
     connection.close()
+
+
+def test_development_forecast_targets_end_before_final_holdout() -> None:
+    frame = make_ohlcv(800)
+    horizon = 21
+    boundary = ml_model._selection_boundary(frame, horizon)
+
+    result = run_forecast(
+        frame,
+        horizon,
+        "Ridge Regression",
+        target_end_before_position=boundary,
+    )
+
+    test_positions = frame.index.get_indexer(result["test_index"])
+    assert len(test_positions) >= 25
+    assert int((test_positions + horizon).max()) < boundary
+
+
+def test_choose_best_forecast_evaluates_selected_model_on_full_holdout(
+    monkeypatch,
+) -> None:
+    frame = make_ohlcv(700)
+    calls: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        ml_model,
+        "_selection_boundary",
+        lambda frame_arg, horizon, news_features=None: 520,
+    )
+
+    def fake_selection(
+        frame_arg,
+        horizon,
+        news_features=None,
+        target_end_before_position=None,
+    ):
+        calls["selection_boundary"] = target_end_before_position
+        return {
+            "selected_model": "Ridge Regression",
+            "news_used": False,
+            "test_count": 35,
+            "return": 0.04,
+            "mae": 0.04,
+            "baseline_mae": 0.06,
+            "directional_accuracy": 0.56,
+        }
+
+    def fake_run(
+        frame_arg,
+        horizon,
+        model_name,
+        news_features=None,
+        include_news=False,
+        target_end_before_position=None,
+    ):
+        calls["final_frame_length"] = len(frame_arg)
+        calls["final_boundary"] = target_end_before_position
+        calls["final_model"] = model_name
+        return {
+            "spot": 100.0,
+            "estimate": 105.0,
+            "return": 0.05,
+            "mae": 0.045,
+            "rmse": 0.06,
+            "baseline_mae": 0.06,
+            "directional_accuracy": 0.54,
+            "test_count": 40,
+            "evaluation_start": "2024-01-01",
+            "evaluation_end": "2024-03-01",
+            "news_used": False,
+        }
+
+    monkeypatch.setattr(
+        ml_model, "_choose_best_forecast_in_sample", fake_selection
+    )
+    monkeypatch.setattr(ml_model, "run_forecast", fake_run)
+
+    result = ml_model.choose_best_forecast(frame, 21)
+
+    assert calls["selection_boundary"] == 520
+    assert calls["final_frame_length"] == len(frame)
+    assert calls["final_boundary"] is None
+    assert calls["final_model"] == "Ridge Regression"
+    assert result["selected_model"] == "Ridge Regression"
+    assert result["evaluation_scheme"].startswith("Nested chronological holdout")
+
+
+def test_recommendation_horizon_selection_does_not_reuse_final_holdout(
+    monkeypatch,
+) -> None:
+    frame = make_ohlcv(1200)
+    selection_calls: list[tuple[int, int]] = []
+    final_calls: list[int] = []
+
+    monkeypatch.setattr(
+        ml_model,
+        "_selection_boundary",
+        lambda frame_arg, horizon, news_features=None: 850 - horizon,
+    )
+
+    def fake_selection(
+        frame_arg,
+        horizon,
+        news_features=None,
+        target_end_before_position=None,
+    ):
+        selection_calls.append((horizon, target_end_before_position))
+        month = horizon // 21
+        is_best = month == 6
+        return {
+            "selected_model": "Ridge Regression",
+            "news_used": False,
+            "test_count": 45,
+            "return": 0.08,
+            "mae": 0.03 if is_best else 0.055,
+            "baseline_mae": 0.06,
+            "directional_accuracy": 0.58 if is_best else 0.51,
+        }
+
+    def fake_final_run(
+        frame_arg,
+        horizon,
+        model_name,
+        news_features=None,
+        include_news=False,
+        target_end_before_position=None,
+    ):
+        final_calls.append(horizon)
+        return {
+            "spot": 100.0,
+            "estimate": 105.0,
+            "return": 0.05,
+            "mae": 0.07,
+            "baseline_mae": 0.06,
+            "directional_accuracy": 0.57,
+            "test_count": 48,
+            "evaluation_start": "2025-01-01",
+            "evaluation_end": "2025-03-01",
+            "news_used": False,
+        }
+
+    monkeypatch.setattr(
+        ml_model, "_choose_best_forecast_in_sample", fake_selection
+    )
+    monkeypatch.setattr(ml_model, "run_forecast", fake_final_run)
+
+    result = ml_model.select_best_recommendation_forecast(
+        frame, symbol="TEST", cache={}
+    )
+
+    assert len(selection_calls) == 10
+    assert all(
+        boundary == 850 - horizon
+        for horizon, boundary in selection_calls
+    )
+    assert final_calls == [6 * 21]
+    assert result is not None
+    assert result["horizon_months"] == 6
+    assert result["selection_validation_passed"] is True
+    # The independent final holdout failed MAE vs baseline, so the displayed
+    # recommendation must remain unvalidated despite the development score.
+    assert result["validation_passed"] is False
+    assert result["validated_horizons"] == 0
+    assert result["forecast_return"] == 0.05
+    assert result["forecast_price"] == 105.0
+    assert result["status"].startswith("UNVALIDATED")
+
