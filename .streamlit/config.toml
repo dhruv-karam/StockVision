@@ -1,0 +1,33 @@
+# STOCKVISION AI — Streamlit Configuration
+
+[global]
+showWarningOnDirectExecution = false
+
+[server]
+headless = true
+runOnSave = true
+maxUploadSize = 10
+
+# Keep browser security protections enabled.
+enableCORS = true
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+showErrorDetails = "none"
+
+[theme]
+base = "dark"
+primaryColor = "#00C2A8"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#161B22"
+textColor = "#FAFAFA"
+font = "sans serif"
+
+[theme.sidebar]
+backgroundColor = "#111820"
+secondaryBackgroundColor = "#161B22"
+textColor = "#FAFAFA"
