@@ -615,12 +615,11 @@ def select_best_recommendation_forecast(
     news_features: pd.DataFrame | None = None,
     cache: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Select the strongest 3–12 month model estimate and expose validation status.
+    """Select model/horizon on development history and test the selection once.
 
-    Validated candidates always outrank unvalidated candidates. When no candidate
-    passes the holdout tests, return the best diagnostic estimate clearly marked
-    UNVALIDATED. This keeps the app from silently reverting to an ATR-only target.
-    An unvalidated estimate must never be displayed as a validated forecast.
+    The final chronological holdout is not used to choose among the 3–12 month
+    horizons. Only after a horizon and estimator have been selected using
+    pre-holdout data is the chosen combination evaluated on the final holdout.
     """
     if frame is None or frame.empty or len(frame) < 260:
         return None
@@ -634,74 +633,210 @@ def select_best_recommendation_forecast(
         return None
 
     cache = cache if cache is not None else {}
-    cache_key = f"ml-rec-v2|{symbol}|{stamp}|{close:.4f}|{len(frame)}|{bool(news_features is not None)}"
+    cache_key = (
+        f"ml-rec-v{MODEL_VERSION}|{symbol}|{stamp}|{close:.4f}|"
+        f"{len(frame)}|{bool(news_features is not None)}"
+    )
     if cache_key in cache:
         return cache[cache_key]
 
     candidates: list[dict[str, Any]] = []
-    failures: list[str] = []
-    for horizon_months in range(3, 13):
+    for horizon_months in range(
+        RECOMMENDATION_MIN_MONTHS,
+        RECOMMENDATION_MAX_MONTHS + 1,
+    ):
         horizon_bars = horizon_months * 21
         try:
-            result = choose_best_forecast(frame, horizon_bars, news_features=news_features)
-            verdict = forecast_verdict(result, 0.0)
-            forecast_return = safe_num(result.get("return"))
-            mae = safe_num(result.get("mae"))
-            baseline_mae = safe_num(result.get("baseline_mae"))
-            directional = safe_num(result.get("directional_accuracy"))
-            if not all(np.isfinite(x) for x in (forecast_return, mae, baseline_mae, directional)):
+            boundary = _selection_boundary(frame, horizon_bars, news_features)
+            selection_result = _choose_best_forecast_in_sample(
+                frame,
+                horizon_bars,
+                news_features=news_features,
+                target_end_before_position=boundary,
+            )
+            forecast_return = safe_num(selection_result.get("return"))
+            mae = safe_num(selection_result.get("mae"))
+            baseline_mae = safe_num(selection_result.get("baseline_mae"))
+            directional = safe_num(selection_result.get("directional_accuracy"))
+            if not all(
+                np.isfinite(value)
+                for value in (forecast_return, mae, baseline_mae, directional)
+            ):
                 continue
             if baseline_mae <= 0 or forecast_return <= -0.95:
                 continue
+
             relative_mae_gain = (baseline_mae - mae) / baseline_mae
             directional_edge = directional - 0.50
-            # A balanced diagnostic score. Validation is a separate hard gate,
-            # not folded into the score or hidden from the UI.
-            quality_score = 0.65 * relative_mae_gain + 0.35 * (2.0 * directional_edge)
+            quality_score = (
+                0.65 * relative_mae_gain
+                + 0.35 * (2.0 * directional_edge)
+            )
+            selection_verdict = forecast_verdict(selection_result, 0.0)
             candidates.append({
                 "horizon_bars": int(horizon_bars),
                 "horizon_months": int(horizon_months),
-                "forecast_return": float(forecast_return),
-                "forecast_price": float(close * (1.0 + forecast_return)),
-                "selected_model": str(result.get("selected_model", "Selected model")),
-                "news_used": bool(result.get("news_used", False)),
-                "mae": float(mae),
-                "baseline_mae": float(baseline_mae),
-                "directional_accuracy": float(directional),
-                "relative_mae_gain": float(relative_mae_gain),
-                "quality_score": float(quality_score),
-                "validation_passed": bool(verdict.get("validation_passed")),
-                "validation_note": str(verdict.get("validation_note", "")),
-                "news_model_status": str(result.get("news_model_status", "")),
+                "selected_model": str(
+                    selection_result.get("selected_model", "Selected model")
+                ),
+                "news_used": bool(selection_result.get("news_used", False)),
+                "selection_forecast_return": float(forecast_return),
+                "selection_mae": float(mae),
+                "selection_baseline_mae": float(baseline_mae),
+                "selection_directional_accuracy": float(directional),
+                "selection_relative_mae_gain": float(relative_mae_gain),
+                "selection_quality_score": float(quality_score),
+                "selection_validation_passed": bool(
+                    selection_verdict.get("validation_passed", False)
+                ),
+                "selection_validation_note": str(
+                    selection_verdict.get("validation_note", "")
+                ),
+                "selection_test_count": int(
+                    selection_result.get("test_count", 0)
+                ),
+                "selection_period_end": str(frame.index[boundary - 1]),
+                "news_model_status": str(
+                    selection_result.get("news_model_status", "")
+                ),
             })
-        except Exception as exc:
-            failures.append(f"{horizon_months}m: {exc}")
+        except Exception:
+            # Shorter histories may support shorter horizons only. A horizon
+            # without enough pre-holdout data is excluded rather than guessed.
+            continue
 
     if not candidates:
-        selected = None
+        cache[cache_key] = None
+        return None
+
+    selection_passed = [
+        item for item in candidates if item["selection_validation_passed"]
+    ]
+    pool = selection_passed if selection_passed else candidates
+    best_score = max(item["selection_quality_score"] for item in pool)
+    tolerance = max(0.015, abs(best_score) * 0.12)
+    near_best = [
+        item for item in pool
+        if item["selection_quality_score"] >= best_score - tolerance
+    ]
+    # Prefer the longer horizon only when its development score is close.
+    selected = dict(
+        max(
+            near_best,
+            key=lambda item: (
+                item["horizon_months"],
+                item["selection_quality_score"],
+            ),
+        )
+    )
+
+    selected_horizon = int(selected["horizon_bars"])
+    selected_model = str(selected["selected_model"])
+    selected_news = bool(selected["news_used"])
+    try:
+        final_result = run_forecast(
+            frame,
+            selected_horizon,
+            selected_model,
+            news_features=news_features if selected_news else None,
+            include_news=selected_news,
+        )
+    except Exception as exc:
+        if not selected_news:
+            cache[cache_key] = None
+            return None
+        # The development sample may contain more historical news coverage than
+        # the final test window. Fall back to an independently evaluated
+        # price-only version of the same estimator, never reuse the dev metrics.
+        try:
+            final_result = run_forecast(frame, selected_horizon, selected_model)
+            selected_news = False
+            selected["news_model_status"] = (
+                "News was selected on development history, but the final holdout "
+                f"could not support it ({exc}). The price-only estimator was tested."
+            )
+        except Exception:
+            cache[cache_key] = None
+            return None
+
+    final_return = safe_num(final_result.get("return"))
+    final_mae = safe_num(final_result.get("mae"))
+    final_baseline_mae = safe_num(final_result.get("baseline_mae"))
+    final_directional = safe_num(final_result.get("directional_accuracy"))
+    final_spot = safe_num(final_result.get("spot"))
+    final_estimate = safe_num(final_result.get("estimate"))
+    if not all(
+        np.isfinite(value)
+        for value in (
+            final_return,
+            final_mae,
+            final_baseline_mae,
+            final_directional,
+            final_spot,
+        )
+    ):
+        cache[cache_key] = None
+        return None
+    if final_baseline_mae <= 0:
+        cache[cache_key] = None
+        return None
+    if not np.isfinite(final_estimate) or final_estimate <= 0:
+        final_estimate = final_spot * (1.0 + final_return)
+
+    final_relative_gain = (
+        final_baseline_mae - final_mae
+    ) / final_baseline_mae
+    final_quality_score = (
+        0.65 * final_relative_gain
+        + 0.35 * (2.0 * (final_directional - 0.50))
+    )
+    final_verdict = forecast_verdict(final_result, 0.0)
+    final_passed = bool(final_verdict.get("validation_passed", False))
+
+    selected.update({
+        "forecast_return": float(final_return),
+        "forecast_price": float(final_estimate),
+        "spot": float(final_spot),
+        "selected_model": selected_model,
+        "news_used": selected_news,
+        "mae": float(final_mae),
+        "baseline_mae": float(final_baseline_mae),
+        "directional_accuracy": float(final_directional),
+        "relative_mae_gain": float(final_relative_gain),
+        "quality_score": float(final_quality_score),
+        "validation_passed": final_passed,
+        "validation_note": str(final_verdict.get("validation_note", "")),
+        "evaluation_test_count": int(final_result.get("test_count", 0)),
+        "evaluation_start": str(final_result.get("evaluation_start", "")),
+        "evaluation_end": str(final_result.get("evaluation_end", "")),
+        "evaluation_scheme": (
+            "Nested chronological holdout: model and horizon were selected using "
+            "pre-holdout history; this final holdout was evaluated once."
+        ),
+        "candidate_horizons_tested": len(candidates),
+        "selection_passed_horizons": len(selection_passed),
+        "validated_horizons": 1 if final_passed else 0,
+        "news_model_status": str(
+            selected.get("news_model_status")
+            or final_result.get("news_model_status", "")
+        ),
+    })
+
+    if final_passed:
+        selected["status"] = (
+            f"Independent holdout passed · {selected['horizon_months']}-month "
+            f"forecast · {selected_model} · MAE improvement "
+            f"{final_relative_gain:.1%} · directional accuracy "
+            f"{final_directional:.1%}"
+        )
     else:
-        validated = [item for item in candidates if item["validation_passed"]]
-        pool = validated if validated else candidates
-        best_score = max(item["quality_score"] for item in pool)
-        tolerance = max(0.015, abs(best_score) * 0.12)
-        near_best = [item for item in pool if item["quality_score"] >= best_score - tolerance]
-        # Longer horizons win only when their measured diagnostic score is close.
-        selected = dict(max(near_best, key=lambda item: (item["horizon_months"], item["quality_score"])))
-        if selected["validation_passed"]:
-            selected["status"] = (
-                f"Validated {selected['horizon_months']}-month ML forecast · "
-                f"{selected['selected_model']} · MAE improvement {selected['relative_mae_gain']:.1%} · "
-                f"directional accuracy {selected['directional_accuracy']:.1%}"
-            )
-        else:
-            selected["status"] = (
-                f"UNVALIDATED {selected['horizon_months']}-month model estimate · "
-                f"{selected['selected_model']} · {selected['validation_note']} · "
-                f"MAE improvement {selected['relative_mae_gain']:.1%} · "
-                f"directional accuracy {selected['directional_accuracy']:.1%}"
-            )
-        selected["candidate_horizons_tested"] = len(candidates)
-        selected["validated_horizons"] = len(validated)
+        selected["status"] = (
+            f"UNVALIDATED {selected['horizon_months']}-month model estimate · "
+            f"{selected_model} · independent holdout: "
+            f"{selected['validation_note']} · MAE improvement "
+            f"{final_relative_gain:.1%} · directional accuracy "
+            f"{final_directional:.1%}"
+        )
 
     cache[cache_key] = selected
     if len(cache) > 120:
