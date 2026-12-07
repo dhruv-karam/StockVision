@@ -216,7 +216,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.36.2"
+APP_VERSION = "4.37.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -3087,6 +3087,242 @@ _NSE_SHAREHOLDING_API_BASES = (
     "https://www.nseindia.com",
 )
 _NSE_SHAREHOLDING_ARCHIVE = "https://nsearchives.nseindia.com/"
+
+
+
+# -----------------------------------------------------------------------------
+# NSE corporate actions and board-meeting adapter
+# -----------------------------------------------------------------------------
+_NSE_CORPORATE_ACTIONS_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
+_NSE_CORPORATE_ANNOUNCEMENTS_PAGE = "https://www.nseindia.in/companies-listing/corporate-filings-announcements"
+
+
+def _corporate_pick(row: dict[str, Any], *keys: str, default: Any = "") -> Any:
+    """Return the first non-empty value from provider field aliases."""
+    for key in keys:
+        value = row.get(key)
+        if value is not None and str(value).strip() not in {"", "-", "—", "NA", "N/A", "null"}:
+            return value
+    return default
+
+
+def _corporate_date(value: Any) -> str:
+    """Normalise an exchange date into DD Mon YYYY without guessing absent dates."""
+    if value is None or str(value).strip() in {"", "-", "—", "NA", "N/A", "null"}:
+        return "—"
+    stamp = pd.to_datetime(value, errors="coerce", dayfirst=True)
+    if pd.isna(stamp):
+        return str(value).strip()
+    return pd.Timestamp(stamp).strftime("%d %b %Y")
+
+
+def _corporate_classify_subject(value: Any) -> str:
+    text = str(value or "").casefold()
+    if "dividend" in text or "interim dividend" in text or "final dividend" in text:
+        return "Dividend"
+    if "bonus" in text:
+        return "Bonus"
+    if "right issue" in text or "rights issue" in text or "rights entitlement" in text:
+        return "Rights"
+    if "board meeting" in text or "meeting of board" in text or "board of directors" in text:
+        return "Board Meetings"
+    if "split" in text or "sub-division" in text or "sub division" in text:
+        return "Stock Split"
+    if "buyback" in text or "buy-back" in text:
+        return "Buyback"
+    return "Other"
+
+
+def _corporate_ratio_text(row: dict[str, Any], subject: str = "") -> str:
+    ratio = _corporate_pick(row, "ratio", "shareRatio", "bonusRatio", "rightsRatio")
+    if ratio:
+        return str(ratio)
+    numerator = _corporate_pick(row, "ratioNumerator", "numerator", "bonusNumerator")
+    denominator = _corporate_pick(row, "ratioDenominator", "denominator", "bonusDenominator")
+    if numerator and denominator:
+        return f"{numerator}:{denominator}"
+    text = str(subject or _corporate_pick(row, "subject", "purpose", "description"))
+    match = re.search(r"\b(\d+)\s*[:/]\s*(\d+)\b", text)
+    return f"{match.group(1)}:{match.group(2)}" if match else "—"
+
+
+def _corporate_amount_text(row: dict[str, Any], subject: str = "") -> str:
+    amount = _corporate_pick(
+        row, "dividendPerShare", "dividendAmount", "amount", "dividend", "cashAmount"
+    )
+    if amount:
+        value = safe_num(amount)
+        return inr(value) if np.isfinite(value) else str(amount)
+    text = str(subject or _corporate_pick(row, "subject", "purpose", "description"))
+    match = re.search(r"(?:rs\.?|inr|₹)\s*([0-9]+(?:\.[0-9]+)?)", text, re.I)
+    return f"₹{match.group(1)} per share" if match else "—"
+
+
+def _normalise_corporate_action_row(row: dict[str, Any], source_label: str = "NSE") -> dict[str, Any]:
+    """Map NSE/partner feed aliases into a consistent display record."""
+    subject = str(_corporate_pick(row, "subject", "purpose", "description", "remarks", "corpAction", "action", default="Corporate action"))
+    event_type = _corporate_classify_subject(subject)
+    announcement = _corporate_pick(row, "announcementDate", "broadcastDateTime", "broadcastDate", "announcement_date", "date")
+    ex_date = _corporate_pick(row, "exDate", "ex_date", "exdate", "exDt")
+    record_date = _corporate_pick(row, "recordDate", "recDate", "record_date", "rec_date")
+    instrument = _corporate_pick(row, "instrumentType", "series", "securityType", default="Equity Share")
+    detail = _corporate_pick(row, "details", "description", "remarks", "dividendType", "purpose", default=subject)
+    ratio = _corporate_ratio_text(row, subject)
+    amount = _corporate_amount_text(row, subject)
+    if event_type == "Dividend":
+        key_detail = amount if amount != "—" else str(detail)
+    elif event_type in {"Bonus", "Rights", "Stock Split"}:
+        key_detail = ratio if ratio != "—" else str(detail)
+    else:
+        key_detail = str(detail)
+    return {
+        "type": event_type,
+        "subject": subject,
+        "announcement_date": _corporate_date(announcement),
+        "ex_date": _corporate_date(ex_date),
+        "record_date": _corporate_date(record_date),
+        "payment_date": _corporate_date(_corporate_pick(row, "paymentDate", "payDate", "payment_date")),
+        "book_closure_start": _corporate_date(_corporate_pick(row, "bcStartDate", "bookClosureStartDate", "book_closure_start")),
+        "book_closure_end": _corporate_date(_corporate_pick(row, "bcEndDate", "bookClosureEndDate", "book_closure_end")),
+        "detail": key_detail,
+        "instrument": str(instrument),
+        "source": source_label,
+    }
+
+
+def _nse_event_feed_rows(endpoint: str, params: dict[str, Any], referer_page: str) -> tuple[list[dict[str, Any]], str]:
+    """Fetch one public NSE JSON feed using the cookie-primed website session.
+
+    NSE's website JSON routes are not a documented third-party developer API;
+    this adapter reads the same public website feed and fails closed if its
+    response schema or access rules change.
+    """
+    errors: list[str] = []
+    for base_url in _NSE_SHAREHOLDING_API_BASES:
+        try:
+            opener, user_agent = _shareholding_open_nse_session(base_url)
+            referer = base_url + referer_page
+            query = urlencode({key: value for key, value in params.items() if value is not None and str(value) != ""})
+            url = f"{base_url}/api/{endpoint}?{query}"
+            body = _shareholding_download(opener, url, user_agent, referer, 8 * 1024 * 1024)
+            payload = json.loads(body.decode("utf-8-sig", errors="replace"))
+            rows = _shareholding_extract_rows(payload)
+            if rows:
+                return rows, "NSE website feed"
+            if isinstance(payload, dict) and payload.get("message"):
+                errors.append(str(payload.get("message"))[:180])
+            else:
+                errors.append("NSE returned no matching records")
+        except Exception as exc:
+            errors.append(f"{base_url}: {type(exc).__name__}")
+    return [], "; ".join(errors[-2:]) or "NSE corporate feed unavailable"
+
+
+def _corporate_date_window(years: int) -> tuple[str, str]:
+    today = datetime.now().date()
+    start = today - pd.Timedelta(days=max(365, int(years) * 365))
+    return pd.Timestamp(start).strftime("%d-%m-%Y"), today.strftime("%d-%m-%Y")
+
+
+@st.cache_data(ttl=900, max_entries=256, show_spinner=False)
+def fetch_nse_corporate_actions(symbol: str, years: int = 5) -> tuple[list[dict[str, Any]], str]:
+    """Fetch and normalise a company's NSE corporate-action records."""
+    clean = re.sub(r"[^A-Z0-9&_-]", "", str(symbol or "").upper().replace(".NS", "").replace(".BO", ""))
+    if not clean:
+        return [], "A valid NSE symbol is required."
+    from_date, to_date = _corporate_date_window(years)
+    params = {"index": "equities", "symbol": clean, "from_date": from_date, "to_date": to_date}
+    rows, status = _nse_event_feed_rows(
+        "corporates-corporateActions", params, "/companies-listing/corporate-filings-actions"
+    )
+    output = []
+    for row in rows:
+        row_symbol = str(_corporate_pick(row, "symbol", "tradingSymbol", default=clean)).upper()
+        if row_symbol and row_symbol != clean:
+            continue
+        normalised = _normalise_corporate_action_row(row, "NSE")
+        if normalised["type"] in {"Dividend", "Bonus", "Rights", "Stock Split", "Buyback"}:
+            normalised["symbol"] = row_symbol or clean
+            output.append(normalised)
+    output.sort(key=lambda item: pd.to_datetime(item["ex_date"], errors="coerce", dayfirst=True) if item["ex_date"] != "—" else pd.Timestamp.min, reverse=True)
+    return output, status
+
+
+@st.cache_data(ttl=900, max_entries=256, show_spinner=False)
+def fetch_nse_board_meetings(symbol: str, years: int = 1) -> tuple[list[dict[str, Any]], str]:
+    """Fetch and normalise a company's board-meeting calendar from NSE."""
+    clean = re.sub(r"[^A-Z0-9&_-]", "", str(symbol or "").upper().replace(".NS", "").replace(".BO", ""))
+    if not clean:
+        return [], "A valid NSE symbol is required."
+    from_date, to_date = _corporate_date_window(years)
+    params = {"index": "equities", "symbol": clean, "from_date": from_date, "to_date": to_date}
+    rows, status = _nse_event_feed_rows(
+        "corporate-board-meetings", params, "/companies-listing/corporate-filings-board-meetings"
+    )
+    output = []
+    for row in rows:
+        row_symbol = str(_corporate_pick(row, "symbol", "tradingSymbol", default=clean)).upper()
+        if row_symbol and row_symbol != clean:
+            continue
+        meeting_date = _corporate_pick(row, "meetingDate", "bm_date", "date", "meeting_date", "bmDate")
+        purpose = str(_corporate_pick(row, "purpose", "bmPurpose", "meetingPurpose", "description", "subject", default="Board meeting"))
+        outcome = str(_corporate_pick(row, "outcome", "outcomeOfMeeting", "details", "remarks", default="—"))
+        announcement_date = _corporate_pick(row, "announcementDate", "broadcastDateTime", "broadcastDate")
+        output.append({
+            "symbol": row_symbol or clean,
+            "meeting_date": _corporate_date(meeting_date),
+            "announcement_date": _corporate_date(announcement_date),
+            "purpose": purpose,
+            "outcome": outcome,
+            "source": "NSE",
+        })
+    output.sort(key=lambda item: pd.to_datetime(item["meeting_date"], errors="coerce", dayfirst=True) if item["meeting_date"] != "—" else pd.Timestamp.min, reverse=True)
+    return output, status
+
+
+@st.cache_data(ttl=900, max_entries=256, show_spinner=False)
+def fetch_nse_company_announcements(symbol: str, years: int = 1) -> tuple[list[dict[str, Any]], str]:
+    """Fetch official NSE company announcements, including board-meeting outcomes."""
+    clean = re.sub(r"[^A-Z0-9&_-]", "", str(symbol or "").upper().replace(".NS", "").replace(".BO", ""))
+    if not clean:
+        return [], "A valid NSE symbol is required."
+    from_date, to_date = _corporate_date_window(years)
+    params = {"index": "equities", "symbol": clean, "from_date": from_date, "to_date": to_date}
+    rows, status = _nse_event_feed_rows(
+        "corporate-announcements", params, "/companies-listing/corporate-filings-announcements"
+    )
+    output = []
+    for row in rows:
+        row_symbol = str(_corporate_pick(row, "symbol", "tradingSymbol", default=clean)).upper()
+        if row_symbol and row_symbol != clean:
+            continue
+        subject = str(_corporate_pick(row, "subject", "purpose", default="Company announcement"))
+        details = str(_corporate_pick(row, "details", "desc", "description", "remarks", default="—"))
+        broadcast = _corporate_pick(row, "broadcastDateTime", "an_dt", "broadcastDate", "date")
+        attachment = str(_corporate_pick(row, "attchmntFile", "attachment", "attachmentUrl", "fileUrl", "url"))
+        attachment_url = _shareholding_official_url(attachment)
+        output.append({
+            "symbol": row_symbol or clean,
+            "subject": subject,
+            "details": details,
+            "broadcast_date": _corporate_date(broadcast),
+            "attachment_url": attachment_url,
+            "source": "NSE",
+        })
+    output.sort(key=lambda item: pd.to_datetime(item["broadcast_date"], errors="coerce", dayfirst=True) if item["broadcast_date"] != "—" else pd.Timestamp.min, reverse=True)
+    return output, status
+
+
+def _corporate_actions_fallback(symbol: str, event_type: str) -> list[dict[str, Any]]:
+    """Use the configured partner feed only when NSE's website feed has no rows."""
+    action_codes = {"Dividend": "DIVIDEND", "Bonus": "BONUS", "Rights": "RIGHTS"}
+    if event_type not in action_codes:
+        return []
+    try:
+        raw_rows = partner_corporate_actions(symbol, action_codes[event_type])
+    except Exception:
+        raw_rows = []
+    return [_normalise_corporate_action_row(row, "Configured partner feed") for row in raw_rows if isinstance(row, dict)]
 
 
 def _shareholding_local_name(tag: Any) -> str:
@@ -9652,70 +9888,161 @@ elif page == "Explore Stocks":
                 st.warning(f"Company news is currently unavailable: {exc}")
 
         elif detail_tab == "Events":
-            st.markdown("### Events")
-            event_type = segmented_choice("Event category", ["Dividend", "Bonus", "Rights", "Board Meetings"], "Dividend", f"sv_events_category_{_slug(exchange_symbol)}")
-            action_map = {"Dividend": "DIVIDEND", "Bonus": "BONUS", "Rights": "RIGHTS"}
-            if event_type == "Bonus":
-                st.markdown(
-                    "<div class='sv-under-development'><div class='title'>Bonus records · Under Development</div>"
-                    "<div class='note'>Verified bonus issue announcements and record dates will appear here when the exchange corporate-actions feed is ready.</div></div>",
-                    unsafe_allow_html=True,
+            st.markdown("### Corporate actions & events")
+            st.caption("Company-specific dividends, bonus issues, rights issues and board meetings. Dates are shown as reported by the source exchange.")
+
+            event_cols = st.columns([1.2, 1.0, 1.0], gap="small", vertical_alignment="bottom")
+            with event_cols[0]:
+                event_type = segmented_choice(
+                    "Event category", ["Dividend", "Bonus", "Rights", "Board Meetings"],
+                    "Dividend", f"sv_events_category_{_slug(exchange_symbol)}"
                 )
-            elif event_type in action_map:
-                event_rows = partner_corporate_actions(exchange_symbol, action_map[event_type])
-                if event_rows:
-                    rows = []
-                    for item in event_rows:
-                        numerator = item.get("ratioNumerator")
-                        denominator = item.get("ratioDenominator")
-                        ratio = f"{numerator}:{denominator}" if numerator and denominator else "—"
-                        amount = safe_num(item.get("amount"))
-                        rows.append({
-                            "Ex-Date": item.get("exDate") or "—",
-                            "Dividend Amount" if event_type == "Dividend" else "Ratio / Amount": inr(amount) if np.isfinite(amount) else ratio,
-                            "Dividend Type": item.get("remarks") or item.get("dividendType") or "—",
-                            "Record Date": item.get("recordDate") or "—",
-                            "Instrument Type": item.get("instrumentType") or "Equity Share",
+            with event_cols[1]:
+                years_label = st.selectbox(
+                    "History", ["1 year", "3 years", "5 years"], index=2,
+                    key=f"sv_events_years_{_slug(exchange_symbol)}"
+                )
+                years_back = {"1 year": 1, "3 years": 3, "5 years": 5}[years_label]
+            with event_cols[2]:
+                event_status_filter = st.selectbox(
+                    "Date filter", ["All dates", "Upcoming", "Past"], index=0,
+                    key=f"sv_events_status_{_slug(exchange_symbol)}"
+                )
+
+            if event_type == "Board Meetings":
+                with st.spinner("Loading board-meeting disclosures from NSE…"):
+                    meeting_rows, source_status = fetch_nse_board_meetings(exchange_symbol, years_back)
+                if not meeting_rows:
+                    # Existing configured partner adapter remains a fallback;
+                    # it is never represented as an NSE-sourced record.
+                    try:
+                        partner_rows = partner_board_meetings(exchange_symbol)
+                    except Exception:
+                        partner_rows = []
+                    for item in partner_rows:
+                        if not isinstance(item, dict):
+                            continue
+                        meeting_rows.append({
+                            "symbol": str(_corporate_pick(item, "symbol", default=base_symbol)),
+                            "meeting_date": _corporate_date(_corporate_pick(item, "meetingDate", "bm_date", "date")),
+                            "announcement_date": _corporate_date(_corporate_pick(item, "announcementDate", "broadcastDateTime")),
+                            "purpose": str(_corporate_pick(item, "purpose", "description", default="Board meeting")),
+                            "outcome": str(_corporate_pick(item, "outcome", "details", default="—")),
+                            "source": "Configured partner feed",
                         })
-                    sv_dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-                    st.caption("Source: authenticated exchange corporate-actions feed. Fields are displayed as supplied by the provider.")
-                elif event_type == "Dividend":
-                    rows = []
+                meeting_frame = pd.DataFrame(meeting_rows)
+                if not meeting_frame.empty:
+                    meeting_dates = pd.to_datetime(meeting_frame["meeting_date"], errors="coerce", dayfirst=True)
+                    today = pd.Timestamp.now().normalize()
+                    if event_status_filter == "Upcoming":
+                        meeting_frame = meeting_frame.loc[meeting_dates >= today].copy()
+                    elif event_status_filter == "Past":
+                        meeting_frame = meeting_frame.loc[meeting_dates < today].copy()
+                    if not meeting_frame.empty:
+                        meeting_frame["_sort"] = pd.to_datetime(meeting_frame["meeting_date"], errors="coerce", dayfirst=True)
+                        meeting_frame = meeting_frame.sort_values("_sort", ascending=False, na_position="last")
+                        display = meeting_frame.rename(columns={
+                            "meeting_date": "Meeting Date", "announcement_date": "Announcement Date",
+                            "purpose": "Purpose", "outcome": "Outcome", "source": "Source",
+                        })[["Meeting Date", "Announcement Date", "Purpose", "Outcome", "Source"]]
+                        sv_dataframe(display, width="stretch", hide_index=True)
+                        st.caption(f"{len(display)} board-meeting record(s) · Source: {', '.join(sorted(set(meeting_frame['source'].astype(str))))}")
+                    else:
+                        st.info(f"No {event_status_filter.lower()} board meetings were found in the selected period.")
+
+                # Outcomes are separate corporate announcements, not assumed
+                # from the meeting-intimation row. Show them only when NSE has
+                # published a matching filing for this company.
+                with st.spinner("Checking board-meeting outcome announcements…"):
+                    company_announcements, announcement_status = fetch_nse_company_announcements(exchange_symbol, years_back)
+                outcome_rows = [item for item in company_announcements if (
+                    "board meeting" in item.get("subject", "").casefold()
+                    and ("outcome" in item.get("subject", "").casefold()
+                         or "outcome" in item.get("details", "").casefold())
+                )]
+                if outcome_rows:
+                    st.markdown("#### Board meeting outcomes & related filings")
+                    for item in outcome_rows[:20]:
+                        with st.container(border=True):
+                            st.markdown(f"**{html_escape(item['subject'])}**")
+                            st.caption(f"Broadcast: {item['broadcast_date']} · NSE")
+                            if item["details"] != "—":
+                                st.write(item["details"])
+                            if item["attachment_url"]:
+                                st.markdown(f"[Open NSE filing attachment ↗]({item['attachment_url']})")
+                elif not meeting_rows:
+                    st.caption(
+                        f"No separate board-meeting outcome filing was returned. "
+                        f"Announcement feed status: {announcement_status}."
+                    )
+            else:
+                with st.spinner("Loading corporate-action records from NSE…"):
+                    action_rows, source_status = fetch_nse_corporate_actions(exchange_symbol, years_back)
+                selected_rows = [row for row in action_rows if row.get("type") == event_type]
+                if not selected_rows:
+                    # Use partner records for the requested category when the
+                    # NSE feed returned other event types but omitted this one.
+                    selected_rows = _corporate_actions_fallback(exchange_symbol, event_type)
+
+                # Yahoo Finance has ex-date and cash amount history, but not the
+                # record date or announcement detail. Use it only as a clearly
+                # labelled dividend-history fallback when no exchange record exists.
+                if not selected_rows and event_type == "Dividend":
                     try:
                         actions = ticker_obj.actions if ticker_obj is not None else pd.DataFrame()
                     except Exception:
                         actions = pd.DataFrame()
                     if isinstance(actions, pd.DataFrame) and not actions.empty and "Dividends" in actions.columns:
-                        dividends = actions[pd.to_numeric(actions["Dividends"], errors="coerce").fillna(0) > 0].sort_index(ascending=False)
-                        for ex_date, row in dividends.iterrows():
-                            rows.append({"Ex-Date": pd.Timestamp(ex_date).strftime("%d %b %Y"), "Dividend Amount": inr(row.get("Dividends")), "Dividend Type": "—", "Record Date": "—", "Instrument Type": "Equity Share"})
-                    if rows:
-                        sv_dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-                        st.caption("Yahoo provides ex-dates and dividend amounts only; dividend type and record date are not inferred.")
-                    else:
-                        st.markdown(
-                            "<div class='sv-under-development'><div class='title'>Dividend records · Under Development</div>"
-                            "<div class='note'>Verified dividend history with complete exchange dates and details will appear here when the corporate-actions data integration is ready.</div></div>",
-                            unsafe_allow_html=True,
-                        )
+                        dividend_series = pd.to_numeric(actions["Dividends"], errors="coerce")
+                        for ex_date, amount in dividend_series[dividend_series > 0].items():
+                            selected_rows.append({
+                                "type": "Dividend", "subject": "Historical cash dividend",
+                                "announcement_date": "—", "ex_date": _corporate_date(ex_date),
+                                "record_date": "—", "payment_date": "—",
+                                "book_closure_start": "—", "book_closure_end": "—",
+                                "detail": inr(amount), "instrument": "Equity Share",
+                                "source": "Yahoo Finance · ex-date history",
+                            })
+
+                if selected_rows:
+                    frame = pd.DataFrame(selected_rows)
+                    date_col = pd.to_datetime(frame["ex_date"], errors="coerce", dayfirst=True)
+                    today = pd.Timestamp.now().normalize()
+                    if event_status_filter == "Upcoming":
+                        frame = frame.loc[date_col >= today].copy()
+                    elif event_status_filter == "Past":
+                        frame = frame.loc[date_col < today].copy()
+                    frame["_sort"] = pd.to_datetime(frame["ex_date"], errors="coerce", dayfirst=True)
+                    frame = frame.sort_values("_sort", ascending=False, na_position="last")
+                    display = frame.rename(columns={
+                        "announcement_date": "Announcement Date", "ex_date": "Ex-Date",
+                        "record_date": "Record Date", "payment_date": "Payment Date",
+                        "book_closure_start": "Book Closure Start", "book_closure_end": "Book Closure End",
+                        "detail": "Amount / Ratio", "subject": "Announcement / Purpose",
+                        "instrument": "Instrument", "source": "Source",
+                    })[["Announcement Date", "Ex-Date", "Record Date", "Payment Date", "Book Closure Start", "Book Closure End", "Amount / Ratio", "Announcement / Purpose", "Instrument", "Source"]]
+                    sv_dataframe(display, width="stretch", hide_index=True)
+                    st.caption(f"{len(display)} {event_type.lower()} record(s) · Source: {', '.join(sorted(set(frame['source'].astype(str))))}")
                 else:
-                    st.markdown(
-                        f"<div class='sv-under-development'><div class='title'>{event_type} records · Under Development</div>"
-                        "<div class='note'>Verified exchange corporate-action records will appear here when the official data integration is ready.</div></div>",
-                        unsafe_allow_html=True,
-                    )
-            else:
-                meetings = partner_board_meetings(exchange_symbol)
-                if meetings:
-                    table_rows = [{"Meeting Date": item.get("meetingDate") or "—", "Purpose": item.get("purpose") or "—", "Agenda": item.get("description") or "—", "Source": item.get("source", "—").upper()} for item in meetings]
-                    sv_dataframe(pd.DataFrame(table_rows), width="stretch", hide_index=True)
-                    st.caption("Source: exchange board-meeting calendar via authenticated provider.")
-                else:
-                    st.markdown(
-                        "<div class='sv-under-development'><div class='title'>Board meetings · Under Development</div>"
-                        "<div class='note'>Verified exchange board-meeting dates and agendas will appear here when the official data integration is ready.</div></div>",
-                        unsafe_allow_html=True,
-                    )
+                    st.info(f"No {event_type.lower()} records were returned for this company and date range.")
+                    st.caption(f"NSE feed status: {source_status}. No dates or terms have been inferred.")
+
+            st.divider()
+            st.markdown(
+                "[Open official NSE corporate actions ↗]"
+                "(https://www.nseindia.in/companies-listing/corporate-filings-actions)"
+                "  ·  [Open NSE board meetings ↗]"
+                "(https://www.nseindia.in/companies-listing/corporate-filings-board-meetings)"
+                "  ·  [Open company announcements ↗]"
+                "(https://www.nseindia.in/companies-listing/corporate-filings-announcements)"
+            )
+            refresh_event_col, _event_spacer = st.columns([1.1, 3.0], vertical_alignment="center")
+            with refresh_event_col:
+                if st.button("↻ Refresh corporate actions", key=f"sv_events_refresh_{_slug(exchange_symbol)}", width="stretch"):
+                    fetch_nse_corporate_actions.clear()
+                    fetch_nse_board_meetings.clear()
+                    fetch_nse_company_announcements.clear()
+                    st.rerun()
     else:
         st.warning("Enter a valid company ticker to open its research workspace.")
 
