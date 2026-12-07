@@ -2783,7 +2783,7 @@ def get_bulk_heatmap_closes(
     try:
         download_args: dict[str, Any] = {
             "tickers": list(symbols), "interval": interval,
-            "auto_adjust": True, "actions": False, "group_by": "ticker",
+            "auto_adjust": False, "actions": False, "group_by": "ticker",
             "threads": True, "progress": False, "timeout": 50,
         }
         if start_date and end_date:
@@ -3124,7 +3124,7 @@ def _history_from_yfinance_download(symbol: str, period: str, interval: str) -> 
     try:
         downloaded = yf.download(
             tickers=[str(symbol)], period=period, interval=interval,
-            auto_adjust=True, actions=False, progress=False, threads=False,
+            auto_adjust=False, actions=False, progress=False, threads=False,
             group_by="column", timeout=25,
         )
         if downloaded is None or downloaded.empty:
@@ -3165,7 +3165,7 @@ def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.Dat
         frame = yf.Ticker(symbol).history(
             period=period,
             interval=interval,
-            auto_adjust=True,
+            auto_adjust=False,
             actions=False,
         )
         cleaned = clean_ohlcv_frame(frame)
@@ -6420,10 +6420,15 @@ def estimate_target_timeline_months(
             "forecast_horizon_bars": selected_forecast["horizon_bars"],
             "forecast_model": selected_forecast["selected_model"],
             "forecast_news_used": selected_forecast["news_used"],
+            "forecast_evaluation_scheme": selected_forecast.get("evaluation_scheme", ""),
             "forecast_validation": {
                 "mae": selected_forecast["mae"],
                 "baseline_mae": selected_forecast["baseline_mae"],
                 "directional_accuracy": selected_forecast["directional_accuracy"],
+                "test_count": selected_forecast.get("evaluation_test_count", 0),
+                "evaluation_start": selected_forecast.get("evaluation_start", ""),
+                "evaluation_end": selected_forecast.get("evaluation_end", ""),
+                "evaluation_scheme": selected_forecast.get("evaluation_scheme", ""),
             },
         }
 
@@ -6491,6 +6496,7 @@ def apply_forecast_to_recommendation(
         "forecast_model": timeline.get("forecast_model"),
         "forecast_horizon_bars": timeline.get("forecast_horizon_bars"),
         "forecast_validation": timeline.get("forecast_validation"),
+        "forecast_evaluation_scheme": timeline.get("forecast_evaluation_scheme", ""),
         "forecast_news_used": bool(timeline.get("forecast_news_used", False)),
     })
     return recommendation
@@ -6760,6 +6766,7 @@ def render_research_forecasting(symbol: str) -> None:
                 cols[2].metric("Directional accuracy", pct(result["directional_accuracy"], False))
                 cols[3].metric("Holdout observations", f"{result['test_count']:,}")
                 st.caption("News inputs included" if result.get("news_used") else "News inputs not included")
+                st.caption(result.get("evaluation_scheme", "Chronological holdout evaluation."))
         if saved.get("warnings"):
             with st.expander("Forecast data availability"):
                 for warning_text in saved["warnings"]:
