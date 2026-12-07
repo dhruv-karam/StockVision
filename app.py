@@ -216,7 +216,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.36.0"
+APP_VERSION = "4.36.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 
 SORTABLE_WATCHLIST_STYLE = """
@@ -7376,18 +7376,23 @@ def render_research_shareholding(symbol: str) -> None:
         + urlencode({"symbol": clean_symbol, "tabIndex": "equity"})
     )
 
-    action_col, source_col = st.columns([1.15, 3.0], vertical_alignment="center")
-    with action_col:
-        refresh_clicked = st.button(
-            "↻ Refresh NSE data",
-            key=f"sv_shareholding_refresh_{_slug(clean_symbol)}",
-            width="stretch",
-        )
-    with source_col:
-        st.markdown(f"[Open official NSE shareholding filings ↗]({filing_page})")
-
-    if refresh_clicked:
-        fetch_shareholding_history.clear()
+    def render_shareholding_footer() -> None:
+        """Keep NSE actions at the bottom of the Shareholding section."""
+        st.divider()
+        action_col, source_col = st.columns([1.15, 3.0], vertical_alignment="center")
+        with action_col:
+            refresh_clicked = st.button(
+                "↻ Refresh NSE data",
+                key=f"sv_shareholding_refresh_{_slug(clean_symbol)}",
+                width="stretch",
+            )
+        with source_col:
+            st.markdown(f"[Open official NSE shareholding filings ↗]({filing_page})")
+        if refresh_clicked:
+            # The action is now at the end of the section. Clear the cache and
+            # immediately rerun so the fetch at the top uses fresh exchange data.
+            fetch_shareholding_history.clear()
+            st.rerun()
 
     with st.spinner("Loading quarterly shareholding filings from NSE…"):
         history, status = fetch_shareholding_history(clean_symbol)
@@ -7395,6 +7400,7 @@ def render_research_shareholding(symbol: str) -> None:
     if history.empty:
         st.warning(status)
         st.caption("No substitute or estimated ownership percentages or named shareholders are displayed.")
+        render_shareholding_footer()
         return
 
     latest = history.iloc[0]
@@ -7404,24 +7410,56 @@ def render_research_shareholding(symbol: str) -> None:
         number = safe_num(value)
         return f"{number:.2f}%" if np.isfinite(number) else "—"
 
-    def _quarter_delta(column: str) -> str | None:
-        if previous is None:
-            return None
-        current_value = safe_num(latest.get(column))
-        prior_value = safe_num(previous.get(column))
-        if not (np.isfinite(current_value) and np.isfinite(prior_value)):
-            return None
-        return f"{current_value - prior_value:+.2f} pp vs previous filing"
-
-    metric_columns = st.columns(4)
+    metric_columns = st.columns(4, gap="small")
     metric_items = [
-        ("Promoter & promoter group", "promoter", "Ownership disclosed in the filing"),
+        ("PROMOTER & PROMOTER GROUP", "promoter", "Ownership disclosed in the filing"),
         ("FII / FPI", "fii", "Foreign institutional ownership"),
         ("DII", "dii", "Includes mutual funds"),
-        ("Mutual funds", "mutual_funds", "Subset of DII; not additive"),
+        ("MUTUAL FUNDS", "mutual_funds", "Subset of DII; not additive"),
     ]
     for column, (label, field, help_text) in zip(metric_columns, metric_items):
-        column.metric(label, _percent_text(latest.get(field)), delta=_quarter_delta(field), help=help_text)
+        current_value = safe_num(latest.get(field))
+        current_text = _percent_text(current_value)
+        delta_value = np.nan
+        if previous is not None:
+            prior_value = safe_num(previous.get(field))
+            if np.isfinite(current_value) and np.isfinite(prior_value):
+                delta_value = current_value - prior_value
+
+        if np.isfinite(delta_value):
+            if delta_value > 0.005:
+                delta_color = C["green"]
+                delta_bg = "rgba(67, 201, 156, .12)"
+                delta_text = f"↑ +{delta_value:.2f} pp vs last qtr"
+            elif delta_value < -0.005:
+                delta_color = C["red"]
+                delta_bg = "rgba(239, 119, 125, .12)"
+                delta_text = f"↓ −{abs(delta_value):.2f} pp vs last qtr"
+            else:
+                delta_color = C["muted"]
+                delta_bg = "rgba(145, 160, 180, .10)"
+                delta_text = "→ 0.00 pp vs last qtr"
+        else:
+            delta_color = C["muted"]
+            delta_bg = "rgba(145, 160, 180, .10)"
+            delta_text = "Last qtr unavailable"
+
+        metric_html = (
+            "<div title='" + html_escape(help_text, quote=True) + "' "
+            "style='min-height:108px;padding:13px 14px;border:1px solid " + C["border"] + ";"
+            "border-radius:13px;background:" + C["surface"] + ";box-sizing:border-box;'>"
+            "<div style='font-size:9px;line-height:1.35;font-weight:800;letter-spacing:.10em;"
+            "color:" + C["muted"] + ";min-height:25px;'>" + html_escape(label) + "</div>"
+            "<div style='font-family:Manrope,sans-serif;font-size:25px;line-height:1.15;"
+            "font-weight:800;letter-spacing:-.035em;color:" + C["text"] + ";margin:3px 0 8px;'>"
+            + html_escape(current_text) + "</div>"
+            "<div style='display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;"
+            "white-space:nowrap;box-sizing:border-box;padding:3px 7px;border-radius:7px;"
+            "font-family:DM Mono,monospace;font-size:10px;line-height:1.35;font-weight:600;"
+            "color:" + delta_color + ";background:" + delta_bg + ";'>"
+            + html_escape(delta_text) + "</div></div>"
+        )
+        column.markdown(metric_html, unsafe_allow_html=True)
 
     as_on_label = pd.Timestamp(latest["as_on"]).strftime("%d %b %Y")
     submission_label = str(latest.get("submission_date") or "").strip()
@@ -7462,15 +7500,19 @@ def render_research_shareholding(symbol: str) -> None:
             if selected_category != "All categories":
                 holder_frame = holder_frame[holder_frame["CATEGORY"] == selected_category]
             holder_frame = holder_frame.sort_values("SHARES %", ascending=False, na_position="last")
-            sv_dataframe(holder_frame[["NAME", "CATEGORY", "SHARES", "SHARES %"]], width="stretch", hide_index=True)
-            st.caption("Sort the table by clicking a column heading. The values are extracted from the latest linked NSE XBRL filing.")
-        else:
-            st.info("The latest XBRL filing did not expose the expected named-holder fields.")
-    else:
-        st.info(
-            "The retrieved filing did not expose named shareholder dimensions in the accessible XBRL. "
-            "Individual shareholder rows are therefore unavailable; no names or share counts have been inferred."
-        )
+            sv_dataframe(
+                holder_frame[["NAME", "CATEGORY", "SHARES", "SHARES %"]],
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "SHARES": st.column_config.NumberColumn("SHARES", format="%,.0f"),
+                    "SHARES %": st.column_config.NumberColumn("SHARES %", format="%.2f%%"),
+                },
+            )
+            st.caption("Values are extracted from the latest linked NSE XBRL filing. Sort by a column heading to reorder the rows.")
+        # If the filing has no usable named-holder dimensions, leave the section
+        # intentionally quiet. Never invent names, categories or share counts.
+    # An unavailable named-holder dimension is not rendered as a warning panel.
 
     promoter = safe_num(latest.get("promoter"))
     fii = safe_num(latest.get("fii"))
@@ -7526,13 +7568,15 @@ def render_research_shareholding(symbol: str) -> None:
             hovertemplate="%{x}<br>Holding: %{y:.2f}%<extra></extra>",
         ))
         trend_figure.update_layout(
-            title=chart_title,
+            title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=13)),
+            height=340,
             yaxis_title="Shareholding (%)",
             yaxis_ticksuffix="%",
             xaxis_title="Quarter", showlegend=False,
-            margin=dict(l=20, r=20, t=55, b=45),
+            margin=dict(l=18, r=18, t=48, b=38),
+            bargap=0.24,
         )
-        render_chart(chart_layout(trend_figure, 320, legend=False), width="stretch", config={"displayModeBar": False})
+        render_chart(chart_layout(trend_figure, 340, legend=False), width="stretch", config={"displayModeBar": False})
         st.caption(_shareholding_trend_summary(trend[field], trend["as_on"], chart_title.replace(" (%)", "")))
 
     st.markdown("#### Filing history")
@@ -7563,6 +7607,7 @@ def render_research_shareholding(symbol: str) -> None:
         "FII/FPI and DII are components of public ownership; mutual funds are a subset of DII and are not added again. "
         "When the exchange does not provide a category or named-holder fact, StockVision leaves it unavailable."
     )
+    render_shareholding_footer()
 
 
 def render_research_forecasting(symbol: str) -> None:
