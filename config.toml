@@ -8,6 +8,7 @@ headless = true
 runOnSave = true
 maxUploadSize = 10
 enableCORS = true
+enableXsrfProtection = true
 
 [browser]
 gatherUsageStats = false
