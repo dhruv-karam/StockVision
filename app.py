@@ -7569,9 +7569,13 @@ def render_research_shareholding(symbol: str) -> None:
     ]
     # Keep each trend plot in a compact, equal-sized card. Two columns preserve
     # readable quarter labels on desktop; Streamlit stacks the cards on mobile.
-    trend_columns = st.columns(2, gap="small")
-    trend_chart_width = 380
-    trend_chart_height = 230
+    # Keep the actual Plotly canvas smaller than each Streamlit column.
+    # A fixed 300 x 190 px chart fits inside the card at desktop widths; the
+    # previous 380 px canvas exceeded the column width and overlapped its
+    # neighbouring card and trend caption.
+    trend_columns = st.columns(2, gap="medium")
+    trend_chart_width = 300
+    trend_chart_height = 190
     for chart_index, (field, chart_title, color) in enumerate(trend_specs):
         series = pd.to_numeric(trend[field], errors="coerce")
         with trend_columns[chart_index % 2]:
@@ -7591,26 +7595,26 @@ def render_research_shareholding(symbol: str) -> None:
                     hovertemplate="%{x}<br>Holding: %{y:.2f}%<extra></extra>",
                 ))
                 trend_figure.update_layout(
-                    title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=11)),
+                    title=dict(text=chart_title, x=0.02, xanchor="left", font=dict(size=10)),
                     width=trend_chart_width,
                     height=trend_chart_height,
                     autosize=False,
                     showlegend=False,
-                    margin=dict(l=10, r=8, t=38, b=38),
+                    margin=dict(l=8, r=6, t=32, b=34),
                     bargap=0.28,
                 )
                 trend_figure.update_xaxes(
                     title_text="Quarter",
                     tickangle=-28,
-                    tickfont=dict(size=8),
-                    title_font=dict(size=9),
+                    tickfont=dict(size=7),
+                    title_font=dict(size=8),
                     automargin=True,
                 )
                 trend_figure.update_yaxes(
                     title_text="Holding (%)",
                     ticksuffix="%",
-                    tickfont=dict(size=8),
-                    title_font=dict(size=9),
+                    tickfont=dict(size=7),
+                    title_font=dict(size=8),
                     rangemode="tozero",
                     automargin=True,
                 )
