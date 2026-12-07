@@ -3077,6 +3077,279 @@ def partner_board_meetings(symbol: str) -> list[dict[str, Any]]:
     return [row for row in items if isinstance(row, dict)] if isinstance(items, list) else []
 
 
+
+# -----------------------------------------------------------------------------
+# NSE shareholding-pattern adapter
+# -----------------------------------------------------------------------------
+def _shareholding_local_name(tag: Any) -> str:
+    """Return an XML element's local name, independent of its namespace prefix."""
+    return str(tag or "").rsplit("}", 1)[-1].split(":")[-1]
+
+
+def _shareholding_number(value: Any) -> float:
+    """Convert an NSE filing field to a finite float, otherwise NaN."""
+    if value is None:
+        return np.nan
+    try:
+        cleaned = str(value).strip().replace(",", "").replace("%", "")
+        if not cleaned or cleaned in {"-", "—", "NA", "N/A", "null"}:
+            return np.nan
+        number = float(cleaned)
+        return number if np.isfinite(number) else np.nan
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def _parse_nse_shareholding_xbrl(xml_payload: bytes, promoter_reference: float = np.nan,
+                                  public_reference: float = np.nan) -> dict[str, float]:
+    """Extract roll-up ownership percentages from an NSE SHP XBRL filing.
+
+    The filed percentage facts are linked to XBRL contexts. Context dimensions
+    identify promoter, public, foreign-institution, domestic-institution and
+    mutual-fund categories. Mutual funds are deliberately retained as a
+    separate *subset* of DII, never added to DII.
+    """
+    result = {"promoter": np.nan, "public": np.nan, "fii": np.nan,
+              "dii": np.nan, "mutual_funds": np.nan}
+    try:
+        root = ET.fromstring(xml_payload)
+    except (ET.ParseError, ValueError, TypeError):
+        return result
+
+    context_members: dict[str, list[str]] = {}
+    for node in root.iter():
+        if _shareholding_local_name(node.tag).lower() != "context":
+            continue
+        context_id = str(node.attrib.get("id", "")).strip()
+        if not context_id:
+            continue
+        members = []
+        for child in node.iter():
+            if _shareholding_local_name(child.tag).lower() == "explicitmember":
+                member = str(child.text or "").strip().split(":")[-1].lower()
+                if member:
+                    members.append(member)
+        context_members[context_id] = members
+
+    candidates: dict[str, list[tuple[int, float]]] = {
+        key: [] for key in result
+    }
+    percentage_fact_names = {
+        "shareholdingasapercentageoftotalnumberofshares",
+        "shareholdingasapercentageoftotalnumberofsharescalculatedasperscrr1957",
+    }
+
+    for fact in root.iter():
+        local_name = _shareholding_local_name(fact.tag).lower()
+        if local_name not in percentage_fact_names and not any(
+            local_name.startswith(name) for name in percentage_fact_names
+        ):
+            continue
+        raw_value = _shareholding_number(fact.text)
+        if not np.isfinite(raw_value):
+            continue
+        context_id = str(fact.attrib.get("contextRef", "")).strip()
+        members = context_members.get(context_id, [])
+        if not members or len(members) > 2:
+            # Exclude detailed holder/subcategory rows. Only category roll-ups
+            # with a small number of dimensions are eligible.
+            continue
+        joined = " ".join(members)
+
+        # Check the mutual-fund subcategory before the parent DII category.
+        if "mutualfund" in joined or "mutualfundsoruti" in joined:
+            category = "mutual_funds"
+        elif "shareholdingofpromoterandpromotergroupmember" in joined:
+            category = "promoter"
+        elif "publicshareholdingmember" in joined:
+            category = "public"
+        elif "institutionsforeignmember" in joined:
+            category = "fii"
+        elif "institutionsdomesticmember" in joined:
+            category = "dii"
+        else:
+            continue
+        candidates[category].append((len(members), raw_value))
+
+    for category, options in candidates.items():
+        if options:
+            # Prefer the least-detailed context (the category total), rather
+            # than summing it with its named shareholders.
+            min_dimensions = min(item[0] for item in options)
+            values = [item[1] for item in options if item[0] == min_dimensions]
+            result[category] = max(values) if values else np.nan
+
+    # NSE has used different numeric scales in older and newer SHP taxonomies.
+    # Prefer the master endpoint's promoter/public roll-ups as the reference.
+    raw_promoter = result["promoter"]
+    raw_public = result["public"]
+    scale_candidates = (1.0, 0.01, 100.0)
+    reference_pairs = []
+    if np.isfinite(raw_promoter) and np.isfinite(promoter_reference):
+        reference_pairs.append((raw_promoter, promoter_reference))
+    if np.isfinite(raw_public) and np.isfinite(public_reference):
+        reference_pairs.append((raw_public, public_reference))
+
+    if reference_pairs:
+        scale = min(
+            scale_candidates,
+            key=lambda factor: sum(abs(raw * factor - reference) for raw, reference in reference_pairs),
+        )
+    else:
+        comparable = [x for x in (raw_promoter, raw_public) if np.isfinite(x)]
+        if comparable and sum(comparable) > 1000:
+            scale = 0.01
+        elif comparable and 0 < sum(comparable) < 2:
+            scale = 100.0
+        else:
+            scale = 1.0
+
+    for key, value in list(result.items()):
+        if np.isfinite(value):
+            result[key] = float(value * scale)
+            if result[key] < 0 or result[key] > 100.5:
+                result[key] = np.nan
+    return result
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
+    """Fetch recent NSE shareholding-pattern filings and their XBRL roll-ups."""
+    clean_symbol = re.sub(r"[^A-Z0-9&_.-]", "", str(symbol or "").upper())
+    clean_symbol = clean_symbol.replace(".NS", "").replace(".BO", "")
+    if not clean_symbol:
+        return pd.DataFrame(), "A valid NSE symbol is required."
+
+    user_agent = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    )
+    common_headers = {
+        "User-Agent": user_agent,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/",
+        "Connection": "keep-alive",
+    }
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    try:
+        # NSE's public endpoint generally expects a warmed browser session.
+        try:
+            with opener.open(Request(
+                "https://www.nseindia.com/",
+                headers={"User-Agent": user_agent, "Accept": "text/html,*/*"},
+            ), timeout=10) as response:
+                response.read(1024)
+        except Exception:
+            pass
+
+        endpoint = (
+            "https://www.nseindia.com/api/corporate-share-holdings-master?"
+            + urlencode({"index": "equities", "symbol": clean_symbol})
+        )
+        with opener.open(Request(endpoint, headers=common_headers), timeout=15) as response:
+            payload = json.loads(response.read(4_000_000).decode("utf-8", errors="replace"))
+
+        if isinstance(payload, list):
+            filings = [item for item in payload if isinstance(item, dict)]
+        elif isinstance(payload, dict):
+            candidate = payload.get("data", payload.get("items", payload.get("results", [])))
+            if isinstance(candidate, dict):
+                candidate = candidate.get("data", candidate.get("items", []))
+            filings = [item for item in candidate if isinstance(item, dict)] if isinstance(candidate, list) else []
+        else:
+            filings = []
+
+        if not filings:
+            return pd.DataFrame(), (
+                "The NSE endpoint did not return shareholding filings for this symbol. "
+                "The exchange filing page may still contain the latest disclosure."
+            )
+
+        # The endpoint is normally newest-first. Limit live XBRL downloads to
+        # the most recent 12 filing records to keep page loads responsive.
+        records: list[dict[str, Any]] = []
+        for filing in filings[:12]:
+            as_on_raw = filing.get("date") or filing.get("asOnDate") or filing.get("period")
+            as_on = pd.to_datetime(as_on_raw, dayfirst=True, errors="coerce")
+            promoter = _shareholding_number(
+                filing.get("pr_and_prgrp", filing.get("promoterPercent", filing.get("promoter_pct")))
+            )
+            public = _shareholding_number(
+                filing.get("public_val", filing.get("publicPercent", filing.get("public_pct")))
+            )
+            fii = _shareholding_number(filing.get("fii_pct", filing.get("fiiPercent")))
+            dii = _shareholding_number(filing.get("dii_pct", filing.get("diiPercent")))
+            mutual_funds = _shareholding_number(
+                filing.get("mutualFundsPercent", filing.get("mutual_funds_pct"))
+            )
+
+            xbrl_url = str(filing.get("xbrl") or filing.get("xbrlUrl") or "").strip()
+            if xbrl_url and re.match(r"^https://(?:[\w-]+\.)*nseindia\.com/", xbrl_url, re.I):
+                try:
+                    xbrl_headers = dict(common_headers)
+                    xbrl_headers["Accept"] = "application/xml,text/xml,*/*"
+                    with opener.open(Request(xbrl_url, headers=xbrl_headers), timeout=12) as response:
+                        xml_payload = response.read(5_000_000)
+                    parsed = _parse_nse_shareholding_xbrl(xml_payload, promoter, public)
+                    if np.isfinite(parsed.get("promoter", np.nan)):
+                        promoter = parsed["promoter"]
+                    if np.isfinite(parsed.get("public", np.nan)):
+                        public = parsed["public"]
+                    if np.isfinite(parsed.get("fii", np.nan)):
+                        fii = parsed["fii"]
+                    if np.isfinite(parsed.get("dii", np.nan)):
+                        dii = parsed["dii"]
+                    if np.isfinite(parsed.get("mutual_funds", np.nan)):
+                        mutual_funds = parsed["mutual_funds"]
+                except Exception:
+                    # Summary fields still provide genuine promoter/public
+                    # values when the detailed XBRL file is temporarily blocked.
+                    pass
+
+            if pd.isna(as_on):
+                continue
+            records.append({
+                "as_on": pd.Timestamp(as_on).normalize(),
+                "submission_date": str(
+                    filing.get("submissionDate") or filing.get("submission_date")
+                    or filing.get("broadcastDate") or ""
+                ),
+                "promoter": promoter,
+                "fii": fii,
+                "dii": dii,
+                "mutual_funds": mutual_funds,
+                "public": public,
+                "revised": str(filing.get("revisedData") or filing.get("revisedStatus") or ""),
+                "record_id": str(filing.get("recordId") or filing.get("id") or ""),
+                "xbrl_url": xbrl_url if xbrl_url.startswith("https://") else "",
+            })
+
+        if not records:
+            return pd.DataFrame(), "NSE returned filings, but their reporting dates could not be interpreted."
+
+        history = pd.DataFrame(records).sort_values("as_on", ascending=False)
+        history = history.drop_duplicates(subset=["as_on"], keep="first").reset_index(drop=True)
+        # DII is the complete domestic-institution roll-up; mutual funds are
+        # included in it and must never be added as a fifth pie-chart slice.
+        history["other_public"] = np.where(
+            history["public"].notna() & history["fii"].notna() & history["dii"].notna(),
+            history["public"] - history["fii"] - history["dii"],
+            np.nan,
+        )
+        history.loc[history["other_public"] < -0.5, "other_public"] = np.nan
+        history.loc[history["other_public"].between(-0.5, 0), "other_public"] = 0.0
+        detailed_available = history[["fii", "dii"]].notna().any(axis=None)
+        status = (
+            "NSE filing data loaded. Detailed institutional categories are shown only where the XBRL filing supplied a parsable roll-up."
+            if detailed_available else
+            "NSE filing dates and promoter/public totals loaded. FII, DII and mutual-fund categories were not available in the retrieved XBRL files."
+        )
+        return history, status
+    except Exception as exc:
+        return pd.DataFrame(), f"Unable to retrieve NSE shareholding filings: {exc}"
+
+
 def clean_ohlcv_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
     """Normalize and validate OHLCV bars before any chart or calculation uses them.
 
@@ -6644,6 +6917,173 @@ def render_fixed_long_term_scenario_cards(
 
 
 # 09. COMPANY RESEARCH / TAB RENDERERS --------------------------------------
+
+def render_research_shareholding(symbol: str) -> None:
+    """Render shareholding-pattern analysis from NSE quarterly filings."""
+    st.markdown("### Shareholding analysis")
+    clean_symbol = str(symbol or "").upper().replace(".NS", "").replace(".BO", "")
+    filing_page = (
+        "https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern?"
+        + urlencode({"symbol": clean_symbol, "tabIndex": "equity"})
+    )
+
+    action_col, source_col = st.columns([1.15, 3.0], vertical_alignment="center")
+    with action_col:
+        refresh_clicked = st.button(
+            "↻ Refresh NSE data",
+            key=f"sv_shareholding_refresh_{_slug(clean_symbol)}",
+            width="stretch",
+        )
+    with source_col:
+        st.markdown(f"[Open official NSE shareholding filings ↗]({filing_page})")
+
+    if refresh_clicked:
+        fetch_shareholding_history.clear()
+
+    with st.spinner("Loading quarterly shareholding filings from NSE…"):
+        history, status = fetch_shareholding_history(clean_symbol)
+
+    if history.empty:
+        st.warning(status)
+        st.caption("No substitute or estimated ownership percentages are displayed.")
+        return
+
+    latest = history.iloc[0]
+    previous = history.iloc[1] if len(history) > 1 else None
+
+    def _percent_text(value: Any) -> str:
+        number = safe_num(value)
+        return f"{number:.2f}%" if np.isfinite(number) else "—"
+
+    def _quarter_delta(column: str) -> str | None:
+        if previous is None:
+            return None
+        current_value = safe_num(latest.get(column))
+        prior_value = safe_num(previous.get(column))
+        if not (np.isfinite(current_value) and np.isfinite(prior_value)):
+            return None
+        change = current_value - prior_value
+        return f"{change:+.2f} pp vs previous filing"
+
+    metric_columns = st.columns(4)
+    metric_items = [
+        ("Promoter & promoter group", "promoter", "Ownership disclosed in the filing"),
+        ("FII / FPI", "fii", "Foreign institutional ownership"),
+        ("DII", "dii", "Includes mutual funds"),
+        ("Mutual funds", "mutual_funds", "Subset of DII; not additive"),
+    ]
+    for column, (label, field, help_text) in zip(metric_columns, metric_items):
+        column.metric(
+            label,
+            _percent_text(latest.get(field)),
+            delta=_quarter_delta(field),
+            help=help_text,
+        )
+
+    as_on_label = pd.Timestamp(latest["as_on"]).strftime("%d %b %Y")
+    submission_label = str(latest.get("submission_date") or "").strip()
+    st.caption(
+        f"Latest reporting date: {as_on_label}"
+        + (f" · Submitted: {submission_label}" if submission_label else "")
+        + " · Source: NSE corporate shareholding-pattern filings"
+    )
+    st.markdown(f"<div class='sv-note'>{html_escape(status)}</div>", unsafe_allow_html=True)
+
+    # The NSE summary provides promoter and public totals. FII and DII are
+    # roll-ups within the public holding; mutual funds are a DII subcategory.
+    promoter = safe_num(latest.get("promoter"))
+    fii = safe_num(latest.get("fii"))
+    dii = safe_num(latest.get("dii"))
+    public = safe_num(latest.get("public"))
+    other_public = safe_num(latest.get("other_public"))
+
+    st.markdown("#### Latest ownership mix")
+    if all(np.isfinite(value) for value in (promoter, fii, dii, public, other_public)):
+        if min(promoter, fii, dii, public, other_public) >= 0 and abs((promoter + public) - 100.0) <= 1.5:
+            mix = go.Figure(go.Pie(
+                labels=["Promoter", "FII / FPI", "DII", "Other public"],
+                values=[promoter, fii, dii, other_public],
+                hole=0.58,
+                sort=False,
+                textinfo="label+percent",
+                hovertemplate="%{label}: %{value:.2f}%<extra></extra>",
+            ))
+            mix.update_layout(
+                title="Shareholding distribution · % of total equity",
+                showlegend=True,
+                legend=dict(orientation="h", y=-0.12, x=0),
+            )
+            render_chart(chart_layout(mix, 360), width="stretch", config={"displayModeBar": False})
+            st.caption("Mutual funds are shown separately in the metric above but are already included within DII.")
+        else:
+            st.info("The retrieved category totals do not reconcile closely enough for a distribution chart. Raw filed percentages remain available below.")
+    else:
+        st.info("A complete institutional split was not present in the retrieved filing, so no partial or estimated ownership chart is shown.")
+
+    st.markdown("#### Quarterly ownership trend")
+    trend = history.sort_values("as_on", ascending=True).copy()
+    trend_figure = go.Figure()
+    trend_lines = [
+        ("promoter", "Promoter", C["blue"]),
+        ("fii", "FII / FPI", C["gold"]),
+        ("dii", "DII · incl. mutual funds", C["green"]),
+        ("mutual_funds", "Mutual funds · subset of DII", C["purple"] if "purple" in C else C["cyan"]),
+    ]
+    added_traces = 0
+    for field, label, color in trend_lines:
+        values = pd.to_numeric(trend[field], errors="coerce")
+        if values.notna().any():
+            trend_figure.add_trace(go.Scatter(
+                x=trend["as_on"],
+                y=values,
+                mode="lines+markers",
+                name=label,
+                line=dict(width=2.2, color=color),
+                marker=dict(size=6),
+                connectgaps=False,
+                hovertemplate="%{x|%d %b %Y}<br>" + label + ": %{y:.2f}%<extra></extra>",
+            ))
+            added_traces += 1
+    if added_traces:
+        trend_figure.update_layout(
+            title="Quarterly shareholding trend",
+            yaxis_title="Shareholding (%)",
+            yaxis_ticksuffix="%",
+            xaxis_title="Reporting date",
+        )
+        render_chart(chart_layout(trend_figure, 390), width="stretch", config={"displayModeBar": False})
+    else:
+        st.info("No quarterly category percentages are available to chart.")
+
+    st.markdown("#### Filing history")
+    history_display = history.sort_values("as_on", ascending=False).copy()
+    history_display["As on"] = history_display["as_on"].dt.strftime("%d %b %Y")
+    history_display["Promoter %"] = history_display["promoter"].map(_percent_text)
+    history_display["FII / FPI %"] = history_display["fii"].map(_percent_text)
+    history_display["DII %"] = history_display["dii"].map(_percent_text)
+    history_display["Mutual funds %"] = history_display["mutual_funds"].map(_percent_text)
+    history_display["Public %"] = history_display["public"].map(_percent_text)
+    history_display["Other public %"] = history_display["other_public"].map(_percent_text)
+    display_columns = [
+        "As on", "Promoter %", "FII / FPI %", "DII %",
+        "Mutual funds %", "Public %", "Other public %",
+    ]
+    sv_dataframe(history_display[display_columns], width="stretch", hide_index=True)
+
+    filing_rows = history_display[history_display["xbrl_url"].astype(str).str.startswith("https://")]
+    if not filing_rows.empty:
+        with st.expander("Source XBRL filing links"):
+            for _, filing in filing_rows.iterrows():
+                filing_date = pd.Timestamp(filing["as_on"]).strftime("%d %b %Y")
+                st.markdown(f"- [{filing_date} · Open NSE XBRL filing]({filing['xbrl_url']})")
+
+    st.caption(
+        "Promoter and public totals are taken from the NSE shareholding-pattern master feed. "
+        "Institutional breakdowns are parsed from linked NSE XBRL filings when available. "
+        "FII/FPI and DII are parts of public ownership; mutual funds are a subset of DII."
+    )
+
+
 def render_research_forecasting(symbol: str) -> None:
     """Render the complete AI Forecasting workflow inside the stock Research tab."""
     st.markdown("### AI Forecasting")
@@ -8609,12 +9049,7 @@ elif page == "Explore Stocks":
             st.caption("Financial statement amounts are displayed in ₹ Crores (Cr). Provider-reported figures only; confirm reporting basis with company filings.")
 
         elif detail_tab == "Shareholding":
-            st.markdown("### Shareholding analysis")
-            st.markdown(
-                "<div class='sv-under-development'><div class='title'>Shareholding analysis · Under Development</div>"
-                "<div class='note'>Promoter, FII, DII and mutual-fund ownership data will appear here when the verified exchange-level dataset is ready.</div></div>",
-                unsafe_allow_html=True,
-            )
+            render_research_shareholding(exchange_symbol)
 
         elif detail_tab == "News":
             st.markdown("### ETF news" if is_etf else "### Company news")
