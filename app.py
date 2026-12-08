@@ -216,8 +216,9 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.37.0"
+APP_VERSION = "4.38.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
+RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
 SORTABLE_WATCHLIST_STYLE = """
 .sortable-component {
@@ -4806,6 +4807,27 @@ def partner_fundamentals(symbol: str) -> dict[str, Any]:
         "regularMarketPrice": data.get("lastPrice") or data.get("closePrice") or latest_quote.get("lastPrice") or latest_quote.get("closePrice"),
         "regularMarketPreviousClose": data.get("prevClose") or latest_quote.get("prevClose"),
     }
+    # Optional risk fields are copied only when the partner actually returns them.
+    # Values are not inferred from unrelated fields or silently defaulted to zero.
+    risk_field_map = {
+        "debtToEquity": ("debtToEquity", "debtToEquityRatio", "debt_equity"),
+        "interestCoverage": ("interestCoverage", "interestCoverageRatio", "interest_coverage"),
+        "currentRatio": ("currentRatio", "current_ratio"),
+        "operatingCashFlow": ("operatingCashFlow", "operating_cash_flow", "ocf"),
+        "freeCashFlow": ("freeCashFlow", "free_cash_flow", "fcf"),
+        "revenueGrowth": ("revenueGrowth", "revenue_growth", "salesGrowth"),
+        "roce": ("roce", "returnOnCapitalEmployed", "return_on_capital_employed"),
+        "ebitdaMargins": ("ebitdaMargins", "ebitdaMargin", "ebitda_margin"),
+        "earningsGrowth": ("earningsGrowth", "epsGrowth", "eps_growth"),
+        "promoterPledgingPct": ("promoterPledgingPct", "promoter_pledging_pct", "promoterPledgedHoldingPercent", "pledgedPromoterHoldingPercent"),
+        "auditorGovernanceRisk": ("auditorGovernanceRisk", "auditor_governance_risk_0_100", "governanceRisk"),
+    }
+    for target, candidates in risk_field_map.items():
+        for candidate in candidates:
+            value = data.get(candidate)
+            if value not in (None, ""):
+                result[target] = value
+                break
     # Partner documentation expresses divYield in percent points (e.g. 0.6).
     div_yield = safe_num(data.get("divYield"))
     if np.isfinite(div_yield) and div_yield >= 0:
@@ -7410,6 +7432,339 @@ def safe_num(value: Any) -> float:
         return np.nan
 
 
+def _risk_statement_series(frame: pd.DataFrame, candidates: list[str]) -> pd.Series:
+    """Return a provider statement row ordered newest first where dates exist."""
+    found = statement_row(frame, candidates)
+    if found is None:
+        return pd.Series(dtype=float)
+    if isinstance(found, pd.DataFrame):
+        found = found.iloc[0]
+    values = pd.to_numeric(found, errors="coerce")
+    try:
+        parsed_dates = pd.to_datetime(values.index, errors="coerce")
+        valid = ~pd.isna(parsed_dates)
+        if bool(np.asarray(valid).any()):
+            values = pd.Series(values.to_numpy()[valid], index=pd.DatetimeIndex(parsed_dates[valid]))
+            values = values.loc[~values.index.duplicated(keep="last")].sort_index(ascending=False)
+    except Exception:
+        # Preserve the provider's original period order when labels cannot parse.
+        pass
+    return values.replace([np.inf, -np.inf], np.nan).dropna()
+
+
+def _risk_latest_value(frame: pd.DataFrame, candidates: list[str]) -> float:
+    values = _risk_statement_series(frame, candidates)
+    return safe_num(values.iloc[0]) if not values.empty else np.nan
+
+
+def _risk_latest_and_previous(frame: pd.DataFrame, candidates: list[str]) -> tuple[float, float]:
+    values = _risk_statement_series(frame, candidates)
+    latest = safe_num(values.iloc[0]) if len(values) else np.nan
+    previous = safe_num(values.iloc[1]) if len(values) > 1 else np.nan
+    return latest, previous
+
+
+def _risk_first_info_value(info: dict[str, Any], *keys: str) -> float:
+    for key in keys:
+        value = safe_num(info.get(key))
+        if np.isfinite(value):
+            return value
+    return np.nan
+
+
+def build_stock_risk_fundamentals(
+    info: dict[str, Any],
+    statements: dict[str, pd.DataFrame],
+) -> dict[str, Any]:
+    """Map Yahoo/partner company information and annual statements to the 15 risk inputs.
+
+    Financial statement ratios are preferred where the underlying line items are
+    available. Missing provider data remains missing; this function never treats
+    an unavailable value as zero or as a positive governance finding.
+    """
+    info = info if isinstance(info, dict) else {}
+    statements = statements if isinstance(statements, dict) else {}
+    income = statements.get("Income statement", pd.DataFrame())
+    balance = statements.get("Balance sheet", pd.DataFrame())
+    cash_flow = statements.get("Cash flow", pd.DataFrame())
+
+    revenue, revenue_prior = _risk_latest_and_previous(
+        income, ["Total Revenue", "Operating Revenue", "Revenue"]
+    )
+    ebit = _risk_latest_value(income, ["EBIT", "Operating Income", "Operating Profit"])
+    ebitda = _risk_latest_value(income, ["EBITDA", "Normalized EBITDA"])
+    net_income = _risk_latest_value(
+        income, ["Net Income", "Net Income Common Stockholders", "Net Income From Continuing Operations"]
+    )
+    eps, eps_prior = _risk_latest_and_previous(
+        income, ["Diluted EPS", "Basic EPS", "EPS", "Diluted Earnings Per Share", "Basic Earnings Per Share"]
+    )
+    interest_expense = _risk_latest_value(
+        income, ["Interest Expense", "Interest Expense Non Operating", "Finance Costs", "Finance Cost"]
+    )
+
+    equity = _risk_latest_value(
+        balance, ["Stockholders Equity", "Total Equity Gross Minority Interest", "Total Stockholder Equity", "Total Equity"]
+    )
+    total_debt = _risk_latest_value(balance, ["Total Debt"])
+    if not np.isfinite(total_debt):
+        long_debt = _risk_latest_value(
+            balance, ["Long Term Debt And Capital Lease Obligation", "Long Term Debt", "Long Term Borrowings"]
+        )
+        short_debt = _risk_latest_value(
+            balance, ["Current Debt And Capital Lease Obligation", "Current Debt", "Short Term Borrowings"]
+        )
+        debt_parts = [v for v in (long_debt, short_debt) if np.isfinite(v)]
+        total_debt = float(sum(debt_parts)) if debt_parts else np.nan
+
+    current_assets = _risk_latest_value(balance, ["Current Assets", "Total Current Assets"])
+    current_liabilities = _risk_latest_value(balance, ["Current Liabilities", "Total Current Liabilities"])
+    total_assets = _risk_latest_value(balance, ["Total Assets"])
+    cash = _risk_latest_value(balance, ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents", "Cash"])
+
+    operating_cash_flow = _risk_latest_value(
+        cash_flow, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities", "Total Cash From Operating Activities", "Net Cash Provided By Operating Activities"]
+    )
+    direct_free_cash_flow = _risk_latest_value(cash_flow, ["Free Cash Flow", "Free Cash Flow From Continuing Operations"])
+    capex = _risk_latest_value(
+        cash_flow, ["Capital Expenditure", "Capital Expenditures", "Purchase Of Property Plant And Equipment", "Capital Expenditure Reported"]
+    )
+    free_cash_flow = direct_free_cash_flow
+    if not np.isfinite(free_cash_flow) and np.isfinite(operating_cash_flow) and np.isfinite(capex):
+        free_cash_flow = operating_cash_flow - abs(capex)
+
+    revenue_growth = _risk_first_info_value(info, "revenueGrowth")
+    if not np.isfinite(revenue_growth) and np.isfinite(revenue) and np.isfinite(revenue_prior) and revenue_prior != 0:
+        revenue_growth = revenue / revenue_prior - 1.0
+
+    roe = _risk_first_info_value(info, "returnOnEquity")
+    if not np.isfinite(roe) and np.isfinite(net_income) and np.isfinite(equity) and equity != 0:
+        roe = net_income / equity
+
+    debt_to_equity = np.nan
+    if np.isfinite(total_debt) and np.isfinite(equity) and equity != 0:
+        debt_to_equity = total_debt / equity
+    if not np.isfinite(debt_to_equity):
+        yahoo_debt_equity = _risk_first_info_value(info, "debtToEquity")
+        if np.isfinite(yahoo_debt_equity):
+            # Yahoo Finance reports debtToEquity in percentage points (e.g. 65 = 0.65x).
+            debt_to_equity = yahoo_debt_equity / 100.0 if abs(yahoo_debt_equity) > 10 else yahoo_debt_equity
+
+    interest_coverage = np.nan
+    if np.isfinite(ebit) and np.isfinite(interest_expense) and abs(interest_expense) > 0:
+        interest_coverage = ebit / abs(interest_expense)
+    if not np.isfinite(interest_coverage):
+        interest_coverage = _risk_first_info_value(info, "interestCoverage")
+
+    current_ratio = _risk_first_info_value(info, "currentRatio")
+    if not np.isfinite(current_ratio) and np.isfinite(current_assets) and np.isfinite(current_liabilities) and current_liabilities != 0:
+        current_ratio = current_assets / current_liabilities
+
+    roce = _risk_first_info_value(info, "returnOnCapitalEmployed", "roce")
+    capital_employed = total_assets - current_liabilities if np.isfinite(total_assets) and np.isfinite(current_liabilities) else np.nan
+    if not np.isfinite(capital_employed) or capital_employed <= 0:
+        capital_employed = (equity + total_debt - cash) if all(np.isfinite(v) for v in (equity, total_debt, cash)) else (equity + total_debt if np.isfinite(equity) and np.isfinite(total_debt) else np.nan)
+    if not np.isfinite(roce) and np.isfinite(ebit) and np.isfinite(capital_employed) and capital_employed > 0:
+        roce = ebit / capital_employed
+
+    ebitda_margin = _risk_first_info_value(info, "ebitdaMargins", "ebitdaMargin")
+    if not np.isfinite(ebitda_margin) and np.isfinite(ebitda) and np.isfinite(revenue) and revenue != 0:
+        ebitda_margin = ebitda / revenue
+
+    eps_growth = np.nan
+    if np.isfinite(eps) and np.isfinite(eps_prior) and eps_prior != 0:
+        eps_growth = eps / eps_prior - 1.0
+    if not np.isfinite(eps_growth):
+        eps_growth = _risk_first_info_value(info, "epsGrowth", "earningsGrowth")
+
+    pe_ratio = _risk_first_info_value(info, "trailingPE", "forwardPE")
+    beta = _risk_first_info_value(info, "beta")
+    promoter_pledging = _risk_first_info_value(
+        info, "promoterPledgingPct", "promoterPledging", "promoterPledgedHoldingPercent",
+        "pledgedPromoterHoldingPercent", "pledgedPromoterHoldingPct", "promoter_pledging_pct",
+    )
+
+    sector_and_industry = " ".join(
+        str(value).strip() for value in (info.get("sector"), info.get("industry"))
+        if value not in (None, "")
+    )
+    result: dict[str, Any] = {
+        "sector": sector_and_industry,
+        "debt_to_equity": debt_to_equity,
+        "interest_coverage": interest_coverage,
+        "current_ratio": current_ratio,
+        "operating_cash_flow": operating_cash_flow,
+        "free_cash_flow": free_cash_flow,
+        "revenue_growth": revenue_growth,
+        "roe": roe,
+        "roce": roce,
+        "ebitda_margin": ebitda_margin,
+        "eps_growth": eps_growth,
+        "pe_ratio": pe_ratio,
+        "beta": beta,
+        "promoter_pledging_pct": promoter_pledging,
+    }
+    if np.isfinite(revenue) and revenue != 0:
+        if np.isfinite(operating_cash_flow):
+            result["operating_cash_flow_margin"] = operating_cash_flow / revenue
+        if np.isfinite(free_cash_flow):
+            result["free_cash_flow_margin"] = free_cash_flow / revenue
+    # Carry a provider-supplied direct governance score only when explicitly present.
+    governance_direct = _risk_first_info_value(info, "auditorGovernanceRisk", "auditor_governance_risk_0_100")
+    if np.isfinite(governance_direct) and 0 <= governance_direct <= 100:
+        result["auditor_governance_risk_0_100"] = governance_direct
+    return result
+
+
+def _risk_value_display(metric: str, value: Any) -> str:
+    number = safe_num(value)
+    if not np.isfinite(number):
+        return "—"
+    if metric in {"revenue_growth", "roe", "roce", "ebitda_margin", "eps_growth", "max_drawdown", "promoter_pledging_pct"}:
+        shown = number * 100.0 if abs(number) <= 1 else number
+        return f"{shown:.2f}%"
+    if metric in {"operating_cash_flow", "free_cash_flow"}:
+        return f"{number:,.2f} (provider units)"
+    if metric == "beta":
+        return f"{number:.2f}×"
+    return f"{number:,.2f}"
+
+
+def render_fundamental_risk_assessment(
+    symbol: str,
+    historical_prices: pd.DataFrame,
+    benchmark_prices: pd.DataFrame | None = None,
+    info: dict[str, Any] | None = None,
+    key_prefix: str = "risk",
+) -> dict[str, Any] | None:
+    """Render the 15-parameter scorecard and transparent per-metric evidence."""
+    if not symbol:
+        return None
+    company_info = info if isinstance(info, dict) else get_company_info(symbol)
+    try:
+        statements = get_statements(symbol, "annual")
+    except Exception:
+        statements = {"Income statement": pd.DataFrame(), "Balance sheet": pd.DataFrame(), "Cash flow": pd.DataFrame()}
+    fundamentals = build_stock_risk_fundamentals(company_info, statements)
+
+    suffix = _slug(symbol)
+    with st.expander("Manual verification · promoter pledging and governance", expanded=False):
+        st.caption(
+            "These items are not assumed to be clear when a public-data feed omits them. "
+            "Check the latest NSE disclosures and annual report before marking the review complete."
+        )
+        provider_pledge = safe_num(fundamentals.get("promoter_pledging_pct"))
+        pledge_default = f"{provider_pledge:.2f}" if np.isfinite(provider_pledge) else ""
+        pledge_text = st.text_input(
+            "Promoter shares pledged · % of promoter holding",
+            value=pledge_default,
+            placeholder="Enter verified percentage; leave blank if unavailable",
+            key=f"sv_risk_pledge_{key_prefix}_{suffix}",
+        )
+        manual_pledge = safe_num(pledge_text)
+        if np.isfinite(manual_pledge) and 0 <= manual_pledge <= 100:
+            fundamentals["promoter_pledging_pct"] = manual_pledge
+        elif pledge_text.strip():
+            st.warning("Enter a promoter pledging value from 0 to 100, or leave it blank.")
+
+        governance_reviewed = st.checkbox(
+            "I reviewed the latest annual report and exchange disclosures",
+            value=False,
+            key=f"sv_risk_governance_reviewed_{key_prefix}_{suffix}",
+        )
+        flag_cols = st.columns(2)
+        governance_flags = {
+            "auditor_resigned": flag_cols[0].checkbox("Auditor resignation / replacement", key=f"sv_risk_auditor_resigned_{key_prefix}_{suffix}"),
+            "qualified_audit_opinion": flag_cols[1].checkbox("Qualified audit opinion", key=f"sv_risk_qualified_audit_{key_prefix}_{suffix}"),
+            "internal_control_weakness": flag_cols[0].checkbox("Material internal-control weakness", key=f"sv_risk_controls_{key_prefix}_{suffix}"),
+            "related_party_red_flags": flag_cols[1].checkbox("Related-party transaction red flags", key=f"sv_risk_related_party_{key_prefix}_{suffix}"),
+            "regulatory_or_fraud_action": flag_cols[0].checkbox("Regulatory action / fraud investigation", key=f"sv_risk_regulatory_{key_prefix}_{suffix}"),
+        }
+        if governance_reviewed:
+            fundamentals["governance_review_completed"] = True
+            fundamentals.update(governance_flags)
+        else:
+            fundamentals["governance_review_completed"] = False
+
+    benchmark = benchmark_prices if isinstance(benchmark_prices, pd.DataFrame) else pd.DataFrame()
+    try:
+        result = ml_model.calculate_stock_risk(
+            fundamentals,
+            historical_prices=historical_prices,
+            benchmark_prices=benchmark,
+            sector=str(fundamentals.get("sector") or ""),
+        )
+    except Exception as exc:
+        st.warning(f"Fundamental risk scoring could not be completed: {exc}")
+        return None
+
+    company_name = str(company_info.get("longName") or company_info.get("shortName") or symbol)
+    risk_card = ml_model.render_risk_card_html(result, stock_name=company_name, ticker=symbol)
+    components.html(risk_card, height=150, scrolling=False)
+    st.caption(
+        f"Risk model v{result.get('model_version', '—')} · "
+        f"{result.get('metrics_available', 0)}/{result.get('metrics_expected', 0)} inputs scored · "
+        f"{result.get('coverage_pct', 0):.1f}% weighted coverage · "
+        "Higher scores mean higher risk. Display score is rounded to 10-point increments."
+    )
+    if result.get("assessment_status") != "ASSESSED":
+        st.warning(
+            f"Official risk classification withheld: data coverage is below the "
+            f"{result.get('minimum_coverage_pct', 70):.0f}% minimum. "
+            "Review missing inputs rather than interpreting a provisional score as a confirmed assessment."
+        )
+
+    with st.expander("15-parameter risk breakdown", expanded=True):
+        metric_rows = []
+        for metric, details in result.get("metric_scores", {}).items():
+            state = details.get("status", "missing_or_invalid")
+            state_label = {
+                "scored": "Scored",
+                "missing_or_invalid": "Missing / not supplied",
+                "not_applicable_for_financial_sector": "Not applicable for financial sector",
+            }.get(state, state)
+            metric_rows.append({
+                "Parameter": details.get("label", metric),
+                "Observed value": _risk_value_display(metric, details.get("value")),
+                "Risk points / 100": details.get("risk_score") if details.get("risk_score") is not None else "—",
+                "Weight (%)": details.get("weight"),
+                "Data status": state_label,
+            })
+        if metric_rows:
+            sv_dataframe(pd.DataFrame(metric_rows), hide_index=True, width="stretch")
+
+        category_scores = result.get("category_scores", {})
+        if category_scores:
+            st.markdown("**Category scores · higher means more risk**")
+            category_frame = pd.DataFrame([
+                {"Category": name, "Risk points / 100": value}
+                for name, value in category_scores.items()
+            ]).sort_values("Risk points / 100", ascending=False)
+            sv_dataframe(category_frame, hide_index=True, width="stretch")
+
+        contributors = result.get("top_risk_contributors", [])
+        if contributors:
+            st.markdown("**Largest weighted risk contributors**")
+            contributor_frame = pd.DataFrame([
+                {
+                    "Parameter": item.get("label"),
+                    "Metric risk / 100": item.get("risk_score"),
+                    "Weight (%)": item.get("weight"),
+                    "Weighted contribution": item.get("weighted_risk_points"),
+                }
+                for item in contributors
+            ])
+            sv_dataframe(contributor_frame, hide_index=True, width="stretch")
+        missing = result.get("missing_metrics", [])
+        if missing:
+            st.caption("Not supplied by current feeds: " + ", ".join(missing))
+        excluded = result.get("sector_excluded_metrics", [])
+        if excluded:
+            st.caption("Sector-adjusted exclusions: " + ", ".join(excluded))
+
+    return result
+
+
 def render_fixed_long_term_scenario_cards(
     scenarios: dict[int, dict[str, float]],
     spot: float,
@@ -8022,7 +8377,7 @@ def render_research_forecasting(symbol: str) -> None:
 # =============================================================================
 
 def render_research_risk(symbol: str) -> None:
-    """Render historical risk statistics and charts inline in Research."""
+    """Render fundamental risk scoring alongside the existing historical risk view."""
     st.markdown("### Risk Analysis")
     risk_period_label = segmented_choice(
         "Risk lookback", ["6M", "1Y", "2Y", "5Y", "10Y"], "5Y",
@@ -8031,13 +8386,24 @@ def render_research_risk(symbol: str) -> None:
     period = {"6M": "6mo", "1Y": "1y", "2Y": "2y", "5Y": "5y", "10Y": "10y"}[risk_period_label]
     frame = fetch_or_warn(symbol, period) if symbol else None
     if frame is not None:
-        # Stock-only risk statistics. Benchmark selection is intentionally hidden
-        # from the Research UI; the volatility, drawdown and return metrics remain.
+        # Use a longer aligned sample for beta and maximum-drawdown inputs even
+        # when the user selects a shorter historical-statistics lookback.
+        risk_history = get_history(symbol, "5y")
+        benchmark_history = get_history("^NSEI", "5y")
+        section("AI fundamental + market risk score", "15 financial, valuation, market and governance inputs.")
+        render_fundamental_risk_assessment(
+            symbol,
+            risk_history if not risk_history.empty else frame,
+            benchmark_history,
+            info=get_company_info(symbol),
+            key_prefix="research",
+        )
+
         stats = compute_risk(frame, None)
         if not stats:
-            empty_state("Not enough valid observations to calculate risk statistics.")
+            empty_state("Not enough valid observations to calculate historical risk statistics.")
         else:
-            section("Risk statistics", "Daily returns · annualized over 252 sessions.")
+            section("Historical risk statistics", "Daily returns · annualized over 252 sessions.")
             render_risk_stat_cards(stats)
 
             returns = frame.Close.pct_change().dropna()
@@ -10400,6 +10766,16 @@ elif page == "Risk Analysis":
     if frame is not None:
         benchmark_name = st.selectbox("Benchmark", list(INDEXES.keys()), index=0)
         benchmark = get_history(INDEXES[benchmark_name], period)
+        risk_history = get_history(symbol, "5y")
+        benchmark_risk_history = get_history(INDEXES[benchmark_name], "5y")
+        section("AI fundamental + market risk score", "15 parameters · higher scores indicate higher risk.")
+        render_fundamental_risk_assessment(
+            symbol,
+            risk_history if not risk_history.empty else frame,
+            benchmark_risk_history if not benchmark_risk_history.empty else benchmark,
+            info=get_company_info(symbol),
+            key_prefix="risk_page",
+        )
         stats = compute_risk(frame, benchmark)
         if not stats:
             empty_state("Not enough valid observations to calculate risk statistics.")
