@@ -22,7 +22,7 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-MODULE_VERSION = "0.2.0"
+MODULE_VERSION = "0.3.0"
 DEFAULT_DATA_DIR = Path(os.getenv("STOCKVISION_MCX_DATA_DIR", str(Path(__file__).resolve().parent / "data" / "mcx")))
 DB_PATH = Path(os.getenv("STOCKVISION_MCX_DB_PATH", str(DEFAULT_DATA_DIR / "market_data.sqlite3")))
 GATEWAY_URL = os.getenv("STOCKVISION_MCX_GATEWAY_URL", "").strip().rstrip("/")
@@ -428,6 +428,61 @@ def extract_mfapis_items(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+def mfapis_latest_contract_rows(
+    history_rows: list[dict[str, Any]] | None,
+    latest_rows: list[dict[str, Any]] | None = None,
+    tick_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return contract rows for the latest available EOD trading day per commodity.
+
+    MFAPIS documents that ``eod/latest`` has one row per commodity, whereas
+    ``eod/history`` contains one row per contract month per trading day.  To
+    discover the full current contract strip, retain every contract month on
+    each commodity's latest returned tradeDate, then union current tick/latest
+    records. Older historical contract months remain stored for chart history
+    but are not presented as current contracts merely because they exist in DB.
+    """
+    history_rows = [row for row in (history_rows or []) if isinstance(row, dict)]
+    latest_rows = [row for row in (latest_rows or []) if isinstance(row, dict)]
+    tick_rows = [row for row in (tick_rows or []) if isinstance(row, dict)]
+
+    latest_dates: dict[str, pd.Timestamp] = {}
+    for row in history_rows:
+        commodity = _text(row.get("commodity") or row.get("underlying")).upper()
+        trade_date = pd.to_datetime(row.get("tradeDate") or row.get("trade_date"), errors="coerce")
+        if not commodity or pd.isna(trade_date):
+            continue
+        trade_date = pd.Timestamp(trade_date).normalize()
+        if commodity not in latest_dates or trade_date > latest_dates[commodity]:
+            latest_dates[commodity] = trade_date
+
+    selected: dict[str, dict[str, Any]] = {}
+    for row in history_rows:
+        commodity = _text(row.get("commodity") or row.get("underlying")).upper()
+        trade_date = pd.to_datetime(row.get("tradeDate") or row.get("trade_date"), errors="coerce")
+        if not commodity or pd.isna(trade_date) or commodity not in latest_dates:
+            continue
+        if pd.Timestamp(trade_date).normalize() != latest_dates[commodity]:
+            continue
+        try:
+            selected[mfapis_instrument_id(row)] = dict(row)
+        except (TypeError, ValueError):
+            continue
+
+    # Include rows from the dedicated latest endpoints even if their tradeDate
+    # is omitted, since MFAPIS defines them as the current snapshot endpoints.
+    for row in latest_rows + tick_rows:
+        try:
+            key = mfapis_instrument_id(row)
+        except (TypeError, ValueError):
+            continue
+        merged = selected.get(key, {}).copy()
+        merged.update({name: value for name, value in row.items() if value is not None and value != ""})
+        selected[key] = merged
+
+    return list(selected.values())
+
+
 def mfapis_instrument_id(row: dict[str, Any]) -> str:
     """Build a stable local contract key from documented MFAPIS contract fields.
 
@@ -564,12 +619,15 @@ def sync_mfapis_eod_history(rows: list[dict[str, Any]] | None) -> int:
         upsert_contract_records(list(contract_map.values()))
 
     count = 0
+    latest_quote_by_contract: dict[str, dict[str, Any]] = {}
+    latest_date_by_contract: dict[str, pd.Timestamp] = {}
     for row in rows:
         try:
             instrument_id = mfapis_instrument_id(row)
+            trade_date = pd.to_datetime(row.get("tradeDate") or row.get("trade_date"), errors="coerce")
             ingest_candle({
                 "instrument_id": instrument_id,
-                "timestamp": row.get("tradeDate"),
+                "timestamp": row.get("tradeDate") or row.get("trade_date"),
                 "interval": "1d",
                 "open": row.get("openPrice"),
                 "high": row.get("highPrice"),
@@ -580,6 +638,34 @@ def sync_mfapis_eod_history(rows: list[dict[str, Any]] | None) -> int:
                 "source": "MFAPIS MCX EOD history",
             })
             count += 1
+            if not pd.isna(trade_date):
+                trade_date = pd.Timestamp(trade_date)
+                if instrument_id not in latest_date_by_contract or trade_date > latest_date_by_contract[instrument_id]:
+                    latest_date_by_contract[instrument_id] = trade_date
+                    latest_quote_by_contract[instrument_id] = row
+        except (TypeError, ValueError):
+            continue
+
+    # Make the most recent EOD close available for each discovered contract,
+    # even where the dedicated eod/latest snapshot only lists one row per
+    # commodity. The page syncs ticks/latest afterwards so a newer tick wins.
+    for instrument_id, row in latest_quote_by_contract.items():
+        close_value = _number(row.get("closePrice") or row.get("settlePrice"))
+        if close_value is None or close_value <= 0:
+            continue
+        try:
+            ingest_quote({
+                "instrument_id": instrument_id,
+                "timestamp": row.get("tradeDate") or row.get("trade_date"),
+                "ltp": close_value,
+                "open": row.get("openPrice"),
+                "high": row.get("highPrice"),
+                "low": row.get("lowPrice"),
+                "close": close_value,
+                "volume": row.get("volume"),
+                "open_interest": row.get("openInterest"),
+                "source": "MFAPIS MCX EOD history",
+            }, update_feed_state=False)
         except (TypeError, ValueError):
             continue
     return count
