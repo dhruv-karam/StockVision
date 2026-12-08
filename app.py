@@ -7740,7 +7740,7 @@ def render_fundamental_risk_assessment(
     if show_card:
         company_name = str(company_info.get("longName") or company_info.get("shortName") or symbol)
         risk_card = ml_model.render_risk_card_html(result, stock_name=company_name, ticker=symbol)
-        components.html(risk_card, height=150, scrolling=False)
+        components.html(risk_card, height=102, scrolling=False)
         if show_details:
             st.caption(
                 f"Risk model v{result.get('model_version', '—')} · "
@@ -8419,7 +8419,7 @@ def render_research_forecasting(symbol: str) -> None:
 # =============================================================================
 
 def render_research_risk_card(symbol: str) -> None:
-    """Place the compact AI Risk View directly beneath the recommendation card."""
+    """Place the compact Risk View directly beneath the recommendation card."""
     if not symbol:
         return
     risk_history = get_history(symbol, "5y")
@@ -8452,7 +8452,7 @@ def render_research_risk(symbol: str) -> None:
         # when the user selects a shorter historical-statistics lookback.
         risk_history = get_history(symbol, "5y")
         benchmark_history = get_history("^NSEI", "5y")
-        section("AI fundamental + market risk score", "15 financial, valuation, market and governance inputs.")
+        section("Fundamental + market risk score", "15 financial, valuation, market and governance inputs.")
         render_fundamental_risk_assessment(
             symbol,
             risk_history if not risk_history.empty else frame,
@@ -10835,7 +10835,7 @@ elif page == "Risk Analysis":
         benchmark = get_history(INDEXES[benchmark_name], period)
         risk_history = get_history(symbol, "5y")
         benchmark_risk_history = get_history(INDEXES[benchmark_name], "5y")
-        section("AI fundamental + market risk score", "15 parameters · higher scores indicate higher risk.")
+        section("Fundamental + market risk score", "15 parameters · higher scores indicate higher risk.")
         render_fundamental_risk_assessment(
             symbol,
             risk_history if not risk_history.empty else frame,
