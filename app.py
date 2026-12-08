@@ -1990,6 +1990,20 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-details-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:7px 0 14px 0!important;}}
 .sv-rec-panel-title {{color:#39a9e8;font-weight:800;font-size:.95rem;margin:5px 0 10px;}}
 .sv-rec-main-card {{box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:88px;padding:14px 16px;border-radius:11px;border-left:4px solid var(--sv-rec-accent);background:var(--sv-rec-bg);box-shadow:0 7px 18px rgba(0,0,0,.16);}}
+
+/* Compact Risk View: same 560px footprint as the recommendation card. */
+.sv-risk-summary-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;min-width:0!important;box-sizing:border-box!important;margin:0 0 7px 0!important;padding:0!important;background:transparent!important;border:0!important;}}
+.sv-risk-summary-card {{display:flex!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;min-height:92px!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;padding:12px 16px!important;border:0!important;border-left:4px solid #27b9e6!important;border-radius:11px!important;background:linear-gradient(110deg,#102e3d 0%,#102a39 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;}}
+.sv-risk-summary-left {{min-width:0!important;flex:1 1 auto!important;}}
+.sv-risk-summary-eyebrow,.sv-risk-summary-label {{color:#a9c0ce!important;font-size:10px!important;letter-spacing:1.3px!important;font-weight:800!important;line-height:1.25!important;}}
+.sv-risk-summary-eyebrow {{margin-bottom:6px!important;}}
+.sv-risk-summary-headline {{color:var(--sv-risk-summary-accent)!important;font-size:23px!important;line-height:1.08!important;font-weight:900!important;}}
+.sv-risk-summary-subline {{color:#c0d1dc!important;font-size:11px!important;line-height:1.35!important;margin-top:7px!important;overflow-wrap:anywhere!important;}}
+.sv-risk-summary-right {{text-align:right!important;flex:0 0 auto!important;}}
+.sv-risk-summary-label {{margin-bottom:3px!important;}}
+.sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
+.sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
+
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
 .sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
 .sv-rec-action {{font-size:25px;font-weight:900;color:var(--sv-rec-accent);line-height:1.12;}}
@@ -2503,6 +2517,13 @@ div[class*="st-key-sv_detailed_chart_type_"] [data-testid="stSegmentedControl"] 
     margin-left:0!important;margin-right:0!important;
   }}
   .sv-rec-main-card {{width:100%!important;max-width:100%!important;min-width:0!important;gap:9px!important;padding:11px!important;flex-wrap:wrap!important;}}
+  .sv-risk-summary-shell {{width:100%!important;max-width:100%!important;margin-bottom:7px!important;}}
+  .sv-risk-summary-card {{min-height:86px!important;padding:11px 12px!important;gap:8px!important;}}
+  .sv-risk-summary-eyebrow,.sv-risk-summary-label {{font-size:9px!important;}}
+  .sv-risk-summary-headline {{font-size:18px!important;}}
+  .sv-risk-summary-subline {{font-size:9px!important;line-height:1.3!important;}}
+  .sv-risk-summary-score {{font-size:clamp(25px,7vw,32px)!important;}}
+
   .sv-rec-main-left {{min-width:0!important;flex:1 1 140px!important;}}
   .sv-rec-return-box {{min-width:0!important;flex:0 1 auto!important;}}
   .sv-rec-return {{font-size:clamp(1.25rem,6vw,1.75rem)!important;}}
@@ -7739,8 +7760,11 @@ def render_fundamental_risk_assessment(
 
     if show_card:
         company_name = str(company_info.get("longName") or company_info.get("shortName") or symbol)
-        risk_card = ml_model.render_risk_card_html(result, stock_name=company_name, ticker=symbol)
-        components.html(risk_card, height=102, scrolling=False)
+        # Render directly in the Streamlit page instead of a full-width iframe.
+        # This keeps the card aligned with the 560px recommendation panel and
+        # avoids iframe clipping / oversized background hosts.
+        risk_card = ml_model.render_risk_card_markup(result, stock_name=company_name, ticker=symbol)
+        st.markdown(risk_card, unsafe_allow_html=True)
         if show_details:
             st.caption(
                 f"Risk model v{result.get('model_version', '—')} · "
