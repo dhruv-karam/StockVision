@@ -873,8 +873,9 @@ def select_best_recommendation_forecast(
 # Fundamental + market risk scoring
 # ---------------------------------------------------------------------------
 # All risk scores are oriented in the same direction: 0 = lower risk, 100 =
-# higher risk. Display scores are rounded to the nearest 10 points.
-RISK_MODEL_VERSION = "1.0.0"
+# higher risk. The 0-10 card displays one decimal; the companion 0-100 score
+# is rounded to the nearest 10 points.
+RISK_MODEL_VERSION = "1.1.0"
 RISK_MIN_COVERAGE = 0.70
 
 RISK_METRIC_WEIGHTS: dict[str, float] = {
@@ -1181,10 +1182,11 @@ def calculate_stock_risk(
 
     Returns
     -------
-    A JSON-serialisable dictionary. Scores are 0-100 (higher = more risk), and
-    also supplied as a 0-10 score. The displayed 0-100 score is rounded to a
-    multiple of 10. Low coverage returns a provisional score but no official
-    score or risk label.
+    A JSON-serialisable dictionary. The raw weighted score is retained to two
+    decimals internally; the card displays it to one decimal on a 0-10 scale.
+    The companion 0-100 headline score is rounded to a multiple of 10. Low
+    coverage returns a
+    provisional score but no official score or risk label.
     """
     if not isinstance(fundamentals, Mapping):
         raise TypeError("fundamentals must be a mapping of metric names to values.")
@@ -1277,6 +1279,11 @@ def calculate_stock_risk(
 
     provisional_rounded = round_to_ten(provisional_raw) if np.isfinite(provisional_raw) else None
     official_rounded = provisional_rounded if enough_data else None
+    # Preserve fine-grained differences on the 0-10 card. The separate 0-100
+    # headline score remains rounded to the user's requested 10-point bands.
+    provisional_score_10 = round(float(provisional_raw) / 10.0, 2) if np.isfinite(provisional_raw) else None
+    official_score_10 = provisional_score_10 if enough_data else None
+    official_risk_level = _risk_level(provisional_raw) if enough_data else _risk_level(None)
     category_scores = {
         category: round(numerator / category_denominators[category], 2)
         for category, numerator in category_numerators.items()
@@ -1309,10 +1316,12 @@ def calculate_stock_risk(
         "model_version": RISK_MODEL_VERSION,
         "risk_score_raw_100": round(float(provisional_raw), 2) if np.isfinite(provisional_raw) else None,
         "risk_score_100": official_rounded,
-        "risk_score_10": round(official_rounded / 10.0, 1) if official_rounded is not None else None,
+        "risk_score_10": official_score_10,
+        "risk_score_rounded_10": round(official_rounded / 10.0, 1) if official_rounded is not None else None,
         "provisional_score_100": provisional_rounded,
-        "provisional_score_10": round(provisional_rounded / 10.0, 1) if provisional_rounded is not None else None,
-        "risk_level": _risk_level(official_rounded),
+        "provisional_score_10": provisional_score_10,
+        "provisional_score_rounded_10": round(provisional_rounded / 10.0, 1) if provisional_rounded is not None else None,
+        "risk_level": official_risk_level,
         "assessment_status": "ASSESSED" if enough_data else "INSUFFICIENT_DATA",
         "coverage_pct": round(coverage * 100.0, 1),
         "minimum_coverage_pct": round(float(min_coverage) * 100.0, 1),
@@ -1326,10 +1335,63 @@ def calculate_stock_risk(
         "missing_metrics": missing_metrics,
         "sector_excluded_metrics": excluded_metrics,
         "scoring_note": (
-            "Higher scores indicate higher risk. The displayed score is rounded to the nearest 10. "
-            "Missing data is excluded and remaining weights are renormalised; coverage is shown separately. "
+            "Higher scores indicate higher risk. The 0-10 card shows the weighted raw score to one decimal; "
+            "the companion 0-100 score is rounded to the nearest 10. Missing data is excluded and "
+            "remaining weights are renormalised; coverage is shown separately. "
             "A provisional score is not presented as an official score when coverage is below the threshold."
         ),
+    }
+
+
+def _risk_card_palette(score_100: float | None, assessed: bool) -> dict[str, str]:
+    """Return a severity-matched colour palette for the complete risk card.
+
+    The same score bands as ``_risk_level`` drive the accent, left border and
+    background. This keeps the card's colour semantics consistent with its
+    displayed risk classification.
+    """
+    if not assessed or score_100 is None or not np.isfinite(score_100):
+        return {
+            "accent": "#94A3B8",
+            "border": "#94A3B8",
+            "background_start": "#1B2A39",
+            "background_end": "#172432",
+        }
+
+    score = min(100.0, max(0.0, float(score_100)))
+    if score <= 20:
+        return {
+            "accent": "#34D399",
+            "border": "#34D399",
+            "background_start": "#10352E",
+            "background_end": "#102D37",
+        }
+    if score <= 40:
+        return {
+            "accent": "#2DD4BF",
+            "border": "#2DD4BF",
+            "background_start": "#0F343A",
+            "background_end": "#102C3B",
+        }
+    if score <= 60:
+        return {
+            "accent": "#FBBF24",
+            "border": "#FBBF24",
+            "background_start": "#382D16",
+            "background_end": "#292B2B",
+        }
+    if score <= 80:
+        return {
+            "accent": "#FB923C",
+            "border": "#FB923C",
+            "background_start": "#3A261A",
+            "background_end": "#2C2730",
+        }
+    return {
+        "accent": "#FB7185",
+        "border": "#FB7185",
+        "background_start": "#3B1F2A",
+        "background_end": "#292330",
     }
 
 
@@ -1338,7 +1400,7 @@ def _risk_card_display_fields(
     stock_name: str,
     ticker: str,
 ) -> dict[str, str]:
-    """Build escaped display fields shared by the HTML and in-page renderers."""
+    """Build escaped display fields and severity colours for the risk card."""
     status = str(risk_result.get("assessment_status", "INSUFFICIENT_DATA"))
     score = risk_result.get("risk_score_10")
     provisional = risk_result.get("provisional_score_10")
@@ -1349,7 +1411,10 @@ def _risk_card_display_fields(
     if status == "ASSESSED" and score is not None:
         score_value = safe_num(score)
         score_text = f"{score_value:.1f}/10" if np.isfinite(score_value) else "--/10"
-        accent = "#2dd4bf" if np.isfinite(score_value) and score_value <= 4 else "#fbbf24" if np.isfinite(score_value) and score_value <= 6 else "#fb7185"
+        raw_score = safe_num(risk_result.get("risk_score_raw_100"))
+        if not np.isfinite(raw_score) and np.isfinite(score_value):
+            raw_score = score_value * 10.0
+        palette = _risk_card_palette(raw_score, assessed=True)
         headline = label
         subline = (
             f"{int(risk_result.get('metrics_available', 0))} parameters assessed · "
@@ -1357,13 +1422,13 @@ def _risk_card_display_fields(
         )
     else:
         score_text = "--/10"
-        accent = "#fbbf24"
-        headline = "ASSESSMENT INCOMPLETE"
         provisional_value = safe_num(provisional)
+        palette = _risk_card_palette(None, assessed=False)
         provisional_text = (
             f" · Provisional {provisional_value:.1f}/10"
             if np.isfinite(provisional_value) else ""
         )
+        headline = "ASSESSMENT INCOMPLETE"
         subline = f"{coverage:.0f}% data coverage{provisional_text}"
 
     return {
@@ -1372,7 +1437,7 @@ def _risk_card_display_fields(
         "headline": html_escape(headline, quote=True),
         "subline": html_escape(subline, quote=True),
         "score": html_escape(score_text, quote=True),
-        "accent": accent,
+        **palette,
     }
 
 
@@ -1384,7 +1449,7 @@ def render_risk_card_markup(
     """Return a compact in-page risk card fragment (no iframe/document wrapper)."""
     fields = _risk_card_display_fields(risk_result, stock_name, ticker)
     return f"""<div class=\"sv-risk-summary-shell\">
-  <section class=\"sv-risk-summary-card\" aria-label=\"Stock risk score\" style=\"--sv-risk-summary-accent:{fields['accent']}\">
+  <section class=\"sv-risk-summary-card\" aria-label=\"Stock risk score\" style=\"--sv-risk-summary-accent:{fields['accent']};--sv-risk-summary-border:{fields['border']};--sv-risk-summary-bg-start:{fields['background_start']};--sv-risk-summary-bg-end:{fields['background_end']}\">
     <div class=\"sv-risk-summary-left\">
       <div class=\"sv-risk-summary-eyebrow\">RISK VIEW</div>
       <div class=\"sv-risk-summary-headline\">{fields['headline']}</div>
@@ -1416,7 +1481,7 @@ def render_risk_card_html(
   html, body {{ width: 100%; min-height: 0; margin: 0; padding: 0; background: transparent; overflow: hidden; }}
   body {{ font-family: Inter, Arial, sans-serif; color: #f6fbff; }}
   .sv-risk-summary-shell {{ width: 560px; max-width: 100%; margin: 0; }}
-  .sv-risk-summary-card {{ width: 100%; min-height: 92px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-left: 4px solid #27b9e6; border-radius: 11px; background: linear-gradient(110deg, #102e3d 0%, #102a39 100%); box-shadow: 0 7px 18px rgba(0,0,0,.16); }}
+  .sv-risk-summary-card {{ width: 100%; min-height: 92px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-left: 4px solid var(--sv-risk-summary-border, #27b9e6); border-radius: 11px; background: linear-gradient(110deg, var(--sv-risk-summary-bg-start, #102e3d) 0%, var(--sv-risk-summary-bg-end, #102a39) 100%); box-shadow: 0 7px 18px rgba(0,0,0,.16); }}
   .sv-risk-summary-left {{ min-width: 0; }}
   .sv-risk-summary-eyebrow, .sv-risk-summary-label {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.3px; font-weight: 800; }}
   .sv-risk-summary-eyebrow {{ margin-bottom: 6px; }}
