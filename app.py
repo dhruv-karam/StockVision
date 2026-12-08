@@ -8687,7 +8687,7 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
         except Exception:
             pass
 
-    # MCX contracts are sourced only from the imported official contract master.
+    # MCX contract search is populated from the synchronized MFAPIS contract snapshot.
     # When the licensed master is absent, no synthetic contract symbols are made.
     try:
         # Do not preload an entire derivatives master into the global dropdown;
@@ -9526,128 +9526,262 @@ if page == "Market Dashboard":
         st.caption("Heatmaps use the full membership feed. NIFTY 500 is shown only when all 500 constituents are returned.")
 
 # =============================================================================
-# MCX MARKETS · OFFICIAL EXCHANGE DATA
+# MCX MARKETS · MFAPIS COMMODITY DATA
 # =============================================================================
 elif page == "MCX Markets":
     page_header(
         "COMMODITY MARKETS / MCX",
         "MCX markets",
-        "Official MCX commodity contracts, quotes, open interest and historical candles. No equity fundamentals are applied to commodity futures.",
+        "MCX commodity futures from MFAPIS: latest available intraday ticks, end-of-day prices and historical contract candles.",
     )
-    status = mcx_datafeed.feed_status()
-    if status.get("connected"):
-        st.success("MCX feed gateway connected")
-    elif status.get("configured"):
-        st.warning(str(status.get("message") or "MCX feed gateway is configured but not currently connected."))
-    else:
-        st.info("MCX direct feed is not activated yet. The MCX agreement, feed specification, allow-listed source IP and decoder/gateway must be configured before live exchange data can appear.")
 
-    setup_col, contract_col = st.columns([1.1, 1.9], gap="large")
-    with setup_col:
-        st.markdown("### Feed status")
-        st.metric("Contracts loaded", int(status.get("contracts") or 0))
-        st.metric("Latest quote records", int(status.get("quotes") or 0))
-        last_heartbeat = status.get("last_heartbeat")
-        st.caption(f"Last feed heartbeat: {last_heartbeat or 'Not received'}")
-        with st.expander("Connect official MCX contract master", expanded=not bool(status.get("contracts"))):
-            st.write("Upload the contract master provided through your MCX subscription. The importer accepts CSV, XLSX or JSON with instrument ID/security ID and contract symbol/name columns.")
-            contract_file = st.file_uploader(
-                "MCX contract master",
-                type=["csv", "xlsx", "xls", "json"],
-                key="sv_mcx_contract_master_upload",
-            )
-            if contract_file is not None and st.button("Import contract master", type="primary", key="sv_mcx_import_master"):
-                try:
-                    imported = mcx_datafeed.import_contract_master(contract_file)
-                    st.success(f"Imported {imported:,} MCX contract records.")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Contract master import failed: {exc}")
-            st.caption("Do not upload proprietary feed specifications or credentials into a public repository. Store gateway secrets in deployment secrets/environment variables.")
+    api_key_ready = bool(get_partner_api_key())
+    eod_items: list[dict[str, Any]] = []
+    tick_items: list[dict[str, Any]] = []
+    sync_summary: dict[str, int] = {"contracts": 0, "eod_quotes": 0, "ticks": 0}
+    eod_error = ""
+    tick_error = ""
 
+    if api_key_ready:
+        with st.spinner("Loading MCX commodity contracts and latest MFAPIS prices…"):
+            eod_payload = partner_api_get("market/mcx/eod/latest")
+            tick_payload = partner_api_get("market/mcx/ticks/latest")
+            eod_items = mcx_datafeed.extract_mfapis_items(eod_payload)
+            tick_items = mcx_datafeed.extract_mfapis_items(tick_payload)
+            sync_summary = mcx_datafeed.sync_mfapis_snapshot(eod_items, tick_items)
+            if not eod_items:
+                eod_error = "MFAPIS returned no MCX EOD rows."
+            if not tick_items:
+                tick_error = "MFAPIS returned no latest MCX intraday tick rows."
+
+    counts = mcx_datafeed.data_counts()
     contracts = mcx_datafeed.search_contracts("", limit=1000, active_only=True)
-    with contract_col:
-        st.markdown("### Select commodity contract")
-        search_query = st.text_input("Search commodity or contract", key="sv_mcx_contract_search", placeholder="Gold, Silver, Crude Oil, Natural Gas…")
-        if search_query.strip():
-            contracts = mcx_datafeed.search_contracts(search_query.strip(), limit=300, active_only=True)
-        if contracts:
-            labels = {
-                str(row.get("instrument_id")): (
-                    f"{row.get('commodity') or 'MCX'} · {row.get('symbol')} · {row.get('expiry') or 'Expiry n/a'} · {row.get('product') or 'Contract'}"
-                ) for row in contracts
-            }
-            ids = list(labels)
-            requested = mcx_datafeed.instrument_id_from_symbol(
-                st.session_state.get("sv_mcx_selected_symbol") or st.session_state.get("sv_global_symbol") or ""
-            )
-            default_index = ids.index(requested) if requested in ids else 0
-            selected_id = st.selectbox(
-                "Available contracts",
-                ids,
-                index=default_index,
-                format_func=lambda value: labels.get(value, value),
-                key="sv_mcx_contract_picker",
-            )
-            selected_contract = next((row for row in contracts if str(row.get("instrument_id")) == str(selected_id)), {})
-            symbol = f"MCX:{selected_id}"
-            st.session_state["sv_mcx_selected_symbol"] = symbol
-            st.session_state["sv_global_symbol"] = symbol
-            st.session_state["sv_global_exchange"] = "MCX"
-            quote = mcx_datafeed.latest_quote(selected_id) or {}
-            quote_col1, quote_col2, quote_col3, quote_col4 = st.columns(4)
-            quote_col1.metric("Last traded price", inr(quote.get("ltp")) if quote.get("ltp") is not None else "—")
-            quote_col2.metric("Bid", inr(quote.get("bid")) if quote.get("bid") is not None else "—")
-            quote_col3.metric("Ask", inr(quote.get("ask")) if quote.get("ask") is not None else "—")
-            quote_col4.metric("Open interest", f"{quote.get('open_interest'):,}" if quote.get("open_interest") is not None else "—")
+    response_contract_ids: set[str] = set()
+    for row in eod_items + tick_items:
+        try:
+            response_contract_ids.add(mcx_datafeed.mfapis_instrument_id(row))
+        except (TypeError, ValueError):
+            continue
+    # Only contracts present in the current MFAPIS response are selectable.
+    # Old database rows remain stored for history but cannot masquerade as fresh quotes.
+    mfapis_contracts = [
+        row for row in contracts
+        if str(row.get("instrument_id", "")).startswith("MFAPIS-")
+        and str(row.get("instrument_id")) in response_contract_ids
+    ]
 
-            detail_a, detail_b, detail_c, detail_d = st.columns(4)
-            detail_a.metric("Expiry", str(selected_contract.get("expiry") or "—"))
-            detail_b.metric("Lot size", str(selected_contract.get("lot_size") or "—"))
-            detail_c.metric("Tick size", str(selected_contract.get("tick_size") or "—"))
-            detail_d.metric("Traded quantity", f"{quote.get('total_traded_qty'):,}" if quote.get("total_traded_qty") is not None else "—")
-            if quote:
-                st.caption(f"Source: {quote.get('source') or 'MCX Direct Feed'} · Updated: {quote.get('ts') or 'Timestamp unavailable'}")
-            else:
-                st.warning("Contract master is available, but no licensed MCX quote has been received for this contract yet.")
+    controls = st.columns([1, 1, 3])
+    controls[0].metric("Contracts", len(mfapis_contracts))
+    controls[1].metric("Latest ticks", sync_summary.get("ticks", 0))
+    if controls[2].button("Refresh MCX data", type="primary", key="sv_mcx_refresh_mfapis"):
+        partner_api_get.clear()
+        st.rerun()
 
-            chart_col, interval_col = st.columns([2, 1])
-            with chart_col:
-                history_period = st.selectbox("History", ["1d", "5d", "1mo", "3mo", "6mo", "1y"], index=3, key="sv_mcx_history_period")
-            with interval_col:
-                history_interval = st.selectbox("Candle interval", ["1m", "5m", "15m", "30m", "1h", "1d"], index=2, key="sv_mcx_history_interval")
-            history = mcx_datafeed.history(selected_id, history_period, history_interval)
-            if not history.empty:
-                fig = go.Figure(data=[go.Candlestick(
-                    x=history.index, open=history["Open"], high=history["High"],
-                    low=history["Low"], close=history["Close"], name=str(selected_contract.get("symbol") or selected_id),
-                )])
-                fig.update_layout(
-                    height=460, margin=dict(l=8, r=8, t=18, b=8),
-                    paper_bgcolor=C["surface"], plot_bgcolor=C["surface"],
-                    font=dict(color=C["text"]), xaxis_rangeslider_visible=False,
-                )
-                render_chart(fig, width="stretch", config={"displayModeBar": False})
-                st.caption(f"{len(history):,} candles · {history.attrs.get('data_source', 'MCX Direct Feed')} · Values are shown only when present in the feed/store.")
-            else:
-                st.info("No MCX candles are available for this contract and interval yet. Import licensed historical/EOD records or start the approved live-feed decoder.")
-            if st.button("Add contract to watchlist", key="sv_mcx_add_watchlist"):
-                _open_watchlist_picker(symbol, str(selected_contract.get("symbol") or selected_id), source="mcx_contract")
-                st.rerun()
-        else:
-            st.warning("No active MCX contract master is loaded. Import the official contract master once MCX grants access, then select a contract here.")
-
-    with st.expander("Direct MCX feed activation checklist"):
-        st.markdown(
-            "1. Submit the MCX data-feed request and sign the approved agreement.  "
-            "2. Obtain the feed product, network endpoint, predefined port, allow-listed source IP and API/MDI specification.  "
-            "3. Deploy the feed gateway on a host with the approved static source IP.  "
-            "4. Implement the decoder against the exact MCX version supplied to your subscriber account.  "
-            "5. Import the corresponding contract master and historical/EOD data entitlement."
+    if not api_key_ready:
+        st.error(
+            "MFAPIS API key is not configured. Add MFAPIS_API_KEY to Streamlit secrets or the deployment environment. "
+            "Once configured, contracts and prices load automatically; no contract-master upload is required."
         )
-        st.code("STOCKVISION_MCX_GATEWAY_URL=https://your-private-gateway\nSTOCKVISION_MCX_GATEWAY_TOKEN=<long-random-secret>\nSTOCKVISION_MCX_DATA_DIR=./data/mcx", language="bash")
-        st.caption("The gateway must be private and protected by TLS/firewall rules. The application never treats Yahoo commodity data as an official MCX feed.")
+    elif not eod_items and not tick_items:
+        st.error(
+            "MFAPIS did not return MCX commodity records. Check that the existing API key is active and its plan includes "
+            "the MCX EOD and tick endpoints. The page does not create sample or placeholder prices."
+        )
+        with st.expander("MFAPIS endpoint checks"):
+            st.write({"EOD endpoint": eod_error or f"{len(eod_items)} rows", "Ticks endpoint": tick_error or f"{len(tick_items)} rows"})
+    else:
+        st.success(
+            f"MFAPIS connected · {len(eod_items):,} EOD rows · {len(tick_items):,} latest intraday ticks · "
+            f"{len(mfapis_contracts):,} contract-month records"
+        )
+        st.caption(
+            "Data source: MFAPIS. The documented latest-tick endpoint returns the most recent tick available per contract; "
+            "it is not represented here as a direct streaming MCX exchange connection."
+        )
 
+    # Build a compact provider snapshot from the actual rows returned by MFAPIS.
+    latest_by_id: dict[str, dict[str, Any]] = {}
+    for row in eod_items + tick_items:
+        try:
+            key = mcx_datafeed.mfapis_instrument_id(row)
+        except ValueError:
+            continue
+        latest_by_id.setdefault(key, {}).update(row)
+
+    if mfapis_contracts:
+        snapshot_rows = []
+        for contract in mfapis_contracts:
+            instrument_id = str(contract.get("instrument_id") or "")
+            item = latest_by_id.get(instrument_id, {})
+            quote = mcx_datafeed.latest_quote(instrument_id) or {}
+            snapshot_rows.append({
+                "Commodity": contract.get("commodity") or "—",
+                "Contract": contract.get("contract_month") or contract.get("symbol") or "—",
+                "Expiry": contract.get("expiry") or "Not supplied",
+                "LTP (₹)": quote.get("ltp"),
+                "Change %": item.get("changePct"),
+                "Volume": item.get("volume", quote.get("total_traded_qty")),
+                "Tick time": item.get("tickTime") or quote.get("ts"),
+            })
+        if snapshot_rows:
+            st.markdown("### MCX contract snapshot")
+            st.dataframe(pd.DataFrame(snapshot_rows), use_container_width=True, hide_index=True)
+
+    if not api_key_ready or not mfapis_contracts:
+        if api_key_ready and (eod_items or tick_items):
+            st.warning(
+                "MFAPIS returned data, but no usable contract-month rows were found. "
+                "The API response needs commodity and contractMonth (or yahooSymbol) fields."
+            )
+        elif api_key_ready:
+            st.info("Waiting for MFAPIS MCX commodity data. No contract records are available yet.")
+    else:
+        left_col, right_col = st.columns([1.0, 2.0], gap="large")
+        with left_col:
+            st.markdown("### Data status")
+            st.metric("Contracts loaded", len(mfapis_contracts))
+            st.metric("MFAPIS quote rows", sync_summary.get("ticks", 0) + sync_summary.get("eod_quotes", 0))
+            st.metric("Stored daily candles", counts.get("candles", 0))
+            timestamps = [
+                str(row.get("tickTime") or row.get("tradeDate") or "")
+                for row in (tick_items + eod_items)
+                if row.get("tickTime") or row.get("tradeDate")
+            ]
+            st.caption(f"Latest provider timestamp: {max(timestamps) if timestamps else 'Not supplied'}")
+            st.caption("Contract lot size and tick size are not included in the documented MFAPIS MCX response; they remain unavailable rather than being guessed.")
+
+        with right_col:
+            st.markdown("### Select commodity contract")
+            search_query = st.text_input(
+                "Search commodity or contract",
+                key="sv_mcx_contract_search",
+                placeholder="Gold, Silver, Crude Oil, Natural Gas, Copper…",
+            )
+            visible_contracts = [
+                row for row in mfapis_contracts
+                if not search_query.strip()
+                or search_query.strip().lower() in " ".join(str(row.get(k) or "") for k in ("commodity", "symbol", "contract_month")).lower()
+            ]
+            if visible_contracts:
+                labels = {
+                    str(row.get("instrument_id")): (
+                        f"{row.get('commodity') or 'MCX'} · {row.get('contract_month') or row.get('symbol')} · "
+                        f"{row.get('expiry') or 'Expiry not supplied'}"
+                    ) for row in visible_contracts
+                }
+                ids = list(labels)
+                requested = mcx_datafeed.instrument_id_from_symbol(
+                    st.session_state.get("sv_mcx_selected_symbol") or st.session_state.get("sv_global_symbol") or ""
+                )
+                default_index = ids.index(requested) if requested in ids else 0
+                selected_id = st.selectbox(
+                    "Available MCX contracts", ids, index=default_index,
+                    format_func=lambda value: labels.get(value, value), key="sv_mcx_contract_picker",
+                )
+                selected_contract = next((row for row in visible_contracts if str(row.get("instrument_id")) == str(selected_id)), {})
+                commodity = str(selected_contract.get("commodity") or "").upper()
+                contract_month = str(selected_contract.get("contract_month") or "")
+                symbol = f"MCX:{selected_id}"
+                st.session_state["sv_mcx_selected_symbol"] = symbol
+                st.session_state["sv_global_symbol"] = symbol
+                st.session_state["sv_global_exchange"] = "MCX"
+
+                # Historical endpoints are cached by the existing partner_api_get
+                # helper for 90 seconds, so Streamlit reruns do not hit MFAPIS each time.
+                with st.spinner(f"Loading {commodity} {contract_month} history…"):
+                    eod_history_payload = partner_api_get(
+                        "market/mcx/eod/history",
+                        json.dumps({"commodity": commodity, "limit": 1000}, sort_keys=True),
+                    )
+                    eod_history_items = mcx_datafeed.extract_mfapis_items(eod_history_payload)
+                    eod_saved = mcx_datafeed.sync_mfapis_eod_history(eod_history_items)
+                selected_eod_history = next(
+                    (row for row in eod_history_items
+                     if str(row.get("commodity") or "").upper() == commodity
+                     and str(row.get("contractMonth") or "").upper() == contract_month.upper()),
+                    {},
+                )
+                if not selected_contract.get("expiry") and selected_eod_history.get("expiryDate"):
+                    expiry_value = pd.to_datetime(selected_eod_history.get("expiryDate"), errors="coerce")
+                    if pd.notna(expiry_value):
+                        selected_contract["expiry"] = expiry_value.strftime("%Y-%m-%d")
+
+                history_col, interval_col = st.columns([2, 1])
+                with history_col:
+                    history_period = st.selectbox("History", ["5d", "1mo", "3mo", "6mo", "1y", "max"], index=3, key="sv_mcx_history_period")
+                with interval_col:
+                    history_interval = st.selectbox("Candle interval", ["5m", "15m", "1h", "1d"], index=3, key="sv_mcx_history_interval")
+
+                tick_history_rows: list[dict[str, Any]] = []
+                if history_interval != "1d":
+                    tick_history_payload = partner_api_get(
+                        "market/mcx/ticks/history",
+                        json.dumps({"commodity": commodity, "limit": 1000}, sort_keys=True),
+                    )
+                    all_tick_history = mcx_datafeed.extract_mfapis_items(tick_history_payload)
+                    for tick_row in all_tick_history:
+                        try:
+                            if mcx_datafeed.mfapis_instrument_id(tick_row) == selected_id:
+                                tick_history_rows.append(tick_row)
+                        except (TypeError, ValueError):
+                            continue
+                    mcx_datafeed.sync_mfapis_tick_history(tick_history_rows)
+
+                quote = mcx_datafeed.latest_quote(selected_id) or {}
+                def _is_selected_mcx_contract(row: dict[str, Any]) -> bool:
+                    try:
+                        return mcx_datafeed.mfapis_instrument_id(row) == selected_id
+                    except (TypeError, ValueError):
+                        return False
+
+                selected_tick = next((row for row in tick_items if _is_selected_mcx_contract(row)), {})
+                change_pct = selected_tick.get("changePct")
+                if change_pct is None:
+                    change_pct = selected_tick.get("change_pct")
+                q1, q2, q3, q4 = st.columns(4)
+                try:
+                    change_delta_text = f"{float(change_pct):+.2f}%" if change_pct is not None else None
+                except (TypeError, ValueError):
+                    change_delta_text = None
+                q1.metric("Last available price", inr(quote.get("ltp")) if quote.get("ltp") is not None else "—", change_delta_text)
+                q2.metric("Volume", f"{float(quote.get('total_traded_qty')):,.0f}" if quote.get("total_traded_qty") is not None else "—")
+                q3.metric("Open interest", f"{float(quote.get('open_interest')):,.0f}" if quote.get("open_interest") is not None else "—")
+                q4.metric("Expiry", str(selected_contract.get("expiry") or "Not supplied"))
+                if quote:
+                    st.caption(f"Source: {quote.get('source') or 'MFAPIS'} · Updated: {quote.get('ts') or 'Timestamp unavailable'}")
+                else:
+                    st.warning("The contract is listed by MFAPIS, but no valid price has been returned for it yet.")
+
+                history = mcx_datafeed.history(selected_id, history_period, history_interval)
+                if not history.empty:
+                    fig = go.Figure(data=[go.Candlestick(
+                        x=history.index, open=history["Open"], high=history["High"],
+                        low=history["Low"], close=history["Close"], name=f"{commodity} {contract_month}",
+                    )])
+                    fig.update_layout(
+                        height=440, margin=dict(l=8, r=8, t=18, b=8),
+                        paper_bgcolor=C["surface"], plot_bgcolor=C["surface"],
+                        font=dict(color=C["text"]), xaxis_rangeslider_visible=False,
+                    )
+                    render_chart(fig, width="stretch", config={"displayModeBar": False})
+                    st.caption(f"{len(history):,} candles · {history.attrs.get('data_source', 'MFAPIS MCX data')} · Stored EOD rows received: {eod_saved:,}")
+                else:
+                    st.info("MFAPIS has not returned enough observations for this contract and interval yet. Try daily candles or another contract month.")
+
+                if st.button("Add contract to watchlist", key="sv_mcx_add_watchlist"):
+                    _open_watchlist_picker(symbol, str(selected_contract.get("symbol") or selected_id), source="mcx_contract")
+                    st.rerun()
+            else:
+                st.warning("No MFAPIS contracts match this search. Clear the query to view all available contracts.")
+
+    with st.expander("MFAPIS data coverage and source details"):
+        st.markdown("""**Automatic endpoints used:**
+- `GET /api/v2/public/market/mcx/eod/latest` — latest EOD commodity rows
+- `GET /api/v2/public/market/mcx/ticks/latest` — latest available intraday tick per contract
+- `GET /api/v2/public/market/mcx/eod/history` — contract-month OHLCV history
+- `GET /api/v2/public/market/mcx/ticks/history` — intraday tick history
+
+The app uses the existing `MFAPIS_API_KEY` in Streamlit secrets/environment. Prices are only shown when returned by MFAPIS. This provider integration is separate from the optional direct MCX exchange gateway.""")
 # =============================================================================
 # 2. EXPLORE STOCKS
 # =============================================================================
@@ -12054,14 +12188,19 @@ elif page == "Settings":
         "Yahoo Finance through yfinance is an unofficial access route. Quotes and fundamentals may be delayed, incomplete, rate-limited or unavailable. It is not represented as a guaranteed live NSE/BSE feed. Intraday history may be limited."
     )
     mcx_status = mcx_datafeed.feed_status()
-    st.markdown("#### MCX direct exchange feed")
-    if mcx_status.get("connected"):
-        st.success("MCX gateway connected · official-feed records are available.")
-    elif mcx_status.get("configured"):
-        st.warning(str(mcx_status.get("message") or "MCX gateway configured but disconnected."))
+    st.markdown("#### MCX market data · MFAPIS")
+    if get_partner_api_key():
+        st.success("MFAPIS API key is configured. MCX EOD and latest-tick endpoints are used by the MCX Markets page.")
     else:
-        st.info("MCX direct feed is pending subscription, access details and decoder configuration.")
-    st.caption("MCX market data is kept separate from Yahoo equity data. It is never silently substituted with an unofficial commodity quote.")
+        st.warning("MFAPIS_API_KEY is not configured. Add the existing provider key to Streamlit secrets or the deployment environment.")
+    st.caption("MFAPIS MCX EOD and latest intraday tick data are kept separate from Yahoo equity data. Latest tick availability depends on MFAPIS publishing and the account's API entitlement.")
+    with st.expander("Optional direct MCX exchange gateway"):
+        if mcx_status.get("connected"):
+            st.success("Direct MCX gateway connected · separately licensed exchange-feed records are available.")
+        elif mcx_status.get("configured"):
+            st.warning(str(mcx_status.get("message") or "Direct MCX gateway configured but disconnected."))
+        else:
+            st.info("A separate direct MCX exchange feed is optional; it is not required for the MFAPIS integration.")
     if get_partner_api_key():
         st.success("Authenticated India-market data integration is connected. Provider-backed datasets are shown only where verified records are returned.")
     else:
