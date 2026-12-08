@@ -20,7 +20,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.2.0"
+MODEL_VERSION = "1.3.0"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -376,6 +376,105 @@ def _selection_boundary(
     # If a news-covered sample is available, reserve its earliest possible
     # holdout too, so model selection cannot consume those final test labels.
     return min(boundaries)
+
+def intraday_signal_decision(
+    forecast_result: Mapping[str, Any] | None,
+    verdict: Mapping[str, Any] | None,
+    entry_price: float,
+    atr: float,
+    neutral_band: float = 0.0015,
+    atr_multiple: float = 1.5,
+) -> dict[str, Any]:
+    """Classify an intraday forecast without bypassing the holdout gate.
+
+    A failed validation is reported as a directional WATCH when the forecast
+    is directional and the projected move clears the risk-distance filter.
+    It is never promoted to BUY/SELL. Neutral, conflicting or too-small moves
+    remain NO TRADE, with a stock-specific reason.
+    """
+    result = forecast_result or {}
+    view = verdict or {}
+    entry = safe_num(entry_price)
+    volatility = safe_num(atr)
+    estimate = safe_num(result.get("estimate"))
+    expected_return = safe_num(result.get("return"))
+
+    if not all(np.isfinite(value) and value > 0 for value in (entry, volatility, estimate)):
+        return {
+            "action": "UNAVAILABLE",
+            "direction": 0,
+            "is_tradeable": False,
+            "projected_move": np.nan,
+            "minimum_move": np.nan,
+            "reason": "Entry, forecast estimate or ATR is unavailable.",
+            "validation_passed": False,
+            "validation_detail": "Validation metrics unavailable.",
+        }
+
+    if not np.isfinite(expected_return):
+        expected_return = estimate / entry - 1.0
+    projected_move = estimate / entry - 1.0
+    raw_tilt = str(view.get("raw_tilt", "UNAVAILABLE")).upper()
+    direction = 1 if raw_tilt == "BULLISH" else -1 if raw_tilt == "BEARISH" else 0
+    validation_passed = bool(view.get("validation_passed", False))
+    risk_distance = atr_multiple * volatility
+    minimum_move = max(neutral_band * entry, risk_distance)
+
+    mae = safe_num(result.get("mae"))
+    baseline_mae = safe_num(result.get("baseline_mae"))
+    directional_accuracy = safe_num(result.get("directional_accuracy"))
+    test_count = int(safe_num(result.get("test_count")) or 0)
+    metric_parts: list[str] = []
+    if np.isfinite(directional_accuracy):
+        metric_parts.append(f"direction accuracy {directional_accuracy:.1%}")
+    if np.isfinite(mae) and np.isfinite(baseline_mae):
+        metric_parts.append(f"MAE {mae:.3%} vs zero-return baseline {baseline_mae:.3%}")
+    if test_count > 0:
+        metric_parts.append(f"{test_count} holdout bars")
+    validation_detail = " · ".join(metric_parts) or str(
+        view.get("validation_note") or "Validation metrics unavailable."
+    )
+
+    if direction == 0:
+        action = "NO TRADE"
+        reason = (
+            f"Forecast is neutral ({expected_return:+.2%}); the directional band is "
+            f"±{neutral_band:.2%}."
+        )
+    elif direction * (estimate - entry) <= 0:
+        action = "NO TRADE"
+        side = "bullish" if direction > 0 else "bearish"
+        reason = f"The {side} model direction conflicts with the projected price relative to entry."
+    elif abs(estimate - entry) < minimum_move:
+        action = "NO TRADE"
+        reason = (
+            f"Projected move {abs(projected_move):.2%} is below the required "
+            f"risk-distance threshold {minimum_move / entry:.2%}."
+        )
+    elif not validation_passed:
+        action = "BULLISH WATCH" if direction > 0 else "BEARISH WATCH"
+        validation_note = str(
+            view.get("validation_note") or "The independent holdout checks were not passed."
+        )
+        reason = (
+            f"Directional setup detected, but not validated: {validation_note} "
+            "Watch only; no trade levels are issued."
+        )
+    else:
+        action = "BUY" if direction > 0 else "SELL"
+        reason = "Holdout validation passed and the projected move clears the risk-distance threshold."
+
+    return {
+        "action": action,
+        "direction": direction,
+        "is_tradeable": action in {"BUY", "SELL"},
+        "projected_move": float(projected_move),
+        "minimum_move": float(minimum_move),
+        "reason": reason,
+        "validation_passed": validation_passed,
+        "validation_detail": validation_detail,
+    }
+
 
 def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, Any]:
     """Turn a model return estimate into a cautious, validation-aware verdict."""
