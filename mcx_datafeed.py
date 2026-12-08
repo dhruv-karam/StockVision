@@ -22,7 +22,7 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-MODULE_VERSION = "0.1.0"
+MODULE_VERSION = "0.2.0"
 DEFAULT_DATA_DIR = Path(os.getenv("STOCKVISION_MCX_DATA_DIR", str(Path(__file__).resolve().parent / "data" / "mcx")))
 DB_PATH = Path(os.getenv("STOCKVISION_MCX_DB_PATH", str(DEFAULT_DATA_DIR / "market_data.sqlite3")))
 GATEWAY_URL = os.getenv("STOCKVISION_MCX_GATEWAY_URL", "").strip().rstrip("/")
@@ -74,6 +74,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             lot_size REAL,
             tick_size REAL,
             quotation_unit TEXT,
+            contract_month TEXT,
             raw_json TEXT NOT NULL DEFAULT '{}',
             updated_at TEXT NOT NULL
         );
@@ -140,6 +141,10 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Safe in-place migration for databases created by earlier STOCKVISION builds.
+    contract_columns = {row[1] for row in conn.execute("PRAGMA table_info(mcx_contracts)").fetchall()}
+    if "contract_month" not in contract_columns:
+        conn.execute("ALTER TABLE mcx_contracts ADD COLUMN contract_month TEXT")
     conn.commit()
 
 
@@ -165,7 +170,7 @@ def _timestamp(value: Any = None) -> str:
     return stamp.isoformat(timespec="milliseconds")
 
 
-def ingest_quote(message: dict[str, Any]) -> None:
+def ingest_quote(message: dict[str, Any], *, update_feed_state: bool = True) -> None:
     """Persist one decoded MCX L1 quote/trade update.
 
     The feed decoder should map the exchange message to this normalized shape:
@@ -209,8 +214,9 @@ def ingest_quote(message: dict[str, Any]) -> None:
                  high=COALESCE(excluded.high,mcx_quotes.high),
                  low=COALESCE(excluded.low,mcx_quotes.low),
                  close=COALESCE(excluded.close,mcx_quotes.close),
-                 total_traded_qty=excluded.total_traded_qty,
-                 open_interest=excluded.open_interest,atp=excluded.atp,value=excluded.value,
+                 total_traded_qty=COALESCE(excluded.total_traded_qty,mcx_quotes.total_traded_qty),
+                 open_interest=COALESCE(excluded.open_interest,mcx_quotes.open_interest),
+                 atp=COALESCE(excluded.atp,mcx_quotes.atp),value=COALESCE(excluded.value,mcx_quotes.value),
                  source=excluded.source,raw_json=excluded.raw_json""",
             (instrument_id, ts, fields["ltp"], fields["ltq"], fields["bid"], fields["bid_qty"],
              fields["ask"], fields["ask_qty"], fields["open"], fields["high"], fields["low"],
@@ -222,14 +228,15 @@ def ingest_quote(message: dict[str, Any]) -> None:
                VALUES(?,?,?,?,?,?)""",
             (instrument_id, ts, ltp, fields["total_traded_qty"], fields["open_interest"], source),
         )
-        conn.execute(
-            """INSERT INTO mcx_feed_state(id,connected,last_heartbeat,last_message,last_error,feed_type,updated_at)
-               VALUES(1,1,?,?,NULL,?,?)
-               ON CONFLICT(id) DO UPDATE SET connected=1,last_heartbeat=excluded.last_heartbeat,
-                 last_message=excluded.last_message,last_error=NULL,feed_type=excluded.feed_type,
-                 updated_at=excluded.updated_at""",
-            (ts, "quote", str(message.get("feed_type") or "L1"), _timestamp()),
-        )
+        if update_feed_state:
+            conn.execute(
+                """INSERT INTO mcx_feed_state(id,connected,last_heartbeat,last_message,last_error,feed_type,updated_at)
+                   VALUES(1,1,?,?,NULL,?,?)
+                   ON CONFLICT(id) DO UPDATE SET connected=1,last_heartbeat=excluded.last_heartbeat,
+                     last_message=excluded.last_message,last_error=NULL,feed_type=excluded.feed_type,
+                     updated_at=excluded.updated_at""",
+                (ts, "quote", str(message.get("feed_type") or "L1"), _timestamp()),
+            )
 
 
 def ingest_candle(message: dict[str, Any]) -> None:
@@ -293,6 +300,7 @@ _COLUMN_ALIASES = {
     "lot_size": {"lotsize", "marketlotsize", "contractsize", "minimumlotsize"},
     "tick_size": {"ticksize", "pricetick", "minimumpricevariation"},
     "quotation_unit": {"quotationunit", "unit", "priceunit"},
+    "contract_month": {"contractmonth", "contractperiod", "month"},
 }
 
 
@@ -351,7 +359,7 @@ def normalise_contract_master(frame: pd.DataFrame) -> pd.DataFrame:
         if column not in out:
             out[column] = None
         out[column] = pd.to_numeric(out[column], errors="coerce")
-    for column in ("option_type", "quotation_unit"):
+    for column in ("option_type", "quotation_unit", "contract_month"):
         if column not in out:
             out[column] = None
     return out.drop_duplicates("instrument_id", keep="last").reset_index(drop=True)
@@ -380,18 +388,225 @@ def upsert_contract_records(records: list[dict[str, Any]]) -> int:
                 str(row.instrument_id), str(row.symbol), _text(row.get("commodity")),
                 _text(row.get("product")), row.get("expiry"), row.get("option_type"),
                 _number(row.get("strike")), _number(row.get("lot_size")), _number(row.get("tick_size")),
-                row.get("quotation_unit"), json.dumps(row.to_dict(), default=str), now,
+                row.get("quotation_unit"), _text(row.get("contract_month")) or None,
+                json.dumps(row.to_dict(), default=str), now,
             ))
         conn.executemany(
             """INSERT INTO mcx_contracts(instrument_id,symbol,commodity,product,expiry,option_type,strike,
-                 lot_size,tick_size,quotation_unit,raw_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                 lot_size,tick_size,quotation_unit,contract_month,raw_json,updated_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                  ON CONFLICT(instrument_id) DO UPDATE SET symbol=excluded.symbol,commodity=excluded.commodity,
                  product=excluded.product,expiry=excluded.expiry,option_type=excluded.option_type,
                  strike=excluded.strike,lot_size=excluded.lot_size,tick_size=excluded.tick_size,
-                 quotation_unit=excluded.quotation_unit,raw_json=excluded.raw_json,updated_at=excluded.updated_at""",
+                 quotation_unit=excluded.quotation_unit,contract_month=excluded.contract_month,
+                 raw_json=excluded.raw_json,updated_at=excluded.updated_at""",
             rows,
         )
     return len(normal)
+
+
+
+
+def extract_mfapis_items(payload: Any) -> list[dict[str, Any]]:
+    """Read an MFAPIS list response without assuming one envelope variant."""
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if not isinstance(payload, dict):
+        return []
+    for key in ("items", "list", "rows", "results"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, dict)]
+    data = payload.get("data")
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        for key in ("items", "list", "rows", "results"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+def mfapis_instrument_id(row: dict[str, Any]) -> str:
+    """Build a stable local contract key from documented MFAPIS contract fields.
+
+    This is a STOCKVISION key, not an MCX exchange security ID. The public
+    MFAPIS MCX endpoints identify futures by commodity + contractMonth and may
+    additionally provide yahooSymbol.
+    """
+    commodity = _text(row.get("commodity") or row.get("underlying")).upper()
+    month = _text(row.get("contractMonth") or row.get("contract_month")).upper()
+    external = _text(row.get("yahooSymbol") or row.get("symbol")).upper()
+    token_source = f"{commodity}-{month}" if commodity and month else f"{commodity}-{external}"
+    token = "".join(ch for ch in token_source if ch.isalnum() or ch in "-_.")
+    if not commodity or not token:
+        raise ValueError("MFAPIS MCX row must include commodity and contractMonth (or a contract symbol).")
+    return f"MFAPIS-{token}"[:120]
+
+
+def mfapis_contract_record(row: dict[str, Any]) -> dict[str, Any]:
+    """Map one MFAPIS MCX EOD/tick row into STOCKVISION's contract store."""
+    commodity = _text(row.get("commodity") or row.get("underlying")).upper()
+    contract_month = _text(row.get("contractMonth") or row.get("contract_month"))
+    external_symbol = _text(row.get("yahooSymbol") or row.get("symbol"))
+    if not contract_month and not external_symbol:
+        raise ValueError("MFAPIS MCX row has no contract month or contract symbol.")
+    instrument_id = mfapis_instrument_id(row)
+    month_label = contract_month or external_symbol
+    expiry = row.get("expiryDate") or row.get("expiry") or row.get("lastTradingDate")
+    if expiry:
+        parsed = pd.to_datetime(expiry, errors="coerce")
+        expiry = parsed.strftime("%Y-%m-%d") if pd.notna(parsed) else None
+    else:
+        expiry = None
+    return {
+        "instrument_id": instrument_id,
+        "symbol": f"{commodity} {month_label}".strip(),
+        "commodity": commodity,
+        "product": "FUTURES",
+        "expiry": expiry,
+        "contract_month": contract_month or None,
+        "quotation_unit": _text(row.get("currency"), "INR"),
+    }
+
+
+def sync_mfapis_snapshot(
+    eod_items: list[dict[str, Any]] | None = None,
+    tick_items: list[dict[str, Any]] | None = None,
+) -> dict[str, int]:
+    """Persist MFAPIS MCX EOD latest + intraday tick snapshots automatically.
+
+    MFAPIS records are tagged separately and never mark the private licensed
+    MCX direct-feed gateway heartbeat as connected.
+    """
+    eod_items = [row for row in (eod_items or []) if isinstance(row, dict)]
+    tick_items = [row for row in (tick_items or []) if isinstance(row, dict)]
+    contract_rows: dict[str, dict[str, Any]] = {}
+    for row in eod_items + tick_items:
+        try:
+            instrument_id = mfapis_instrument_id(row)
+            record = mfapis_contract_record(row)
+        except ValueError:
+            continue
+        # Merge sparse tick metadata over the EOD contract row without replacing
+        # useful expiry/product fields with empty values from the tick response.
+        merged = contract_rows.get(instrument_id, {}).copy()
+        for key, value in row.items():
+            if value is not None and value != "":
+                merged[key] = value
+        contract_rows[instrument_id] = mfapis_contract_record(merged)
+    contracts_upserted = upsert_contract_records(list(contract_rows.values())) if contract_rows else 0
+
+    # EOD prices are explicitly tagged as end-of-day, never as intraday quotes.
+    eod_quotes = 0
+    for row in eod_items:
+        try:
+            instrument_id = mfapis_instrument_id(row)
+        except ValueError:
+            continue
+        close = row.get("closePrice") or row.get("settlePrice")
+        close_value = _number(close)
+        if close_value is None or close_value <= 0:
+            continue
+        try:
+            ingest_quote({
+                "instrument_id": instrument_id,
+                "timestamp": row.get("tradeDate"),
+                "ltp": close_value,
+                "open": row.get("openPrice"),
+                "high": row.get("highPrice"),
+                "low": row.get("lowPrice"),
+                "close": close_value,
+                "volume": row.get("volume"),
+                "open_interest": row.get("openInterest"),
+                "source": "MFAPIS MCX EOD",
+            }, update_feed_state=False)
+            eod_quotes += 1
+        except (TypeError, ValueError):
+            continue
+
+    ticks_upserted = 0
+    for row in tick_items:
+        try:
+            instrument_id = mfapis_instrument_id(row)
+        except ValueError:
+            continue
+        ltp = _number(row.get("ltp"))
+        if ltp is None or ltp <= 0:
+            continue
+        try:
+            ingest_quote({
+                "instrument_id": instrument_id,
+                "timestamp": row.get("tickTime") or row.get("timestamp"),
+                "ltp": ltp,
+                "volume": row.get("volume"),
+                "source": "MFAPIS MCX intraday ticks",
+                "feed_type": "MFAPIS_TICK",
+            }, update_feed_state=False)
+            ticks_upserted += 1
+        except (TypeError, ValueError):
+            continue
+    return {"contracts": contracts_upserted, "eod_quotes": eod_quotes, "ticks": ticks_upserted}
+
+
+def sync_mfapis_eod_history(rows: list[dict[str, Any]] | None) -> int:
+    """Persist MFAPIS MCX daily OHLCV for each commodity-contract month."""
+    rows = [row for row in (rows or []) if isinstance(row, dict)]
+    contract_map: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            record = mfapis_contract_record(row)
+        except ValueError:
+            continue
+        contract_map[record["instrument_id"]] = record
+    if contract_map:
+        upsert_contract_records(list(contract_map.values()))
+
+    count = 0
+    for row in rows:
+        try:
+            instrument_id = mfapis_instrument_id(row)
+            ingest_candle({
+                "instrument_id": instrument_id,
+                "timestamp": row.get("tradeDate"),
+                "interval": "1d",
+                "open": row.get("openPrice"),
+                "high": row.get("highPrice"),
+                "low": row.get("lowPrice"),
+                "close": row.get("closePrice") or row.get("settlePrice"),
+                "volume": row.get("volume"),
+                "open_interest": row.get("openInterest"),
+                "source": "MFAPIS MCX EOD history",
+            })
+            count += 1
+        except (TypeError, ValueError):
+            continue
+    return count
+
+
+def sync_mfapis_tick_history(rows: list[dict[str, Any]] | None) -> int:
+    """Persist MFAPIS intraday ticks; only actual returned records are stored."""
+    count = 0
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            instrument_id = mfapis_instrument_id(row)
+            ltp = _number(row.get("ltp"))
+            if ltp is None or ltp <= 0:
+                continue
+            ingest_quote({
+                "instrument_id": instrument_id,
+                "timestamp": row.get("tickTime") or row.get("timestamp"),
+                "ltp": ltp,
+                "volume": row.get("volume"),
+                "source": "MFAPIS MCX tick history",
+            }, update_feed_state=False)
+            count += 1
+        except (TypeError, ValueError):
+            continue
+    return count
 
 
 def _remote_post(path: str, payload: dict[str, Any]) -> Any:
@@ -555,7 +770,7 @@ def history(instrument_id: Any, period: str = "1y", interval: str = "1d") -> pd.
     with _connect() as conn:
         rows = conn.execute(
             """SELECT ts AS Date,open AS Open,high AS High,low AS Low,close AS Close,
-               volume AS Volume,open_interest AS OpenInterest FROM mcx_candles
+               volume AS Volume,open_interest AS OpenInterest,source AS Source FROM mcx_candles
                WHERE instrument_id=? AND interval=? AND ts>=? ORDER BY ts""",
             (key, interval, start),
         ).fetchall()
@@ -565,7 +780,9 @@ def history(instrument_id: Any, period: str = "1y", interval: str = "1d") -> pd.
         for col in ("Open", "High", "Low", "Close", "Volume", "OpenInterest"):
             if col in frame:
                 frame[col] = pd.to_numeric(frame[col], errors="coerce")
-        frame.attrs["data_source"] = "MCX Direct Feed / Exchange historical data"
+        source_values = sorted({str(value) for value in frame["Source"].dropna().tolist() if str(value).strip()}) if "Source" in frame else []
+        frame.attrs["data_source"] = ", ".join(source_values) if source_values else "MCX historical data"
+        frame = frame.drop(columns=["Source"], errors="ignore")
         return frame.dropna(subset=["Open", "High", "Low", "Close"])
     # L1 tick data can produce intraday research candles, but only from ticks
     # actually ingested from the licensed feed. No synthetic bars are created.
@@ -590,6 +807,17 @@ def history(instrument_id: Any, period: str = "1y", interval: str = "1d") -> pd.
             grouped.attrs["data_source"] = "MCX Direct Feed / aggregated L1 ticks"
             return grouped
     return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+
+
+
+def data_counts() -> dict[str, int]:
+    """Return persisted MCX contract, quote and candle counts (all providers)."""
+    with _connect() as conn:
+        return {
+            "contracts": int(conn.execute("SELECT COUNT(*) FROM mcx_contracts").fetchone()[0]),
+            "quotes": int(conn.execute("SELECT COUNT(*) FROM mcx_quotes").fetchone()[0]),
+            "candles": int(conn.execute("SELECT COUNT(*) FROM mcx_candles").fetchone()[0]),
+        }
 
 
 def provider_summary() -> dict[str, Any]:
