@@ -7636,8 +7636,12 @@ def render_fundamental_risk_assessment(
     benchmark_prices: pd.DataFrame | None = None,
     info: dict[str, Any] | None = None,
     key_prefix: str = "risk",
+    *,
+    show_card: bool = True,
+    show_details: bool = True,
+    include_manual_verification: bool = True,
 ) -> dict[str, Any] | None:
-    """Render the 15-parameter scorecard and transparent per-metric evidence."""
+    """Render the risk card and/or its detailed 15-parameter evidence."""
     if not symbol:
         return None
     company_info = info if isinstance(info, dict) else get_company_info(symbol)
@@ -7648,43 +7652,67 @@ def render_fundamental_risk_assessment(
     fundamentals = build_stock_risk_fundamentals(company_info, statements)
 
     suffix = _slug(symbol)
-    with st.expander("Manual verification · promoter pledging and governance", expanded=False):
-        st.caption(
-            "These items are not assumed to be clear when a public-data feed omits them. "
-            "Check the latest NSE disclosures and annual report before marking the review complete."
-        )
-        provider_pledge = safe_num(fundamentals.get("promoter_pledging_pct"))
-        pledge_default = f"{provider_pledge:.2f}" if np.isfinite(provider_pledge) else ""
-        pledge_text = st.text_input(
-            "Promoter shares pledged · % of promoter holding",
-            value=pledge_default,
-            placeholder="Enter verified percentage; leave blank if unavailable",
-            key=f"sv_risk_pledge_{key_prefix}_{suffix}",
-        )
-        manual_pledge = safe_num(pledge_text)
+    if include_manual_verification:
+        with st.expander("Manual verification · promoter pledging and governance", expanded=False):
+            st.caption(
+                "These items are not assumed to be clear when a public-data feed omits them. "
+                "Check the latest NSE disclosures and annual report before marking the review complete."
+            )
+            provider_pledge = safe_num(fundamentals.get("promoter_pledging_pct"))
+            pledge_default = f"{provider_pledge:.2f}" if np.isfinite(provider_pledge) else ""
+            pledge_text = st.text_input(
+                "Promoter shares pledged · % of promoter holding",
+                value=pledge_default,
+                placeholder="Enter verified percentage; leave blank if unavailable",
+                key=f"sv_risk_pledge_{key_prefix}_{suffix}",
+            )
+            manual_pledge = safe_num(pledge_text)
+            if np.isfinite(manual_pledge) and 0 <= manual_pledge <= 100:
+                fundamentals["promoter_pledging_pct"] = manual_pledge
+            elif pledge_text.strip():
+                st.warning("Enter a promoter pledging value from 0 to 100, or leave it blank.")
+
+            governance_reviewed = st.checkbox(
+                "I reviewed the latest annual report and exchange disclosures",
+                value=False,
+                key=f"sv_risk_governance_reviewed_{key_prefix}_{suffix}",
+            )
+            flag_cols = st.columns(2)
+            governance_flags = {
+                "auditor_resigned": flag_cols[0].checkbox("Auditor resignation / replacement", key=f"sv_risk_auditor_resigned_{key_prefix}_{suffix}"),
+                "qualified_audit_opinion": flag_cols[1].checkbox("Qualified audit opinion", key=f"sv_risk_qualified_audit_{key_prefix}_{suffix}"),
+                "internal_control_weakness": flag_cols[0].checkbox("Material internal-control weakness", key=f"sv_risk_controls_{key_prefix}_{suffix}"),
+                "related_party_red_flags": flag_cols[1].checkbox("Related-party transaction red flags", key=f"sv_risk_related_party_{key_prefix}_{suffix}"),
+                "regulatory_or_fraud_action": flag_cols[0].checkbox("Regulatory action / fraud investigation", key=f"sv_risk_regulatory_{key_prefix}_{suffix}"),
+            }
+            if governance_reviewed:
+                fundamentals["governance_review_completed"] = True
+                fundamentals.update(governance_flags)
+            else:
+                fundamentals["governance_review_completed"] = False
+
+    else:
+        # The compact Research-page card reads any verified values saved by the
+        # detailed risk form lower on the page, without rendering duplicate controls.
+        pledge_key = f"sv_risk_pledge_{key_prefix}_{suffix}"
+        manual_pledge = safe_num(st.session_state.get(pledge_key, ""))
         if np.isfinite(manual_pledge) and 0 <= manual_pledge <= 100:
             fundamentals["promoter_pledging_pct"] = manual_pledge
-        elif pledge_text.strip():
-            st.warning("Enter a promoter pledging value from 0 to 100, or leave it blank.")
-
-        governance_reviewed = st.checkbox(
-            "I reviewed the latest annual report and exchange disclosures",
-            value=False,
-            key=f"sv_risk_governance_reviewed_{key_prefix}_{suffix}",
-        )
-        flag_cols = st.columns(2)
-        governance_flags = {
-            "auditor_resigned": flag_cols[0].checkbox("Auditor resignation / replacement", key=f"sv_risk_auditor_resigned_{key_prefix}_{suffix}"),
-            "qualified_audit_opinion": flag_cols[1].checkbox("Qualified audit opinion", key=f"sv_risk_qualified_audit_{key_prefix}_{suffix}"),
-            "internal_control_weakness": flag_cols[0].checkbox("Material internal-control weakness", key=f"sv_risk_controls_{key_prefix}_{suffix}"),
-            "related_party_red_flags": flag_cols[1].checkbox("Related-party transaction red flags", key=f"sv_risk_related_party_{key_prefix}_{suffix}"),
-            "regulatory_or_fraud_action": flag_cols[0].checkbox("Regulatory action / fraud investigation", key=f"sv_risk_regulatory_{key_prefix}_{suffix}"),
-        }
+        governance_reviewed_key = f"sv_risk_governance_reviewed_{key_prefix}_{suffix}"
+        governance_reviewed = bool(st.session_state.get(governance_reviewed_key, False))
+        fundamentals["governance_review_completed"] = governance_reviewed
         if governance_reviewed:
-            fundamentals["governance_review_completed"] = True
-            fundamentals.update(governance_flags)
-        else:
-            fundamentals["governance_review_completed"] = False
+            review_flags = {
+                "auditor_resigned": "sv_risk_auditor_resigned",
+                "qualified_audit_opinion": "sv_risk_qualified_audit",
+                "internal_control_weakness": "sv_risk_controls",
+                "related_party_red_flags": "sv_risk_related_party",
+                "regulatory_or_fraud_action": "sv_risk_regulatory",
+            }
+            for field_name, key_name in review_flags.items():
+                fundamentals[field_name] = bool(
+                    st.session_state.get(f"{key_name}_{key_prefix}_{suffix}", False)
+                )
 
     benchmark = benchmark_prices if isinstance(benchmark_prices, pd.DataFrame) else pd.DataFrame()
     try:
@@ -7698,69 +7726,72 @@ def render_fundamental_risk_assessment(
         st.warning(f"Fundamental risk scoring could not be completed: {exc}")
         return None
 
-    company_name = str(company_info.get("longName") or company_info.get("shortName") or symbol)
-    risk_card = ml_model.render_risk_card_html(result, stock_name=company_name, ticker=symbol)
-    components.html(risk_card, height=150, scrolling=False)
-    st.caption(
-        f"Risk model v{result.get('model_version', '—')} · "
-        f"{result.get('metrics_available', 0)}/{result.get('metrics_expected', 0)} inputs scored · "
-        f"{result.get('coverage_pct', 0):.1f}% weighted coverage · "
-        "Higher scores mean higher risk. Display score is rounded to 10-point increments."
-    )
-    if result.get("assessment_status") != "ASSESSED":
-        st.warning(
-            f"Official risk classification withheld: data coverage is below the "
-            f"{result.get('minimum_coverage_pct', 70):.0f}% minimum. "
-            "Review missing inputs rather than interpreting a provisional score as a confirmed assessment."
-        )
+    if show_card:
+        company_name = str(company_info.get("longName") or company_info.get("shortName") or symbol)
+        risk_card = ml_model.render_risk_card_html(result, stock_name=company_name, ticker=symbol)
+        components.html(risk_card, height=150, scrolling=False)
+        if show_details:
+            st.caption(
+                f"Risk model v{result.get('model_version', '—')} · "
+                f"{result.get('metrics_available', 0)}/{result.get('metrics_expected', 0)} inputs scored · "
+                f"{result.get('coverage_pct', 0):.1f}% weighted coverage · "
+                "Higher scores mean higher risk. Display score is rounded to 10-point increments."
+            )
+        if result.get("assessment_status") != "ASSESSED":
+            st.warning(
+                f"Official risk classification withheld: data coverage is below the "
+                f"{result.get('minimum_coverage_pct', 70):.0f}% minimum. "
+                "Review missing inputs rather than interpreting a provisional score as a confirmed assessment."
+            )
 
-    with st.expander("15-parameter risk breakdown", expanded=True):
-        metric_rows = []
-        for metric, details in result.get("metric_scores", {}).items():
-            state = details.get("status", "missing_or_invalid")
-            state_label = {
-                "scored": "Scored",
-                "missing_or_invalid": "Missing / not supplied",
-                "not_applicable_for_financial_sector": "Not applicable for financial sector",
-            }.get(state, state)
-            metric_rows.append({
-                "Parameter": details.get("label", metric),
-                "Observed value": _risk_value_display(metric, details.get("value")),
-                "Risk points / 100": details.get("risk_score") if details.get("risk_score") is not None else "—",
-                "Weight (%)": details.get("weight"),
-                "Data status": state_label,
-            })
-        if metric_rows:
-            sv_dataframe(pd.DataFrame(metric_rows), hide_index=True, width="stretch")
+    if show_details:
+        with st.expander("15-parameter risk breakdown", expanded=True):
+            metric_rows = []
+            for metric, details in result.get("metric_scores", {}).items():
+                state = details.get("status", "missing_or_invalid")
+                state_label = {
+                    "scored": "Scored",
+                    "missing_or_invalid": "Missing / not supplied",
+                    "not_applicable_for_financial_sector": "Not applicable for financial sector",
+                }.get(state, state)
+                metric_rows.append({
+                    "Parameter": details.get("label", metric),
+                    "Observed value": _risk_value_display(metric, details.get("value")),
+                    "Risk points / 100": details.get("risk_score") if details.get("risk_score") is not None else "—",
+                    "Weight (%)": details.get("weight"),
+                    "Data status": state_label,
+                })
+            if metric_rows:
+                sv_dataframe(pd.DataFrame(metric_rows), hide_index=True, width="stretch")
 
-        category_scores = result.get("category_scores", {})
-        if category_scores:
-            st.markdown("**Category scores · higher means more risk**")
-            category_frame = pd.DataFrame([
-                {"Category": name, "Risk points / 100": value}
-                for name, value in category_scores.items()
-            ]).sort_values("Risk points / 100", ascending=False)
-            sv_dataframe(category_frame, hide_index=True, width="stretch")
+            category_scores = result.get("category_scores", {})
+            if category_scores:
+                st.markdown("**Category scores · higher means more risk**")
+                category_frame = pd.DataFrame([
+                    {"Category": name, "Risk points / 100": value}
+                    for name, value in category_scores.items()
+                ]).sort_values("Risk points / 100", ascending=False)
+                sv_dataframe(category_frame, hide_index=True, width="stretch")
 
-        contributors = result.get("top_risk_contributors", [])
-        if contributors:
-            st.markdown("**Largest weighted risk contributors**")
-            contributor_frame = pd.DataFrame([
-                {
-                    "Parameter": item.get("label"),
-                    "Metric risk / 100": item.get("risk_score"),
-                    "Weight (%)": item.get("weight"),
-                    "Weighted contribution": item.get("weighted_risk_points"),
-                }
-                for item in contributors
-            ])
-            sv_dataframe(contributor_frame, hide_index=True, width="stretch")
-        missing = result.get("missing_metrics", [])
-        if missing:
-            st.caption("Not supplied by current feeds: " + ", ".join(missing))
-        excluded = result.get("sector_excluded_metrics", [])
-        if excluded:
-            st.caption("Sector-adjusted exclusions: " + ", ".join(excluded))
+            contributors = result.get("top_risk_contributors", [])
+            if contributors:
+                st.markdown("**Largest weighted risk contributors**")
+                contributor_frame = pd.DataFrame([
+                    {
+                        "Parameter": item.get("label"),
+                        "Metric risk / 100": item.get("risk_score"),
+                        "Weight (%)": item.get("weight"),
+                        "Weighted contribution": item.get("weighted_risk_points"),
+                    }
+                    for item in contributors
+                ])
+                sv_dataframe(contributor_frame, hide_index=True, width="stretch")
+            missing = result.get("missing_metrics", [])
+            if missing:
+                st.caption("Not supplied by current feeds: " + ", ".join(missing))
+            excluded = result.get("sector_excluded_metrics", [])
+            if excluded:
+                st.caption("Sector-adjusted exclusions: " + ", ".join(excluded))
 
     return result
 
@@ -8376,6 +8407,26 @@ def render_research_forecasting(symbol: str) -> None:
 # 8. RISK ANALYSIS
 # =============================================================================
 
+def render_research_risk_card(symbol: str) -> None:
+    """Place the compact AI Risk View directly beneath the recommendation card."""
+    if not symbol:
+        return
+    risk_history = get_history(symbol, "5y")
+    if risk_history.empty:
+        return
+    benchmark_history = get_history("^NSEI", "5y")
+    render_fundamental_risk_assessment(
+        symbol,
+        risk_history,
+        benchmark_history,
+        info=get_company_info(symbol),
+        key_prefix="research",
+        show_card=True,
+        show_details=False,
+        include_manual_verification=False,
+    )
+
+
 def render_research_risk(symbol: str) -> None:
     """Render fundamental risk scoring alongside the existing historical risk view."""
     st.markdown("### Risk Analysis")
@@ -8397,6 +8448,9 @@ def render_research_risk(symbol: str) -> None:
             benchmark_history,
             info=get_company_info(symbol),
             key_prefix="research",
+            show_card=False,
+            show_details=True,
+            include_manual_verification=True,
         )
 
         stats = compute_risk(frame, None)
@@ -10010,6 +10064,7 @@ elif page == "Explore Stocks":
             research_history = get_history(exchange_symbol, "5y")
             if not research_history.empty:
                 research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
+                render_research_risk_card(exchange_symbol)
 
                 # A compact downloadable summary report complements the layout's
                 # Summary report link without adding another dashboard/card section.
