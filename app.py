@@ -35,6 +35,7 @@ except ImportError:
 import yfinance as yf
 from plotly.subplots import make_subplots
 import ml_model
+import mcx_datafeed
 from ui_compat import get_native_dataframe_api
 from stockvision_database import (
     DB_PATH,
@@ -216,7 +217,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.38.0"
+APP_VERSION = "4.40.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -289,7 +290,7 @@ SORTABLE_WATCHLIST_STYLE = """
     background: rgba(120,151,184,.07) !important;
 }
 """
-DATA_SOURCE = "Yahoo Finance via yfinance"
+DATA_SOURCE = "Yahoo Finance via yfinance (equities) · Official MCX feed gateway (when activated)"
 
 # Self-contained browser autocomplete component. JavaScript filters immediately
 # on every keystroke; debounced query events let Python enrich suggestions with
@@ -891,6 +892,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
  const iconPaths={
   Markets:'<path d="M3 3v18h18"/><path d="M7 14V8m-2 3h4m4 3V5m-2 6h4m4 8V9m-2 5h4"/>',
   Stocks:'<path d="M3 3v18h18"/><path d="m6 15 4-4 3 2 5-7"/><path d="M15 6h3v3"/>',
+  MCX:'<path d="M4 19V5m0 14h16"/><path d="m7 15 3-4 3 2 4-7"/><path d="M14 6h3v3"/>',
   Watchlist:'<path d="M6 3.75h12a1 1 0 0 1 1 1V21l-7-4-7 4V4.75a1 1 0 0 1 1-1Z"/>'
  };
  function send(value){
@@ -1628,7 +1630,7 @@ COMPANY_DIRECTORY = {
 }
 
 PAGES = [
-    "Market Dashboard", "Explore Stocks", "Technical Analysis",
+    "Market Dashboard", "Explore Stocks", "MCX Markets", "Technical Analysis",
     "Fundamental Analysis", "Company Comparison", "AI Forecasting",
     "Risk Analysis", "Trading Planner",
     "AI Stock Scanner", "Watchlist & Alerts", "News & Sentiment", "Settings",
@@ -1643,9 +1645,9 @@ if "sv_page" not in st.session_state:
     st.session_state.sv_page = "Market Dashboard"
 if "sv_global_symbol" not in st.session_state:
     st.session_state.sv_global_symbol = "RELIANCE"
-if st.session_state.get("sv_explore_exchange") not in (None, "NSE", "BSE"):
+if st.session_state.get("sv_explore_exchange") not in (None, "NSE", "BSE", "MCX"):
     st.session_state.sv_explore_exchange = "NSE"
-if st.session_state.get("sv_global_exchange") not in (None, "NSE", "BSE"):
+if st.session_state.get("sv_global_exchange") not in (None, "NSE", "BSE", "MCX"):
     st.session_state.sv_global_exchange = "NSE"
 
 DARK = st.session_state.sv_theme == "Dark"
@@ -2952,14 +2954,22 @@ if "sv_display_unit" not in st.session_state:
 
 # 05. DATA LAYER / MARKET PROVIDERS AND CACHING ------------------------------
 def normalize_symbol(raw: Any) -> str:
-    """Normalize a company ticker to an NSE-listed equity symbol."""
+    """Normalize NSE equity symbols and MCX instrument identifiers."""
     value = str(raw or "").strip().upper().replace(" ", "")
     if not value:
-        raise ValueError("Enter an NSE ticker symbol, for example RELIANCE or RELIANCE.NS.")
-    if value.startswith("MCX:") or value.endswith(".MCX"):
-        raise ValueError("Enter an NSE-listed equity ticker.")
+        raise ValueError("Enter an NSE ticker or an MCX contract identifier.")
+    if value.startswith("MCX:"):
+        instrument_id = value.split(":", 1)[1].strip()
+        if not re.fullmatch(r"[A-Z0-9&_.=-]{1,64}", instrument_id):
+            raise ValueError("Invalid MCX instrument identifier.")
+        return f"MCX:{instrument_id}"
+    if value.endswith(".MCX"):
+        contract_id = value[:-4].strip()
+        if not re.fullmatch(r"[A-Z0-9&_.=-]{1,64}", contract_id):
+            raise ValueError("Invalid MCX contract identifier.")
+        return f"MCX:{contract_id}"
     if value.startswith("BSE:") or value.endswith(".BO"):
-        raise ValueError("Only NSE-listed companies are available in this app workspace.")
+        raise ValueError("Only NSE-listed equities and licensed MCX contracts are supported in this workspace.")
     if not re.fullmatch(r"[A-Z0-9&_.^=-]{1,48}", value):
         raise ValueError("Ticker contains unsupported characters.")
     if value.startswith("NSE:"):
@@ -3964,9 +3974,7 @@ def _history_from_yfinance_download(symbol: str, period: str, interval: str) -> 
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
-    if not symbol or not str(symbol).strip():
-        return pd.DataFrame()
+def _get_equity_history_cached(symbol: str, period: str, interval: str) -> pd.DataFrame:
     if get_partner_api_key() and interval == "1d":
         try:
             partner_frame = partner_equity_history(str(symbol), period)
@@ -3978,19 +3986,23 @@ def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.Dat
             pass
     try:
         frame = yf.Ticker(symbol).history(
-            period=period,
-            interval=interval,
-            auto_adjust=False,
-            actions=False,
+            period=period, interval=interval, auto_adjust=False, actions=False,
         )
         cleaned = clean_ohlcv_frame(frame)
         if not cleaned.empty:
             return cleaned
     except Exception:
         pass
-    # Some yfinance releases return empty/malformed Ticker.history frames while
-    # the download endpoint still serves the same instrument and interval.
     return _history_from_yfinance_download(symbol, period, interval)
+
+
+def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
+    """Route MCX contracts only to the licensed feed store; equities keep existing providers."""
+    if not symbol or not str(symbol).strip():
+        return pd.DataFrame()
+    if mcx_datafeed.is_mcx_symbol(symbol):
+        return mcx_datafeed.history(symbol, period, interval)
+    return _get_equity_history_cached(str(symbol), str(period), str(interval))
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -8540,6 +8552,7 @@ if "sv_show_home_index_editor" not in st.session_state:
 
 PAGE_TO_PRIMARY = {
     "Market Dashboard": "Markets",
+    "MCX Markets": "MCX",
     "News & Sentiment": "Stocks",
     "Explore Stocks": "Stocks",
     "Technical Analysis": "Stocks",
@@ -8556,6 +8569,7 @@ PAGE_TO_PRIMARY = {
 PRIMARY_DEFAULTS = {
     "Markets": ("Market Dashboard", "Overview"),
     "Stocks": ("Explore Stocks", None),
+    "MCX": ("MCX Markets", None),
     "Watchlist": ("Watchlist & Alerts", None),
 }
 
@@ -8672,6 +8686,37 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
                 })
         except Exception:
             pass
+
+    # MCX contracts are sourced only from the imported official contract master.
+    # When the licensed master is absent, no synthetic contract symbols are made.
+    try:
+        # Do not preload an entire derivatives master into the global dropdown;
+        # offer MCX contracts only for a meaningful user-entered query.
+        mcx_matches = mcx_datafeed.search_contracts(q, limit=40, active_only=True) if len(q) >= 2 else []
+        for contract in mcx_matches:
+            instrument_id = str(contract.get("instrument_id") or "").strip()
+            contract_name = str(contract.get("symbol") or instrument_id).strip()
+            if not instrument_id:
+                continue
+            key = ("mcx_contract", instrument_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            expiry = str(contract.get("expiry") or "Expiry unavailable")
+            commodity = str(contract.get("commodity") or "MCX")
+            product = str(contract.get("product") or "FUT")
+            options.insert(0, {
+                "label": f"{contract_name} (MCX)",
+                "subtitle": f"MCX · {commodity} · {product} · {expiry}",
+                "value": f"MCX:{instrument_id}",
+                "symbol": f"MCX:{instrument_id}",
+                "instrument_id": instrument_id,
+                "kind": "MCX Contract",
+                "type": "mcx_contract",
+                "exchange": "MCX",
+            })
+    except Exception:
+        pass
     return options
 
 
@@ -8701,6 +8746,21 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
             st.session_state["sv_dashboard_view"] = "Overview"
             st.session_state["sv_dashboard_index_search_request"] = resolved_index
             st.session_state["sv_scroll_to_searched_index"] = True
+        return
+
+    if item_type == "mcx_contract" or str(item.get("exchange") or "").upper() == "MCX":
+        raw_contract = str(item.get("symbol") or item.get("value") or "").strip().upper()
+        try:
+            normalized_contract = normalize_symbol(raw_contract)
+        except ValueError:
+            return
+        st.session_state["sv_global_symbol"] = normalized_contract
+        st.session_state["sv_global_exchange"] = "MCX"
+        st.session_state["sv_explore_exchange"] = "MCX"
+        st.session_state["sv_explore_last_symbol"] = normalized_contract
+        st.session_state["sv_mcx_selected_symbol"] = normalized_contract
+        st.session_state["sv_primary_tab"] = "MCX"
+        st.session_state["sv_page"] = "MCX Markets"
         return
 
     if item_type == "company":
@@ -9464,6 +9524,129 @@ if page == "Market Dashboard":
         elif source_mode == "Selected index" and not heat_symbols:
             st.info("This index does not currently have a complete constituent list available for a heatmap. It has been excluded from the supported-index selector.")
         st.caption("Heatmaps use the full membership feed. NIFTY 500 is shown only when all 500 constituents are returned.")
+
+# =============================================================================
+# MCX MARKETS · OFFICIAL EXCHANGE DATA
+# =============================================================================
+elif page == "MCX Markets":
+    page_header(
+        "COMMODITY MARKETS / MCX",
+        "MCX markets",
+        "Official MCX commodity contracts, quotes, open interest and historical candles. No equity fundamentals are applied to commodity futures.",
+    )
+    status = mcx_datafeed.feed_status()
+    if status.get("connected"):
+        st.success("MCX feed gateway connected")
+    elif status.get("configured"):
+        st.warning(str(status.get("message") or "MCX feed gateway is configured but not currently connected."))
+    else:
+        st.info("MCX direct feed is not activated yet. The MCX agreement, feed specification, allow-listed source IP and decoder/gateway must be configured before live exchange data can appear.")
+
+    setup_col, contract_col = st.columns([1.1, 1.9], gap="large")
+    with setup_col:
+        st.markdown("### Feed status")
+        st.metric("Contracts loaded", int(status.get("contracts") or 0))
+        st.metric("Latest quote records", int(status.get("quotes") or 0))
+        last_heartbeat = status.get("last_heartbeat")
+        st.caption(f"Last feed heartbeat: {last_heartbeat or 'Not received'}")
+        with st.expander("Connect official MCX contract master", expanded=not bool(status.get("contracts"))):
+            st.write("Upload the contract master provided through your MCX subscription. The importer accepts CSV, XLSX or JSON with instrument ID/security ID and contract symbol/name columns.")
+            contract_file = st.file_uploader(
+                "MCX contract master",
+                type=["csv", "xlsx", "xls", "json"],
+                key="sv_mcx_contract_master_upload",
+            )
+            if contract_file is not None and st.button("Import contract master", type="primary", key="sv_mcx_import_master"):
+                try:
+                    imported = mcx_datafeed.import_contract_master(contract_file)
+                    st.success(f"Imported {imported:,} MCX contract records.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Contract master import failed: {exc}")
+            st.caption("Do not upload proprietary feed specifications or credentials into a public repository. Store gateway secrets in deployment secrets/environment variables.")
+
+    contracts = mcx_datafeed.search_contracts("", limit=1000, active_only=True)
+    with contract_col:
+        st.markdown("### Select commodity contract")
+        search_query = st.text_input("Search commodity or contract", key="sv_mcx_contract_search", placeholder="Gold, Silver, Crude Oil, Natural Gas…")
+        if search_query.strip():
+            contracts = mcx_datafeed.search_contracts(search_query.strip(), limit=300, active_only=True)
+        if contracts:
+            labels = {
+                str(row.get("instrument_id")): (
+                    f"{row.get('commodity') or 'MCX'} · {row.get('symbol')} · {row.get('expiry') or 'Expiry n/a'} · {row.get('product') or 'Contract'}"
+                ) for row in contracts
+            }
+            ids = list(labels)
+            requested = mcx_datafeed.instrument_id_from_symbol(
+                st.session_state.get("sv_mcx_selected_symbol") or st.session_state.get("sv_global_symbol") or ""
+            )
+            default_index = ids.index(requested) if requested in ids else 0
+            selected_id = st.selectbox(
+                "Available contracts",
+                ids,
+                index=default_index,
+                format_func=lambda value: labels.get(value, value),
+                key="sv_mcx_contract_picker",
+            )
+            selected_contract = next((row for row in contracts if str(row.get("instrument_id")) == str(selected_id)), {})
+            symbol = f"MCX:{selected_id}"
+            st.session_state["sv_mcx_selected_symbol"] = symbol
+            st.session_state["sv_global_symbol"] = symbol
+            st.session_state["sv_global_exchange"] = "MCX"
+            quote = mcx_datafeed.latest_quote(selected_id) or {}
+            quote_col1, quote_col2, quote_col3, quote_col4 = st.columns(4)
+            quote_col1.metric("Last traded price", inr(quote.get("ltp")) if quote.get("ltp") is not None else "—")
+            quote_col2.metric("Bid", inr(quote.get("bid")) if quote.get("bid") is not None else "—")
+            quote_col3.metric("Ask", inr(quote.get("ask")) if quote.get("ask") is not None else "—")
+            quote_col4.metric("Open interest", f"{quote.get('open_interest'):,}" if quote.get("open_interest") is not None else "—")
+
+            detail_a, detail_b, detail_c, detail_d = st.columns(4)
+            detail_a.metric("Expiry", str(selected_contract.get("expiry") or "—"))
+            detail_b.metric("Lot size", str(selected_contract.get("lot_size") or "—"))
+            detail_c.metric("Tick size", str(selected_contract.get("tick_size") or "—"))
+            detail_d.metric("Traded quantity", f"{quote.get('total_traded_qty'):,}" if quote.get("total_traded_qty") is not None else "—")
+            if quote:
+                st.caption(f"Source: {quote.get('source') or 'MCX Direct Feed'} · Updated: {quote.get('ts') or 'Timestamp unavailable'}")
+            else:
+                st.warning("Contract master is available, but no licensed MCX quote has been received for this contract yet.")
+
+            chart_col, interval_col = st.columns([2, 1])
+            with chart_col:
+                history_period = st.selectbox("History", ["1d", "5d", "1mo", "3mo", "6mo", "1y"], index=3, key="sv_mcx_history_period")
+            with interval_col:
+                history_interval = st.selectbox("Candle interval", ["1m", "5m", "15m", "30m", "1h", "1d"], index=2, key="sv_mcx_history_interval")
+            history = mcx_datafeed.history(selected_id, history_period, history_interval)
+            if not history.empty:
+                fig = go.Figure(data=[go.Candlestick(
+                    x=history.index, open=history["Open"], high=history["High"],
+                    low=history["Low"], close=history["Close"], name=str(selected_contract.get("symbol") or selected_id),
+                )])
+                fig.update_layout(
+                    height=460, margin=dict(l=8, r=8, t=18, b=8),
+                    paper_bgcolor=C["surface"], plot_bgcolor=C["surface"],
+                    font=dict(color=C["text"]), xaxis_rangeslider_visible=False,
+                )
+                render_chart(fig, width="stretch", config={"displayModeBar": False})
+                st.caption(f"{len(history):,} candles · {history.attrs.get('data_source', 'MCX Direct Feed')} · Values are shown only when present in the feed/store.")
+            else:
+                st.info("No MCX candles are available for this contract and interval yet. Import licensed historical/EOD records or start the approved live-feed decoder.")
+            if st.button("Add contract to watchlist", key="sv_mcx_add_watchlist"):
+                _open_watchlist_picker(symbol, str(selected_contract.get("symbol") or selected_id), source="mcx_contract")
+                st.rerun()
+        else:
+            st.warning("No active MCX contract master is loaded. Import the official contract master once MCX grants access, then select a contract here.")
+
+    with st.expander("Direct MCX feed activation checklist"):
+        st.markdown(
+            "1. Submit the MCX data-feed request and sign the approved agreement.  "
+            "2. Obtain the feed product, network endpoint, predefined port, allow-listed source IP and API/MDI specification.  "
+            "3. Deploy the feed gateway on a host with the approved static source IP.  "
+            "4. Implement the decoder against the exact MCX version supplied to your subscriber account.  "
+            "5. Import the corresponding contract master and historical/EOD data entitlement."
+        )
+        st.code("STOCKVISION_MCX_GATEWAY_URL=https://your-private-gateway\nSTOCKVISION_MCX_GATEWAY_TOKEN=<long-random-secret>\nSTOCKVISION_MCX_DATA_DIR=./data/mcx", language="bash")
+        st.caption("The gateway must be private and protected by TLS/firewall rules. The application never treats Yahoo commodity data as an official MCX feed.")
 
 # =============================================================================
 # 2. EXPLORE STOCKS
@@ -11138,9 +11321,17 @@ elif page == "Watchlist & Alerts":
             raw_symbol = str(symbol or "").strip().upper()
             if not raw_symbol:
                 return
-            # Watchlist research currently opens the NSE research workspace;
-            # preserve the canonical NSE suffix so the next route resolves the
-            # exact saved instrument rather than a stale previous selection.
+            if mcx_datafeed.is_mcx_symbol(raw_symbol):
+                canonical = mcx_datafeed.canonical_symbol(mcx_datafeed.instrument_id_from_symbol(raw_symbol))
+                st.session_state.sv_global_symbol = canonical
+                st.session_state.sv_global_exchange = "MCX"
+                st.session_state["sv_explore_exchange"] = "MCX"
+                st.session_state["sv_mcx_selected_symbol"] = canonical
+                st.session_state.sv_page = "MCX Markets"
+                st.session_state.sv_primary_tab = "MCX"
+                st.rerun()
+                return
+            # Preserve the canonical NSE suffix for the existing equity research route.
             canonical_symbol = raw_symbol if raw_symbol.endswith(".NS") else raw_symbol
             base_symbol = canonical_symbol[:-3] if canonical_symbol.endswith(".NS") else canonical_symbol
             st.session_state.sv_global_symbol = base_symbol
@@ -11681,7 +11872,8 @@ elif page == "Watchlist & Alerts":
                 instrument, badges = _watch_contract_parts(label, symbol)
                 upper_symbol = symbol.upper()
                 is_mcx = (
-                    upper_symbol.endswith(".MCX")
+                    upper_symbol.startswith("MCX:")
+                    or upper_symbol.endswith(".MCX")
                     or upper_symbol.endswith("=F")
                     or ".MCX." in upper_symbol
                     or "FUT" in upper_symbol
@@ -11861,6 +12053,15 @@ elif page == "Settings":
     st.write(
         "Yahoo Finance through yfinance is an unofficial access route. Quotes and fundamentals may be delayed, incomplete, rate-limited or unavailable. It is not represented as a guaranteed live NSE/BSE feed. Intraday history may be limited."
     )
+    mcx_status = mcx_datafeed.feed_status()
+    st.markdown("#### MCX direct exchange feed")
+    if mcx_status.get("connected"):
+        st.success("MCX gateway connected · official-feed records are available.")
+    elif mcx_status.get("configured"):
+        st.warning(str(mcx_status.get("message") or "MCX gateway configured but disconnected."))
+    else:
+        st.info("MCX direct feed is pending subscription, access details and decoder configuration.")
+    st.caption("MCX market data is kept separate from Yahoo equity data. It is never silently substituted with an unofficial commodity quote.")
     if get_partner_api_key():
         st.success("Authenticated India-market data integration is connected. Provider-backed datasets are shown only where verified records are returned.")
     else:
@@ -11879,6 +12080,7 @@ elif page == "Settings":
                 "observations": int(len(frame)),
                 "latest_observation": str(frame.index[-1]) if not frame.empty else None,
             }
+        diagnostics["MCX Direct Feed"] = mcx_datafeed.provider_summary()
         st.json(diagnostics)
 
     st.markdown("---")
@@ -11922,6 +12124,7 @@ _active_bottom_name = str(st.session_state.get("sv_primary_tab", "Markets"))
 _bottom_options = [
     {"value": "Markets", "label": "Markets"},
     {"value": "Stocks", "label": "Stocks"},
+    {"value": "MCX", "label": "MCX"},
     {"value": "Watchlist", "label": "Watchlist"},
 ]
 with st.container(key="sv_bottom_navigation"):
@@ -11936,7 +12139,7 @@ if isinstance(_bottom_result, dict):
     if _bottom_event_id and st.session_state.get("sv_bottom_nav_last_event") != _bottom_event_id:
         st.session_state["sv_bottom_nav_last_event"] = _bottom_event_id
         _bottom_requested = str(_bottom_result.get("selected") or "")
-        if _bottom_requested in {"Markets", "Stocks", "Watchlist"} and _bottom_requested != _active_bottom_name:
+        if _bottom_requested in {"Markets", "Stocks", "MCX", "Watchlist"} and _bottom_requested != _active_bottom_name:
             _set_primary_tab(_bottom_requested)
             st.rerun()
 
