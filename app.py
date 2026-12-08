@@ -2022,6 +2022,8 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-trade-signal.buy {{background:linear-gradient(115deg,rgba(24,75,65,.62),rgba(17,26,38,.98));}}
 .sv-trade-signal.sell {{background:linear-gradient(115deg,rgba(83,39,51,.62),rgba(17,26,38,.98));}}
 .sv-trade-signal.wait {{background:linear-gradient(115deg,rgba(62,72,86,.46),rgba(17,26,38,.98));}}
+.sv-trade-signal.watch {{background:linear-gradient(115deg,rgba(92,72,35,.50),rgba(17,26,38,.98));}}
+.sv-trade-validation {{font-size:.62rem;color:#91a0b4;line-height:1.35;margin-top:2px;}}
 .sv-trade-eyebrow {{font-size:.62rem;letter-spacing:.12em;font-weight:850;color:#9eacbd;text-transform:uppercase;}}
 .sv-trade-action {{font-size:1.28rem;font-weight:950;letter-spacing:.02em;color:var(--sv-trade-accent);line-height:1.2;margin-top:3px;}}
 .sv-trade-reason {{font-size:.72rem;color:#c0cad6;margin-top:4px;}}
@@ -6777,7 +6779,7 @@ def render_intraday_forecast_panel(
     forecast_result: dict[str, Any] | None,
     verdict: dict[str, Any] | None,
 ) -> None:
-    """Render a compact fixed-width intraday action and ATR-based 1R/2R levels."""
+    """Render a validation-aware, stock-specific intraday signal and risk levels."""
     if frame is None or frame.empty or forecast_result is None or not verdict:
         st.info("Intraday forecast unavailable: insufficient recent price history.")
         return
@@ -6791,35 +6793,21 @@ def render_intraday_forecast_panel(
     except Exception:
         atr = np.nan
 
-    if not all(np.isfinite(value) and value > 0 for value in (entry, estimate, atr)):
-        st.info("Intraday forecast unavailable: entry, estimate or volatility data is missing.")
+    decision = ml_model.intraday_signal_decision(
+        forecast_result, verdict, entry, atr, neutral_band=0.0015, atr_multiple=1.5
+    )
+    if decision.get("action") == "UNAVAILABLE":
+        st.info("Intraday forecast unavailable: " + str(decision.get("reason", "Required data is missing.")))
         return
 
-    raw_tilt = str(verdict.get("raw_tilt", "NEUTRAL")).upper()
-    validated = bool(verdict.get("validation_passed", False))
-    projected_move = estimate / entry - 1.0
-    risk_distance = 1.5 * atr
-    minimum_move = max(0.0015 * entry, risk_distance)
-    direction = 1 if raw_tilt == "BULLISH" else -1 if raw_tilt == "BEARISH" else 0
-
-    action = "NOT RECOMMENDED"
-    reason = "Expected momentum is too small for the projected risk."
-    if not validated:
-        reason = "Forecast did not pass validation."
-    elif direction == 0:
-        reason = "No clear bullish or bearish direction."
-    elif direction * (estimate - entry) <= 0:
-        reason = "Projected price move conflicts with the model direction."
-    elif abs(estimate - entry) < minimum_move:
-        reason = "Expected move does not reach the first risk target."
-    else:
-        action = "BUY" if direction > 0 else "SELL"
-        reason = "Validated direction · projected move clears the first risk target."
-
+    action = str(decision["action"])
+    projected_move = safe_num(decision.get("projected_move"))
     if action == "BUY":
         tone, accent, glyph = "buy", "#35c69a", "↗"
     elif action == "SELL":
         tone, accent, glyph = "sell", "#ef777d", "↘"
+    elif action in {"BULLISH WATCH", "BEARISH WATCH"}:
+        tone, accent, glyph = "watch", "#e6b85f", "◉"
     else:
         tone, accent, glyph = "wait", "#a3afbf", "—"
 
@@ -6829,7 +6817,9 @@ def render_intraday_forecast_panel(
         ("TARGET 2 · 2R", "—", "target"),
         ("STOP-LOSS", "—", "stop"),
     ]
-    if action in {"BUY", "SELL"}:
+    if decision.get("is_tradeable"):
+        direction = int(decision.get("direction", 0))
+        risk_distance = 1.5 * atr
         target1 = entry + direction * risk_distance
         target2 = entry + direction * (2.0 * risk_distance)
         stop = entry - direction * risk_distance
@@ -6847,19 +6837,23 @@ def render_intraday_forecast_panel(
         for label, value, kind in levels
     )
     latest = f"Latest {inr(spot)} · ~1-hour horizon"
-    if action == "NOT RECOMMENDED":
-        note = latest + " · Targets withheld until validation and momentum are sufficient."
+    if action in {"BULLISH WATCH", "BEARISH WATCH"}:
+        note = latest + " · Directional watch only; independent holdout validation failed, so no targets are issued."
+    elif action == "NO TRADE":
+        note = latest + " · No execution setup. " + str(decision.get("reason", ""))
     else:
-        note = latest + f" · ATR-based levels; model estimate {inr(estimate)}."
+        note = latest + f" · Validated signal; ATR-based levels. Model estimate {inr(estimate)}."
 
+    validation_detail = str(decision.get("validation_detail") or "Validation details unavailable.")
     st.markdown(
         f"<div class='sv-intraday-panel-shell'>"
         f"<div class='sv-trade-signal {tone}' style='--sv-trade-accent:{accent}'>"
         f"<div><div class='sv-trade-eyebrow'>INTRADAY SIGNAL</div>"
-        f"<div class='sv-trade-action'>{glyph} {action}</div>"
-        f"<div class='sv-trade-reason'>{reason}</div></div>"
+        f"<div class='sv-trade-action'>{glyph} {html_escape(action, quote=True)}</div>"
+        f"<div class='sv-trade-reason'>{html_escape(str(decision.get('reason', '')), quote=True)}</div></div>"
         f"<div><div class='sv-trade-eyebrow'>MODEL ESTIMATED MOVE</div>"
-        f"<div class='sv-trade-move'>{projected_move:+.2%}</div></div></div>"
+        f"<div class='sv-trade-move'>{projected_move:+.2%}</div></div>"
+        f"<div class='sv-trade-validation'>{html_escape(validation_detail, quote=True)}</div></div>"
         f"<div class='sv-trade-grid'>{cards}</div>"
         f"<div class='sv-trade-note'>{html_escape(note, quote=True)}</div>"
         f"</div>",
@@ -8330,7 +8324,10 @@ def render_research_forecasting(symbol: str) -> None:
         except Exception:
             news_features = None
     latest_daily_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
-    forecast_key = f"{symbol}|{latest_daily_stamp}|research-inline-news-v4.26"
+    latest_intraday_stamp = str(pd.Timestamp(intraday.index[-1]).isoformat()) if intraday is not None and not intraday.empty else "no-intraday-data"
+    latest_intraday_close = safe_num(intraday["Close"].iloc[-1]) if intraday is not None and not intraday.empty else np.nan
+    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{len(intraday)}"
+    forecast_key = f"{symbol}|{latest_daily_stamp}|{intraday_fingerprint}|research-inline-news-v4.27|{ml_model.MODEL_VERSION}"
 
     # Automatic, session-cached forecast: run when a stock/data snapshot is first
     # opened, not on every Streamlit rerun. Keep results for previously viewed
@@ -10736,7 +10733,10 @@ elif page == "AI Forecasting":
 
     horizons = {"1 Month": 21, "3 Months": 63, "6 Months": 126}
     latest_forecast_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
-    forecast_key = f"{symbol}|{latest_forecast_stamp}|news-aware-v4.26"
+    latest_intraday_stamp = str(pd.Timestamp(intraday.index[-1]).isoformat()) if intraday is not None and not intraday.empty else "no-intraday-data"
+    latest_intraday_close = safe_num(intraday["Close"].iloc[-1]) if intraday is not None and not intraday.empty else np.nan
+    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{len(intraday)}"
+    forecast_key = f"{symbol}|{latest_forecast_stamp}|{intraday_fingerprint}|news-aware-v4.27|{ml_model.MODEL_VERSION}"
     if daily is not None and st.button("Run complete AI forecast", type="primary", key="run_complete_forecast_v42"):
         try:
             results: dict[str, Any] = {}
