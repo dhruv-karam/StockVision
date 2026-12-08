@@ -1333,67 +1333,109 @@ def calculate_stock_risk(
     }
 
 
+def _risk_card_display_fields(
+    risk_result: Mapping[str, Any],
+    stock_name: str,
+    ticker: str,
+) -> dict[str, str]:
+    """Build escaped display fields shared by the HTML and in-page renderers."""
+    status = str(risk_result.get("assessment_status", "INSUFFICIENT_DATA"))
+    score = risk_result.get("risk_score_10")
+    provisional = risk_result.get("provisional_score_10")
+    coverage = safe_num(risk_result.get("coverage_pct", 0))
+    coverage = coverage if np.isfinite(coverage) else 0.0
+    label = str(risk_result.get("risk_level", "INSUFFICIENT DATA"))
+
+    if status == "ASSESSED" and score is not None:
+        score_value = safe_num(score)
+        score_text = f"{score_value:.1f}/10" if np.isfinite(score_value) else "--/10"
+        accent = "#2dd4bf" if np.isfinite(score_value) and score_value <= 4 else "#fbbf24" if np.isfinite(score_value) and score_value <= 6 else "#fb7185"
+        headline = label
+        subline = (
+            f"{int(risk_result.get('metrics_available', 0))} parameters assessed · "
+            f"{coverage:.0f}% data coverage"
+        )
+    else:
+        score_text = "--/10"
+        accent = "#fbbf24"
+        headline = "ASSESSMENT INCOMPLETE"
+        provisional_value = safe_num(provisional)
+        provisional_text = (
+            f" · Provisional {provisional_value:.1f}/10"
+            if np.isfinite(provisional_value) else ""
+        )
+        subline = f"{coverage:.0f}% data coverage{provisional_text}"
+
+    return {
+        "stock_name": html_escape(str(stock_name), quote=True),
+        "ticker": html_escape(str(ticker), quote=True),
+        "headline": html_escape(headline, quote=True),
+        "subline": html_escape(subline, quote=True),
+        "score": html_escape(score_text, quote=True),
+        "accent": accent,
+    }
+
+
+def render_risk_card_markup(
+    risk_result: Mapping[str, Any],
+    stock_name: str = "Stock",
+    ticker: str = "",
+) -> str:
+    """Return a compact in-page risk card fragment (no iframe/document wrapper)."""
+    fields = _risk_card_display_fields(risk_result, stock_name, ticker)
+    return f"""<div class=\"sv-risk-summary-shell\">
+  <section class=\"sv-risk-summary-card\" aria-label=\"Stock risk score\" style=\"--sv-risk-summary-accent:{fields['accent']}\">
+    <div class=\"sv-risk-summary-left\">
+      <div class=\"sv-risk-summary-eyebrow\">RISK VIEW</div>
+      <div class=\"sv-risk-summary-headline\">{fields['headline']}</div>
+      <div class=\"sv-risk-summary-subline\">{fields['stock_name']} · {fields['subline']}</div>
+    </div>
+    <div class=\"sv-risk-summary-right\">
+      <div class=\"sv-risk-summary-label\">RISK SCORE</div>
+      <div class=\"sv-risk-summary-score\">{fields['score']}</div>
+      <div class=\"sv-risk-summary-ticker\">{fields['ticker']}</div>
+    </div>
+  </section>
+</div>"""
+
+
 def render_risk_card_html(
     risk_result: Mapping[str, Any],
     stock_name: str = "Stock",
     ticker: str = "",
 ) -> str:
-    """Render a compact dark/cyan HTML risk card inspired by the supplied UI."""
-    status = str(risk_result.get("assessment_status", "INSUFFICIENT_DATA"))
-    score = risk_result.get("risk_score_10")
-    provisional = risk_result.get("provisional_score_10")
-    coverage = risk_result.get("coverage_pct", 0)
-    label = str(risk_result.get("risk_level", "INSUFFICIENT DATA"))
-
-    if status == "ASSESSED" and score is not None:
-        score_text = f"{float(score):.1f}/10"
-        accent = "#2dd4bf" if float(score) <= 4 else "#fbbf24" if float(score) <= 6 else "#fb7185"
-        headline = label
-        subline = f"{int(risk_result.get('metrics_available', 0))} parameters assessed · {float(coverage):.0f}% data coverage"
-    else:
-        score_text = "--/10"
-        accent = "#fbbf24"
-        headline = "ASSESSMENT INCOMPLETE"
-        provisional_text = f" · Provisional {float(provisional):.1f}/10" if provisional is not None else ""
-        subline = f"{float(coverage):.0f}% data coverage{provisional_text}"
-
-    safe_name = html_escape(str(stock_name))
-    safe_ticker = html_escape(str(ticker))
-    safe_headline = html_escape(headline)
-    safe_subline = html_escape(subline)
-    safe_score = html_escape(score_text)
+    """Render the compact risk card as a standalone HTML document."""
+    markup = render_risk_card_markup(risk_result, stock_name=stock_name, ticker=ticker)
     return f"""<!doctype html>
-<html lang="en">
+<html lang=\"en\">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{safe_name} · AI Risk View</title>
+<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+<title>{html_escape(str(stock_name), quote=True)} · Risk View</title>
 <style>
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; padding: 18px; background: #071923; font-family: Inter, Arial, sans-serif; color: #f6fbff; }}
-  .risk-card {{ width: 100%; max-width: 760px; min-height: 112px; margin: 0 auto; padding: 18px 22px; display: flex; align-items: center; justify-content: space-between; gap: 18px; border-left: 4px solid #27b9e6; border-radius: 13px; background: linear-gradient(110deg, #102e3d 0%, #102a39 100%); box-shadow: 0 12px 28px rgba(0,0,0,.22); }}
-  .left {{ min-width: 0; }} .eyebrow {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.5px; font-weight: 800; margin-bottom: 7px; }}
-  .headline {{ color: {accent}; font-size: clamp(17px, 3vw, 23px); line-height: 1.1; font-weight: 900; }}
-  .subline {{ color: #c0d1dc; font-size: 11px; margin-top: 9px; }}
-  .right {{ text-align: right; flex: 0 0 auto; }} .score-label {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.2px; font-weight: 800; margin-bottom: 4px; }}
-  .score {{ color: #fff; font-size: clamp(29px, 5vw, 42px); font-weight: 900; letter-spacing: -1.6px; white-space: nowrap; }}
-  .ticker {{ color: #91aebb; font-size: 10px; margin-top: 5px; }}
-  @media (max-width: 430px) {{ body {{ padding: 8px; }} .risk-card {{ padding: 15px; }} .subline {{ max-width: 180px; line-height: 1.4; }} }}
+  html, body {{ width: 100%; min-height: 0; margin: 0; padding: 0; background: transparent; overflow: hidden; }}
+  body {{ font-family: Inter, Arial, sans-serif; color: #f6fbff; }}
+  .sv-risk-summary-shell {{ width: 560px; max-width: 100%; margin: 0; }}
+  .sv-risk-summary-card {{ width: 100%; min-height: 92px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-left: 4px solid #27b9e6; border-radius: 11px; background: linear-gradient(110deg, #102e3d 0%, #102a39 100%); box-shadow: 0 7px 18px rgba(0,0,0,.16); }}
+  .sv-risk-summary-left {{ min-width: 0; }}
+  .sv-risk-summary-eyebrow, .sv-risk-summary-label {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.3px; font-weight: 800; }}
+  .sv-risk-summary-eyebrow {{ margin-bottom: 6px; }}
+  .sv-risk-summary-headline {{ color: var(--sv-risk-summary-accent); font-size: 23px; line-height: 1.08; font-weight: 900; }}
+  .sv-risk-summary-subline {{ color: #c0d1dc; font-size: 11px; line-height: 1.35; margin-top: 7px; }}
+  .sv-risk-summary-right {{ text-align: right; flex: 0 0 auto; }}
+  .sv-risk-summary-label {{ margin-bottom: 3px; }}
+  .sv-risk-summary-score {{ color: #fff; font-size: 38px; line-height: 1.05; font-weight: 900; letter-spacing: -1.5px; white-space: nowrap; }}
+  .sv-risk-summary-ticker {{ color: #91aebb; font-size: 9px; margin-top: 3px; }}
+  @media (max-width: 560px) {{
+    .sv-risk-summary-card {{ min-height: 86px; padding: 11px 12px; gap: 9px; }}
+    .sv-risk-summary-eyebrow, .sv-risk-summary-label {{ font-size: 9px; }}
+    .sv-risk-summary-headline {{ font-size: 18px; }}
+    .sv-risk-summary-subline {{ font-size: 9px; line-height: 1.3; }}
+    .sv-risk-summary-score {{ font-size: clamp(25px, 7vw, 32px); }}
+  }}
 </style>
 </head>
-<body>
-  <section class="risk-card" aria-label="AI stock risk score">
-    <div class="left">
-      <div class="eyebrow">AI RISK VIEW</div>
-      <div class="headline">{safe_headline}</div>
-      <div class="subline">{safe_name} · {safe_subline}</div>
-    </div>
-    <div class="right">
-      <div class="score-label">RISK SCORE</div>
-      <div class="score">{safe_score}</div>
-      <div class="ticker">{safe_ticker}</div>
-    </div>
-  </section>
-</body>
+<body>{markup}</body>
 </html>"""
 
 
