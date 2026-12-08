@@ -1987,6 +1987,7 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-return-label {{font-size:.62rem;color:#aebdca;font-weight:850;letter-spacing:.11em;text-transform:uppercase;text-align:right;margin-bottom:6px;}}
 .sv-rec-meta {{font-size:.72rem;color:#b5c7d6;font-weight:650;margin-top:6px;}}
 .sv-rec-panel-shell,.sv-intraday-panel-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:0 0 14px 0!important;}}
+.sv-rec-details-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:7px 0 14px 0!important;}}
 .sv-rec-panel-title {{color:#39a9e8;font-weight:800;font-size:.95rem;margin:5px 0 10px;}}
 .sv-rec-main-card {{box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:88px;padding:14px 16px;border-radius:11px;border-left:4px solid var(--sv-rec-accent);background:var(--sv-rec-bg);box-shadow:0 7px 18px rgba(0,0,0,.16);}}
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
@@ -7368,11 +7369,22 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
         f"<div class='sv-rec-panel-title'>{safe_title}</div>"
         f"<div class='sv-rec-main-card' style='--sv-rec-bg:{bg};--sv-rec-accent:{accent}'>"
         f"<div class='sv-rec-main-left'><div class='sv-rec-symbol'>{glyph}</div>"
-        f"<div><div style='font-size:10px;color:#aeb9c8;font-weight:800;letter-spacing:.09em'>AI RESEARCH VIEW</div>"
+        f"<div><div style='font-size:10px;color:#aeb9c8;font-weight:800;letter-spacing:.09em'>RESEARCH VIEW</div>"
         f"<div class='sv-rec-action'>{safe_action}</div>"
         f"<div class='sv-rec-meta'>{timeframe_text}{target_date_text}</div></div></div>"
         f"<div class='sv-rec-return-box'><div class='sv-rec-return-label'>Expected return</div>"
-        f"<div class='sv-rec-return'>{pct(rec['expected_return'], True)}</div></div></div>"
+        f"<div class='sv-rec-return'>{pct(rec['expected_return'], True)}</div></div></div></div>",
+        unsafe_allow_html=True,
+    )
+    return rec
+
+
+def render_recommendation_price_details(rec: dict[str, Any]) -> None:
+    """Render entry/target/stop details after the compact risk card."""
+    if not rec or rec.get("action") == "UNAVAILABLE":
+        return
+    st.markdown(
+        "<div class='sv-rec-details-shell'>"
         f"<div class='sv-rec-price-row'>"
         f"<div class='sv-rec-price-box'><div class='sv-rec-label'>Recommended price</div>"
         f"<div class='sv-rec-value'>{inr(rec['entry'])}</div></div>"
@@ -7380,10 +7392,9 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
         f"<div class='sv-rec-value'>{inr(rec['target'])}</div></div></div>"
         f"<div class='sv-rec-foot'>Entry range {inr(rec['entry_low'])}–{inr(rec['entry_high'])}"
         f" · Stop {inr(rec['stop'])} · Latest {inr(rec['spot'])}</div>"
-        f"<hr class='sv-rec-divider'></div>",
+        "<hr class='sv-rec-divider'></div>",
         unsafe_allow_html=True,
     )
-    return rec
 
 def ratio_history_from_statements(income: pd.DataFrame, balance: pd.DataFrame, info: dict[str, Any]) -> pd.DataFrame:
     """Build a limited historical ratio series only where provider statement rows exist."""
@@ -10065,6 +10076,7 @@ elif page == "Explore Stocks":
             if not research_history.empty:
                 research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
                 render_research_risk_card(exchange_symbol)
+                render_recommendation_price_details(research_rec)
 
                 # A compact downloadable summary report complements the layout's
                 # Summary report link without adding another dashboard/card section.
