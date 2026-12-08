@@ -1,12 +1,13 @@
-"""STOCKVISION MCX direct-feed integration layer.
+"""STOCKVISION provider-neutral MCX persistence and history layer.
 
-This module deliberately separates MCX's licensed transport/decoder from the
-Streamlit application. A separately deployed, allow-listed MCX feed gateway
-(or an MCX-approved decoder) writes normalized quotes/candles to this store.
-The Streamlit app reads them locally or through an authenticated gateway URL.
+Kotak Neo is the active MCX market-data provider. Its adapter downloads the
+MCX instrument master, requests read-only quote snapshots, and writes the
+normalized contracts and quotes into this module's SQLite store. The app reads
+contracts, quotes, ticks and locally accumulated candles from this store.
 
-Do not infer raw packet delimiters or field offsets. MCX supplies the detailed
-feed specification and access parameters after subscription/agreement.
+This module is storage/normalization infrastructure, not a separate broker or
+market-data subscription. Legacy MFAPIS import helpers remain for migration
+compatibility but are not called by the active MCX page.
 """
 from __future__ import annotations
 
@@ -184,7 +185,7 @@ def ingest_quote(message: dict[str, Any], *, update_feed_state: bool = True) -> 
     if not instrument_id or ltp is None or ltp <= 0:
         raise ValueError("MCX quote requires an instrument_id and a positive LTP.")
     ts = _timestamp(message.get("timestamp") or message.get("ts") or message.get("last_trade_time"))
-    source = str(message.get("source") or "MCX Direct Feed")[:100]
+    source = str(message.get("source") or "MCX Market Data")[:100]
     fields = {
         "ltp": ltp,
         "ltq": _number(message.get("ltq")),
