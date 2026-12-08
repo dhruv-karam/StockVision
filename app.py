@@ -1993,7 +1993,7 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 
 /* Compact Risk View: same 560px footprint as the recommendation card. */
 .sv-risk-summary-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;min-width:0!important;box-sizing:border-box!important;margin:0 0 7px 0!important;padding:0!important;background:transparent!important;border:0!important;}}
-.sv-risk-summary-card {{display:flex!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;min-height:92px!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;padding:12px 16px!important;border:0!important;border-left:4px solid #27b9e6!important;border-radius:11px!important;background:linear-gradient(110deg,#102e3d 0%,#102a39 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;}}
+.sv-risk-summary-card {{display:flex!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;min-height:92px!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;padding:12px 16px!important;border:0!important;border-left:4px solid var(--sv-risk-summary-border,#27b9e6)!important;border-radius:11px!important;background:linear-gradient(110deg,var(--sv-risk-summary-bg-start,#102e3d) 0%,var(--sv-risk-summary-bg-end,#102a39) 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;}}
 .sv-risk-summary-left {{min-width:0!important;flex:1 1 auto!important;}}
 .sv-risk-summary-eyebrow,.sv-risk-summary-label {{color:#a9c0ce!important;font-size:10px!important;letter-spacing:1.3px!important;font-weight:800!important;line-height:1.25!important;}}
 .sv-risk-summary-eyebrow {{margin-bottom:6px!important;}}
@@ -7770,7 +7770,8 @@ def render_fundamental_risk_assessment(
                 f"Risk model v{result.get('model_version', '—')} · "
                 f"{result.get('metrics_available', 0)}/{result.get('metrics_expected', 0)} inputs scored · "
                 f"{result.get('coverage_pct', 0):.1f}% weighted coverage · "
-                "Higher scores mean higher risk. Display score is rounded to 10-point increments."
+                "Higher scores mean higher risk. The card shows the weighted score to one decimal out of 10; "
+                "the companion 0–100 score is rounded to 10-point increments."
             )
         if result.get("assessment_status") != "ASSESSED":
             st.warning(
