@@ -7,7 +7,9 @@ and return-to-action mapping. It intentionally has no Streamlit dependency.
 from __future__ import annotations
 
 import math
-from typing import Any
+import json
+from html import escape as html_escape
+from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
@@ -18,7 +20,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.1.0"
+MODEL_VERSION = "1.2.0"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -614,6 +616,8 @@ def select_best_recommendation_forecast(
     symbol: str = "",
     news_features: pd.DataFrame | None = None,
     cache: dict[str, Any] | None = None,
+    risk_data: Mapping[str, Any] | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> dict[str, Any] | None:
     """Select model/horizon on development history and test the selection once.
 
@@ -633,9 +637,22 @@ def select_best_recommendation_forecast(
         return None
 
     cache = cache if cache is not None else {}
+    risk_signature = (
+        json.dumps(dict(risk_data), sort_keys=True, default=str)
+        if risk_data is not None else "no-risk-data"
+    )
+    benchmark_signature = "no-benchmark"
+    if benchmark_frame is not None and not benchmark_frame.empty:
+        try:
+            benchmark_close = _extract_close_series(benchmark_frame)
+            benchmark_hash = int(pd.util.hash_pandas_object(benchmark_close, index=True).sum())
+            benchmark_signature = f"{len(benchmark_close)}:{benchmark_hash}"
+        except (KeyError, TypeError, ValueError):
+            benchmark_signature = f"invalid:{len(benchmark_frame)}"
     cache_key = (
         f"ml-rec-v{MODEL_VERSION}|{symbol}|{stamp}|{close:.4f}|"
-        f"{len(frame)}|{bool(news_features is not None)}"
+        f"{len(frame)}|{bool(news_features is not None)}|"
+        f"risk:{risk_signature}|benchmark:{benchmark_signature}"
     )
     if cache_key in cache:
         return cache[cache_key]
@@ -838,8 +855,563 @@ def select_best_recommendation_forecast(
             f"{final_directional:.1%}"
         )
 
+    if risk_data is not None:
+        selected["risk_assessment"] = calculate_stock_risk(
+            risk_data,
+            historical_prices=frame,
+            benchmark_prices=benchmark_frame,
+        )
+
     cache[cache_key] = selected
     if len(cache) > 120:
         for stale_key in list(cache.keys())[:-120]:
             cache.pop(stale_key, None)
     return selected
+
+
+# ---------------------------------------------------------------------------
+# Fundamental + market risk scoring
+# ---------------------------------------------------------------------------
+# All risk scores are oriented in the same direction: 0 = lower risk, 100 =
+# higher risk. Display scores are rounded to the nearest 10 points.
+RISK_MODEL_VERSION = "1.0.0"
+RISK_MIN_COVERAGE = 0.70
+
+RISK_METRIC_WEIGHTS: dict[str, float] = {
+    "debt_to_equity": 8.0,
+    "interest_coverage": 7.0,
+    "current_ratio": 5.0,
+    "operating_cash_flow": 5.0,
+    "free_cash_flow": 5.0,
+    "revenue_growth": 6.0,
+    "roe": 6.0,
+    "roce": 6.0,
+    "ebitda_margin": 6.0,
+    "eps_growth": 6.0,
+    "pe_ratio": 10.0,
+    "beta": 7.5,
+    "max_drawdown": 7.5,
+    "promoter_pledging_pct": 10.0,
+    "auditor_governance": 5.0,
+}
+
+RISK_METRIC_CATEGORIES: dict[str, str] = {
+    "debt_to_equity": "Financial health",
+    "interest_coverage": "Financial health",
+    "current_ratio": "Financial health",
+    "operating_cash_flow": "Financial health",
+    "free_cash_flow": "Financial health",
+    "revenue_growth": "Profitability and growth",
+    "roe": "Profitability and growth",
+    "roce": "Profitability and growth",
+    "ebitda_margin": "Profitability and growth",
+    "eps_growth": "Profitability and growth",
+    "pe_ratio": "Valuation",
+    "beta": "Market risk",
+    "max_drawdown": "Market risk",
+    "promoter_pledging_pct": "Ownership risk",
+    "auditor_governance": "Governance",
+}
+
+RISK_METRIC_LABELS: dict[str, str] = {
+    "debt_to_equity": "Debt-to-Equity",
+    "interest_coverage": "Interest Coverage Ratio",
+    "current_ratio": "Current Ratio",
+    "operating_cash_flow": "Operating Cash Flow",
+    "free_cash_flow": "Free Cash Flow",
+    "revenue_growth": "Revenue Growth",
+    "roe": "ROE",
+    "roce": "ROCE",
+    "ebitda_margin": "EBITDA Margin",
+    "eps_growth": "EPS Growth",
+    "pe_ratio": "P/E Ratio",
+    "beta": "Beta",
+    "max_drawdown": "Maximum Drawdown",
+    "promoter_pledging_pct": "Promoter Pledging",
+    "auditor_governance": "Auditor & Governance",
+}
+
+_FINANCIAL_SECTOR_TERMS = (
+    "bank", "nbfc", "insurance", "lending", "microfinance",
+    "credit institution", "financial institution",
+)
+_FINANCIAL_SECTOR_NOT_APPLICABLE = {
+    "debt_to_equity", "interest_coverage", "current_ratio",
+    "operating_cash_flow", "free_cash_flow",
+}
+
+
+def _normalise_key(value: Any) -> str:
+    return "".join(ch for ch in str(value).lower() if ch.isalnum())
+
+
+def _lookup_risk_value(data: Mapping[str, Any], names: tuple[str, ...]) -> Any:
+    """Look up common API/display aliases without mutating the supplied data."""
+    normalised = {_normalise_key(key): value for key, value in data.items()}
+    for name in names:
+        key = _normalise_key(name)
+        if key in normalised:
+            return normalised[key]
+    return None
+
+
+def _as_fraction(value: Any) -> float:
+    """Accept percentages as either 0.12 or 12; return a decimal fraction."""
+    number = safe_num(value)
+    if not np.isfinite(number):
+        return np.nan
+    return number / 100.0 if abs(number) > 1.0 else number
+
+
+def _risk_interpolate(value: float, points: list[tuple[float, float]]) -> float:
+    """Linearly interpolate a risk score between ordered (value, risk) points."""
+    if not np.isfinite(value):
+        return np.nan
+    if value <= points[0][0]:
+        return float(points[0][1])
+    if value >= points[-1][0]:
+        return float(points[-1][1])
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x0 <= value <= x1:
+            ratio = (value - x0) / (x1 - x0)
+            return float(y0 + ratio * (y1 - y0))
+    return float(points[-1][1])
+
+
+def _extract_close_series(prices: pd.DataFrame | pd.Series | None) -> pd.Series:
+    if prices is None:
+        return pd.Series(dtype=float)
+    if isinstance(prices, pd.Series):
+        series = prices.copy()
+    elif isinstance(prices, pd.DataFrame):
+        column = "Close" if "Close" in prices.columns else "close" if "close" in prices.columns else None
+        if column is None:
+            raise KeyError("Price history must contain a 'Close' column.")
+        series = prices[column].copy()
+    else:
+        raise TypeError("Price history must be a pandas DataFrame or Series.")
+    series = pd.to_numeric(series, errors="coerce").dropna()
+    series = series[np.isfinite(series) & (series > 0)]
+    return series.sort_index()
+
+
+def _derive_max_drawdown(prices: pd.DataFrame | pd.Series | None) -> float:
+    close = _extract_close_series(prices)
+    if len(close) < 2:
+        return np.nan
+    drawdown = close / close.cummax() - 1.0
+    return float(abs(drawdown.min()))
+
+
+def _derive_beta(
+    stock_prices: pd.DataFrame | pd.Series | None,
+    benchmark_prices: pd.DataFrame | pd.Series | None,
+    minimum_observations: int = 60,
+) -> float:
+    stock_close = _extract_close_series(stock_prices)
+    benchmark_close = _extract_close_series(benchmark_prices)
+    if stock_close.empty or benchmark_close.empty:
+        return np.nan
+    returns = pd.concat(
+        [stock_close.pct_change().rename("stock"), benchmark_close.pct_change().rename("benchmark")],
+        axis=1,
+        join="inner",
+    ).replace([np.inf, -np.inf], np.nan).dropna()
+    if len(returns) < minimum_observations:
+        return np.nan
+    market_variance = float(returns["benchmark"].var(ddof=1))
+    if not np.isfinite(market_variance) or market_variance <= 0:
+        return np.nan
+    beta = float(returns["stock"].cov(returns["benchmark"]) / market_variance)
+    return beta if np.isfinite(beta) else np.nan
+
+
+def _governance_risk(data: Mapping[str, Any]) -> float:
+    direct = _lookup_risk_value(
+        data,
+        ("auditor_governance_risk_0_100", "auditor_governance_risk", "governance_risk_0_100"),
+    )
+    if direct is not None:
+        number = safe_num(direct)
+        if np.isfinite(number) and 0 <= number <= 100:
+            return float(number)
+        return np.nan
+
+    review_completed = _lookup_risk_value(
+        data, ("governance_review_completed", "auditor_review_completed")
+    )
+    review_completed = str(review_completed).strip().lower() in {"true", "1", "yes", "y"}
+    if not review_completed:
+        return np.nan
+
+    flags = [
+        (("auditor_resigned", "auditor_resignation"), 30.0),
+        (("qualified_audit_opinion", "auditor_qualified_opinion"), 35.0),
+        (("internal_control_weakness", "material_weakness_in_controls"), 25.0),
+        (("related_party_red_flags", "related_party_concerns"), 20.0),
+        (("regulatory_or_fraud_action", "regulatory_action", "fraud_investigation"), 35.0),
+    ]
+    score = 5.0  # baseline review risk; absence of flags is not zero risk
+    for aliases, penalty in flags:
+        value = _lookup_risk_value(data, aliases)
+        if str(value).strip().lower() in {"true", "1", "yes", "y"}:
+            score += penalty
+    count = safe_num(_lookup_risk_value(data, ("governance_red_flags_count",)))
+    if np.isfinite(count) and count > 0:
+        score += min(count, 5.0) * 10.0
+    return float(min(100.0, score))
+
+
+def _metric_risk_score(metric: str, value: Any, data: Mapping[str, Any]) -> float:
+    number = safe_num(value)
+    if not np.isfinite(number):
+        return np.nan
+
+    if metric == "debt_to_equity":
+        if number < 0:  # commonly signals negative shareholder equity
+            return 100.0
+        return _risk_interpolate(number, [(0, 5), (0.25, 10), (0.5, 20), (1, 40), (2, 65), (3, 80), (5, 95)])
+
+    if metric == "interest_coverage":
+        if number < 0:
+            return 100.0
+        return _risk_interpolate(number, [(0, 100), (0.5, 95), (1, 85), (1.5, 75), (2, 60), (3, 40), (5, 20), (8, 10), (12, 5)])
+
+    if metric == "current_ratio":
+        if number < 0:
+            return 100.0
+        return _risk_interpolate(number, [(0, 100), (0.5, 90), (0.75, 75), (1, 60), (1.25, 45), (1.5, 30), (2, 18), (3, 10), (5, 10)])
+
+    if metric in {"operating_cash_flow", "free_cash_flow"}:
+        margin_key = "operating_cash_flow_margin" if metric == "operating_cash_flow" else "free_cash_flow_margin"
+        margin = _lookup_risk_value(data, (margin_key,))
+        if margin is not None and np.isfinite(safe_num(margin)):
+            fraction = _as_fraction(margin)
+            return _risk_interpolate(fraction, [(-0.3, 100), (-0.1, 90), (0, 65), (0.05, 40), (0.1, 25), (0.2, 10)])
+        # Absolute cash amounts are not comparable across company sizes. In the
+        # absence of revenue, use only the sign, not the size of the cash flow.
+        if number < 0:
+            return 90.0 if metric == "free_cash_flow" else 85.0
+        if number == 0:
+            return 65.0
+        return 20.0 if metric == "free_cash_flow" else 25.0
+
+    if metric in {"revenue_growth", "eps_growth"}:
+        fraction = _as_fraction(number)
+        return _risk_interpolate(fraction, [(-0.5, 100), (-0.2, 95), (-0.1, 80), (0, 60), (0.05, 40), (0.1, 25), (0.2, 10), (0.4, 5)])
+
+    if metric == "roe":
+        fraction = _as_fraction(number)
+        return _risk_interpolate(fraction, [(-0.2, 100), (-0.1, 95), (0, 80), (0.05, 65), (0.1, 45), (0.15, 25), (0.2, 15), (0.3, 10), (0.4, 8)])
+
+    if metric == "roce":
+        fraction = _as_fraction(number)
+        return _risk_interpolate(fraction, [(-0.2, 100), (-0.1, 95), (0, 85), (0.05, 70), (0.1, 50), (0.15, 30), (0.2, 15), (0.3, 10), (0.4, 8)])
+
+    if metric == "ebitda_margin":
+        fraction = _as_fraction(number)
+        return _risk_interpolate(fraction, [(-0.2, 100), (-0.05, 95), (0, 85), (0.05, 70), (0.1, 50), (0.15, 35), (0.2, 20), (0.3, 10), (0.4, 5)])
+
+    if metric == "pe_ratio":
+        if number <= 0:
+            return 95.0  # loss-making / unusable P/E is treated as a warning
+        return _risk_interpolate(number, [(0, 95), (5, 10), (10, 15), (15, 25), (20, 35), (25, 45), (35, 60), (50, 75), (75, 90), (100, 95)])
+
+    if metric == "beta":
+        return _risk_interpolate(abs(number), [(0, 5), (0.5, 10), (0.8, 20), (1, 30), (1.2, 45), (1.5, 65), (2, 85), (3, 100)])
+
+    if metric == "max_drawdown":
+        fraction = abs(_as_fraction(number))
+        return _risk_interpolate(fraction, [(0, 5), (0.05, 10), (0.1, 20), (0.15, 30), (0.2, 40), (0.3, 60), (0.4, 80), (0.5, 95), (0.7, 100)])
+
+    if metric == "promoter_pledging_pct":
+        fraction = _as_fraction(number)
+        if fraction < 0:
+            return np.nan
+        return _risk_interpolate(fraction, [(0, 5), (0.01, 15), (0.05, 30), (0.1, 45), (0.2, 65), (0.3, 80), (0.5, 95), (0.75, 100), (1, 100)])
+
+    if metric == "auditor_governance":
+        return number if 0 <= number <= 100 else np.nan
+
+    return np.nan
+
+
+def _risk_level(score_100: float | None) -> str:
+    if score_100 is None or not np.isfinite(score_100):
+        return "INSUFFICIENT DATA"
+    if score_100 <= 20:
+        return "VERY LOW RISK"
+    if score_100 <= 40:
+        return "LOW RISK"
+    if score_100 <= 60:
+        return "MODERATE RISK"
+    if score_100 <= 80:
+        return "HIGH RISK"
+    return "VERY HIGH RISK"
+
+
+def calculate_stock_risk(
+    fundamentals: Mapping[str, Any],
+    historical_prices: pd.DataFrame | pd.Series | None = None,
+    benchmark_prices: pd.DataFrame | pd.Series | None = None,
+    sector: str | None = None,
+    min_coverage: float = RISK_MIN_COVERAGE,
+) -> dict[str, Any]:
+    """Calculate an explainable fundamental + market risk score.
+
+    Parameters
+    ----------
+    fundamentals:
+        Mapping containing the 15 risk inputs. Growth, ROE, ROCE, EBITDA margin,
+        drawdown and promoter pledge accept either decimal fractions (0.12 =
+        12%) or percentage numbers (12 = 12%). Operating/free cash flow should
+        be absolute amounts; optional *_margin values make those two scores
+        more comparable across companies.
+    historical_prices:
+        Optional stock price history with a Close column (or a Close Series).
+        Used to derive maximum drawdown when it is not explicitly supplied.
+    benchmark_prices:
+        Optional benchmark history. Beta is derived from aligned daily returns
+        when at least 60 paired observations are available and beta is absent.
+    sector:
+        Optional sector override. Banks, NBFCs and insurers exclude the five
+        conventional industrial leverage/liquidity/cash-flow metrics by default.
+    min_coverage:
+        Minimum weighted data coverage required for an official score.
+
+    Returns
+    -------
+    A JSON-serialisable dictionary. Scores are 0-100 (higher = more risk), and
+    also supplied as a 0-10 score. The displayed 0-100 score is rounded to a
+    multiple of 10. Low coverage returns a provisional score but no official
+    score or risk label.
+    """
+    if not isinstance(fundamentals, Mapping):
+        raise TypeError("fundamentals must be a mapping of metric names to values.")
+    if not 0 < float(min_coverage) <= 1:
+        raise ValueError("min_coverage must be greater than 0 and at most 1.")
+
+    data = dict(fundamentals)
+    sector_value = sector if sector is not None else _lookup_risk_value(data, ("sector", "industry"))
+    sector_text = str(sector_value or "").strip().lower()
+    is_financial_sector = any(term in sector_text for term in _FINANCIAL_SECTOR_TERMS)
+    exclude_financial_ratios = is_financial_sector and str(
+        _lookup_risk_value(data, ("exclude_standard_financial_ratios",))
+    ).strip().lower() not in {"false", "0", "no"}
+
+    aliases: dict[str, tuple[str, ...]] = {
+        "debt_to_equity": ("debt_to_equity", "debt_equity", "debt/equity", "debt to equity"),
+        "interest_coverage": ("interest_coverage", "interest_coverage_ratio", "interest coverage ratio"),
+        "current_ratio": ("current_ratio", "current ratio"),
+        "operating_cash_flow": ("operating_cash_flow", "operating cash flow", "ocf"),
+        "free_cash_flow": ("free_cash_flow", "free cash flow", "fcf"),
+        "revenue_growth": ("revenue_growth", "revenue growth", "sales_growth"),
+        "roe": ("roe", "return_on_equity", "return on equity"),
+        "roce": ("roce", "return_on_capital_employed", "return on capital employed"),
+        "ebitda_margin": ("ebitda_margin", "ebitda margin"),
+        "eps_growth": ("eps_growth", "eps growth", "earnings_per_share_growth"),
+        "pe_ratio": ("pe_ratio", "p/e", "pe", "price_earnings"),
+        "beta": ("beta",),
+        "max_drawdown": ("max_drawdown", "maximum_drawdown", "maximum drawdown"),
+        "promoter_pledging_pct": ("promoter_pledging_pct", "promoter_pledging", "promoter pledging", "pledged_promoter_holding_pct"),
+    }
+
+    metric_values: dict[str, Any] = {
+        metric: _lookup_risk_value(data, names)
+        for metric, names in aliases.items()
+    }
+    if metric_values["max_drawdown"] is None:
+        derived_drawdown = _derive_max_drawdown(historical_prices)
+        metric_values["max_drawdown"] = derived_drawdown if np.isfinite(derived_drawdown) else None
+    if metric_values["beta"] is None:
+        derived_beta = _derive_beta(historical_prices, benchmark_prices)
+        metric_values["beta"] = derived_beta if np.isfinite(derived_beta) else None
+    governance_score = _governance_risk(data)
+    metric_values["auditor_governance"] = governance_score if np.isfinite(governance_score) else None
+
+    metric_scores: dict[str, dict[str, Any]] = {}
+    available_weight = 0.0
+    eligible_weight = 0.0
+    weighted_risk_sum = 0.0
+    category_numerators: dict[str, float] = {}
+    category_denominators: dict[str, float] = {}
+
+    for metric, weight in RISK_METRIC_WEIGHTS.items():
+        value = metric_values.get(metric)
+        if exclude_financial_ratios and metric in _FINANCIAL_SECTOR_NOT_APPLICABLE:
+            metric_scores[metric] = {
+                "label": RISK_METRIC_LABELS[metric], "value": None,
+                "risk_score": None, "weight": weight,
+                "status": "not_applicable_for_financial_sector",
+            }
+            continue
+
+        eligible_weight += weight
+        score = _metric_risk_score(metric, value, data) if value is not None else np.nan
+        if np.isfinite(score):
+            available_weight += weight
+            weighted_risk_sum += float(score) * weight
+            category = RISK_METRIC_CATEGORIES[metric]
+            category_numerators[category] = category_numerators.get(category, 0.0) + float(score) * weight
+            category_denominators[category] = category_denominators.get(category, 0.0) + weight
+            status = "scored"
+            score_value: float | None = round(float(score), 2)
+        else:
+            status = "missing_or_invalid"
+            score_value = None
+
+        metric_scores[metric] = {
+            "label": RISK_METRIC_LABELS[metric],
+            "value": None if value is None or not np.isfinite(safe_num(value)) else float(safe_num(value)),
+            "risk_score": score_value,
+            "weight": weight,
+            "status": status,
+        }
+
+    coverage = available_weight / eligible_weight if eligible_weight > 0 else 0.0
+    provisional_raw = weighted_risk_sum / available_weight if available_weight > 0 else np.nan
+    enough_data = coverage >= float(min_coverage) and np.isfinite(provisional_raw)
+
+    def round_to_ten(number: float) -> int:
+        return int(min(100, max(0, math.floor(number / 10.0 + 0.5) * 10)))
+
+    provisional_rounded = round_to_ten(provisional_raw) if np.isfinite(provisional_raw) else None
+    official_rounded = provisional_rounded if enough_data else None
+    category_scores = {
+        category: round(numerator / category_denominators[category], 2)
+        for category, numerator in category_numerators.items()
+        if category_denominators.get(category, 0) > 0
+    }
+
+    contributors = []
+    for metric, details in metric_scores.items():
+        score = details.get("risk_score")
+        if score is not None:
+            contributors.append({
+                "metric": metric,
+                "label": details["label"],
+                "risk_score": score,
+                "weight": details["weight"],
+                "weighted_risk_points": round(score * details["weight"] / max(available_weight, 1e-12), 2),
+            })
+    contributors.sort(key=lambda item: item["weighted_risk_points"], reverse=True)
+
+    missing_metrics = [
+        details["label"] for details in metric_scores.values()
+        if details["status"] == "missing_or_invalid"
+    ]
+    excluded_metrics = [
+        details["label"] for details in metric_scores.values()
+        if details["status"] == "not_applicable_for_financial_sector"
+    ]
+
+    return {
+        "model_version": RISK_MODEL_VERSION,
+        "risk_score_raw_100": round(float(provisional_raw), 2) if np.isfinite(provisional_raw) else None,
+        "risk_score_100": official_rounded,
+        "risk_score_10": round(official_rounded / 10.0, 1) if official_rounded is not None else None,
+        "provisional_score_100": provisional_rounded,
+        "provisional_score_10": round(provisional_rounded / 10.0, 1) if provisional_rounded is not None else None,
+        "risk_level": _risk_level(official_rounded),
+        "assessment_status": "ASSESSED" if enough_data else "INSUFFICIENT_DATA",
+        "coverage_pct": round(coverage * 100.0, 1),
+        "minimum_coverage_pct": round(float(min_coverage) * 100.0, 1),
+        "metrics_available": sum(1 for item in metric_scores.values() if item["status"] == "scored"),
+        "metrics_expected": sum(1 for item in metric_scores.values() if item["status"] != "not_applicable_for_financial_sector"),
+        "sector": str(sector_value or "Not specified"),
+        "financial_sector_adjustment": bool(exclude_financial_ratios),
+        "category_scores": category_scores,
+        "metric_scores": metric_scores,
+        "top_risk_contributors": contributors[:5],
+        "missing_metrics": missing_metrics,
+        "sector_excluded_metrics": excluded_metrics,
+        "scoring_note": (
+            "Higher scores indicate higher risk. The displayed score is rounded to the nearest 10. "
+            "Missing data is excluded and remaining weights are renormalised; coverage is shown separately. "
+            "A provisional score is not presented as an official score when coverage is below the threshold."
+        ),
+    }
+
+
+def render_risk_card_html(
+    risk_result: Mapping[str, Any],
+    stock_name: str = "Stock",
+    ticker: str = "",
+) -> str:
+    """Render a compact dark/cyan HTML risk card inspired by the supplied UI."""
+    status = str(risk_result.get("assessment_status", "INSUFFICIENT_DATA"))
+    score = risk_result.get("risk_score_10")
+    provisional = risk_result.get("provisional_score_10")
+    coverage = risk_result.get("coverage_pct", 0)
+    label = str(risk_result.get("risk_level", "INSUFFICIENT DATA"))
+
+    if status == "ASSESSED" and score is not None:
+        score_text = f"{float(score):.1f}/10"
+        accent = "#2dd4bf" if float(score) <= 4 else "#fbbf24" if float(score) <= 6 else "#fb7185"
+        headline = label
+        subline = f"{int(risk_result.get('metrics_available', 0))} parameters assessed · {float(coverage):.0f}% data coverage"
+    else:
+        score_text = "--/10"
+        accent = "#fbbf24"
+        headline = "ASSESSMENT INCOMPLETE"
+        provisional_text = f" · Provisional {float(provisional):.1f}/10" if provisional is not None else ""
+        subline = f"{float(coverage):.0f}% data coverage{provisional_text}"
+
+    safe_name = html_escape(str(stock_name))
+    safe_ticker = html_escape(str(ticker))
+    safe_headline = html_escape(headline)
+    safe_subline = html_escape(subline)
+    safe_score = html_escape(score_text)
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{safe_name} · AI Risk View</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; padding: 18px; background: #071923; font-family: Inter, Arial, sans-serif; color: #f6fbff; }}
+  .risk-card {{ width: 100%; max-width: 760px; min-height: 112px; margin: 0 auto; padding: 18px 22px; display: flex; align-items: center; justify-content: space-between; gap: 18px; border-left: 4px solid #27b9e6; border-radius: 13px; background: linear-gradient(110deg, #102e3d 0%, #102a39 100%); box-shadow: 0 12px 28px rgba(0,0,0,.22); }}
+  .left {{ min-width: 0; }} .eyebrow {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.5px; font-weight: 800; margin-bottom: 7px; }}
+  .headline {{ color: {accent}; font-size: clamp(17px, 3vw, 23px); line-height: 1.1; font-weight: 900; }}
+  .subline {{ color: #c0d1dc; font-size: 11px; margin-top: 9px; }}
+  .right {{ text-align: right; flex: 0 0 auto; }} .score-label {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.2px; font-weight: 800; margin-bottom: 4px; }}
+  .score {{ color: #fff; font-size: clamp(29px, 5vw, 42px); font-weight: 900; letter-spacing: -1.6px; white-space: nowrap; }}
+  .ticker {{ color: #91aebb; font-size: 10px; margin-top: 5px; }}
+  @media (max-width: 430px) {{ body {{ padding: 8px; }} .risk-card {{ padding: 15px; }} .subline {{ max-width: 180px; line-height: 1.4; }} }}
+</style>
+</head>
+<body>
+  <section class="risk-card" aria-label="AI stock risk score">
+    <div class="left">
+      <div class="eyebrow">AI RISK VIEW</div>
+      <div class="headline">{safe_headline}</div>
+      <div class="subline">{safe_name} · {safe_subline}</div>
+    </div>
+    <div class="right">
+      <div class="score-label">RISK SCORE</div>
+      <div class="score">{safe_score}</div>
+      <div class="ticker">{safe_ticker}</div>
+    </div>
+  </section>
+</body>
+</html>"""
+
+
+def assess_and_render_stock_risk(
+    fundamentals: Mapping[str, Any],
+    historical_prices: pd.DataFrame | pd.Series | None = None,
+    benchmark_prices: pd.DataFrame | pd.Series | None = None,
+    stock_name: str = "Stock",
+    ticker: str = "",
+    sector: str | None = None,
+    min_coverage: float = RISK_MIN_COVERAGE,
+) -> tuple[dict[str, Any], str]:
+    """Convenience helper returning the risk JSON and its HTML display card."""
+    result = calculate_stock_risk(
+        fundamentals,
+        historical_prices=historical_prices,
+        benchmark_prices=benchmark_prices,
+        sector=sector,
+        min_coverage=min_coverage,
+    )
+    return result, render_risk_card_html(result, stock_name=stock_name, ticker=ticker)
