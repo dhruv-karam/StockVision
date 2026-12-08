@@ -9942,9 +9942,9 @@ elif page == "Explore Stocks":
                         meeting_frame["_sort"] = pd.to_datetime(meeting_frame["meeting_date"], errors="coerce", dayfirst=True)
                         meeting_frame = meeting_frame.sort_values("_sort", ascending=False, na_position="last")
                         display = meeting_frame.rename(columns={
-                            "meeting_date": "Meeting Date", "announcement_date": "Announcement Date",
+                            "meeting_date": "Meeting Date",
                             "purpose": "Purpose", "outcome": "Outcome", "source": "Source",
-                        })[["Meeting Date", "Announcement Date", "Purpose", "Outcome", "Source"]]
+                        })[["Meeting Date", "Purpose", "Outcome", "Source"]]
                         sv_dataframe(display, width="stretch", hide_index=True)
                         st.caption(f"{len(display)} board-meeting record(s) · Source: {', '.join(sorted(set(meeting_frame['source'].astype(str))))}")
                     else:
@@ -10020,7 +10020,21 @@ elif page == "Explore Stocks":
                         "book_closure_start": "Book Closure Start", "book_closure_end": "Book Closure End",
                         "detail": "Amount / Ratio", "subject": "Announcement / Purpose",
                         "instrument": "Instrument", "source": "Source",
-                    })[["Announcement Date", "Ex-Date", "Record Date", "Payment Date", "Book Closure Start", "Book Closure End", "Amount / Ratio", "Announcement / Purpose", "Instrument", "Source"]]
+                    })
+                    # Dividend and Bonus views intentionally keep only the
+                    # key trading dates; Rights retains its full available dates.
+                    if event_type in {"Dividend", "Bonus"}:
+                        visible_columns = [
+                            "Ex-Date", "Record Date", "Amount / Ratio",
+                            "Announcement / Purpose", "Instrument", "Source",
+                        ]
+                    else:
+                        visible_columns = [
+                            "Announcement Date", "Ex-Date", "Record Date",
+                            "Payment Date", "Book Closure Start", "Book Closure End",
+                            "Amount / Ratio", "Announcement / Purpose", "Instrument", "Source",
+                        ]
+                    display = display[visible_columns]
                     sv_dataframe(display, width="stretch", hide_index=True)
                     st.caption(f"{len(display)} {event_type.lower()} record(s) · Source: {', '.join(sorted(set(frame['source'].astype(str))))}")
                 else:
