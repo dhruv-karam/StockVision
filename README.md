@@ -1,6 +1,6 @@
-# StockVision AI
+# StockVision
 
-StockVision AI is a Streamlit application for researching Indian equities. It combines market dashboards, company and index exploration, technical indicators, fundamental metrics, quantitative analysis, ML-based forecasts, valuation scenarios, risk tools, watchlists, alerts, and news context.
+StockVision is a Streamlit application for researching Indian equities. It combines market dashboards, company and index exploration, technical indicators, fundamental metrics, quantitative analysis, ML-based forecasts, valuation scenarios, risk tools, watchlists, alerts, and news context.
 
 > **Research tool, not investment advice.** Market data may be delayed, incomplete, or unavailable. Forecasts are estimates, not guarantees. Verify prices and company filings with the relevant exchange and issuer before making decisions.
 
