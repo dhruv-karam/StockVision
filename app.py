@@ -227,7 +227,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.7"
+APP_VERSION = "4.43.8"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -5064,20 +5064,34 @@ def _company_records_match(first: dict[str, Any] | None, second: dict[str, Any] 
 
 
 def get_company_info(symbol: str) -> dict[str, Any]:
-    # Start with the user-selected listing. Yahoo sometimes has materially
-    # better fundamentals on the NSE ticker than the corresponding BSE ticker.
+    # Start with the selected listing, then resolve BSE scrip codes through the
+    # official NSE security master. A numeric .BO suffix is never assumed to be
+    # an NSE symbol.
     result = dict(_get_secondary_company_fundamentals(symbol) or {})
     raw_symbol = str(symbol or "").strip().upper()
-    if raw_symbol.endswith(".BO"):
-        nse_alternate = f"{_nse_mcap_symbol(raw_symbol)}.NS"
+    _nse_crosswalk = resolve_nse_security_for_stock(raw_symbol, result)
+    _nse_base_symbol = str(_nse_crosswalk.get("symbol") or "").strip().upper()
+    if _nse_base_symbol:
+        result["_nse_symbol"] = _nse_base_symbol
+        result["_nse_symbol_source"] = _nse_crosswalk.get("source", "")
+        result["_nse_isin"] = _nse_crosswalk.get("isin", "")
+    if raw_symbol.endswith(".BO") and _nse_base_symbol:
+        nse_alternate = f"{_nse_base_symbol}.NS"
         if nse_alternate != raw_symbol:
             alternate = _get_secondary_company_fundamentals(nse_alternate) or {}
-            if _company_records_match(result, alternate):
+            _master_identity = _nse_crosswalk.get("record", {})
+            alternate_matches_master = bool(_master_identity) and _company_records_match(alternate, _master_identity)
+            same_issuer = (
+                _company_records_match(result, alternate)
+                or alternate_matches_master
+                or (_nse_crosswalk.get("source") == "NSE equity master matched by ISIN" and bool(alternate))
+            )
+            if same_issuer:
                 for key, value in alternate.items():
                     if _company_fundamentals_is_missing(result.get(key)) and not _company_fundamentals_is_missing(value):
                         result[key] = value
                 if alternate:
-                    result["_fundamentals_fallback"] = "Matching NSE Yahoo listing used to fill missing BSE listing fields"
+                    result["_fundamentals_fallback"] = "NSE Yahoo listing resolved through official NSE ISIN/company cross-reference"
     if get_partner_api_key():
         partner = partner_fundamentals(symbol)
         for key, value in partner.items():
@@ -5723,10 +5737,19 @@ def get_statements(symbol: str, frequency: str = "annual", reporting_basis: str 
     raw_symbol = str(symbol or "").strip().upper()
     yahoo_candidates = [symbol]
     if raw_symbol.endswith(".BO"):
-        nse_alternate = f"{_nse_mcap_symbol(raw_symbol)}.NS"
         primary_identity = _get_secondary_company_fundamentals(raw_symbol) or {}
-        alternate_identity = _get_secondary_company_fundamentals(nse_alternate) or {}
-        if nse_alternate not in yahoo_candidates and _company_records_match(primary_identity, alternate_identity):
+        nse_crosswalk = resolve_nse_security_for_stock(raw_symbol, primary_identity)
+        nse_base = str(nse_crosswalk.get("symbol") or "").strip().upper()
+        nse_alternate = f"{nse_base}.NS" if nse_base else ""
+        alternate_identity = _get_secondary_company_fundamentals(nse_alternate) if nse_alternate else {}
+        alternate_matches_master = bool(nse_crosswalk.get("record")) and _company_records_match(
+            alternate_identity, nse_crosswalk.get("record", {})
+        )
+        if nse_alternate and nse_alternate not in yahoo_candidates and (
+            _company_records_match(primary_identity, alternate_identity)
+            or alternate_matches_master
+            or (nse_crosswalk.get("source") == "NSE equity master matched by ISIN" and alternate_identity)
+        ):
             yahoo_candidates.append(nse_alternate)
     for yahoo_symbol in yahoo_candidates:
         if all(label in output and not output[label].empty for label in missing):
@@ -7686,6 +7709,240 @@ def _nse_mcap_number(value: Any) -> float:
 def _nse_mcap_symbol(value: Any) -> str:
     """Normalize NSE ticker keys and STOCKVISION exchange suffixes."""
     return str(value or "").strip().upper().removesuffix(".NS").removesuffix(".BO")
+
+
+def parse_nse_equity_security_master(payload: bytes) -> dict[str, Any]:
+    """Parse NSE's official EQUITY_L.csv into symbol and ISIN crosswalks.
+
+    This is deliberately separate from the daily MCAP report: BSE scrip codes
+    are not NSE symbols, so a .BO ticker must be resolved through ISIN/company
+    identity before it is used with NSE quote or daily-report endpoints.
+    """
+    if not payload:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}
+    frame = None
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            frame = pd.read_csv(io.BytesIO(payload), dtype=str, keep_default_na=False, encoding=encoding)
+            break
+        except Exception:
+            continue
+    if frame is None or frame.empty:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}
+
+    normalized = {re.sub(r"[^a-z0-9]", "", str(column).casefold()): column for column in frame.columns}
+    symbol_col = next((normalized[key] for key in ("symbol", "tradingsymbol", "ticker") if key in normalized), None)
+    name_col = next((normalized[key] for key in ("nameofcompany", "companyname", "securityname", "name") if key in normalized), None)
+    isin_col = next((normalized[key] for key in ("isinnumber", "isin", "isincode", "isinno") if key in normalized), None)
+    series_col = next((normalized[key] for key in ("series", "securityseries") if key in normalized), None)
+    if not symbol_col:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}
+
+    records = []
+    for _, row in frame.iterrows():
+        symbol = _nse_mcap_symbol(row.get(symbol_col, ""))
+        if not symbol or symbol in {"NAN", "NONE"}:
+            continue
+        series = str(row.get(series_col, "") if series_col else "").strip().upper()
+        if series and series not in {"EQ", "BE", "BZ", "SM", "ST", "SZ"}:
+            continue
+        record = {
+            "symbol": symbol,
+            "company_name": str(row.get(name_col, "") if name_col else "").strip(),
+            "isin": str(row.get(isin_col, "") if isin_col else "").strip().upper(),
+            "series": series,
+            "source": "NSE official EQUITY_L.csv",
+        }
+        records.append(record)
+
+    # Prefer regular EQ listings when an ISIN appears in more than one series.
+    records.sort(key=lambda item: (0 if item.get("series") == "EQ" else 1, item.get("symbol", "")))
+    by_symbol = {record["symbol"]: record for record in records}
+    by_isin = {}
+    for record in records:
+        isin = record.get("isin")
+        if isin and isin not in by_isin:
+            by_isin[isin] = record
+    return {"by_symbol": by_symbol, "by_isin": by_isin, "records": records}
+
+
+@st.cache_data(ttl=86400, max_entries=1, show_spinner=False)
+def get_nse_equity_security_master() -> tuple[dict[str, Any], str]:
+    """Download NSE's active equity master, trying the official archive hosts."""
+    urls = (
+        "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
+        "https://www.nseindia.com/content/equities/EQUITY_L.csv",
+        "https://nsearchives.nseindia.com/emerge/corporates/content/SME_EQUITY_L.csv",
+    )
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"),
+        "Accept": "text/csv,application/csv,text/plain,*/*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/static/market-data/securities-available-for-trading",
+    }
+    errors = []
+    if curl_requests is None:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}, "NSE security master unavailable — curl_cffi is not installed"
+    session = None
+    try:
+        session = curl_requests.Session(impersonate="chrome124")
+        try:
+            session.get("https://www.nseindia.com/", headers=headers, timeout=12)
+        except Exception as exc:
+            errors.append(f"NSE cookie warm-up {type(exc).__name__}")
+        for url in urls:
+            try:
+                response = session.get(url, headers=headers, timeout=20)
+                if getattr(response, "status_code", 0) != 200:
+                    errors.append(f"{url.split('/')[2]} HTTP {response.status_code}")
+                    continue
+                payload = bytes(response.content or b"")
+                if len(payload) < 200:
+                    errors.append("security master response too small")
+                    continue
+                parsed = parse_nse_equity_security_master(payload)
+                if parsed.get("by_symbol"):
+                    return parsed, f"NSE official equity security master · {len(parsed['records']):,} securities"
+                errors.append("downloaded CSV did not contain expected SYMBOL/ISIN columns")
+            except Exception as exc:
+                errors.append(f"{url.split('/')[2]} {type(exc).__name__}")
+    finally:
+        try:
+            if session is not None:
+                session.close()
+        except Exception:
+            pass
+    return {"by_symbol": {}, "by_isin": {}, "records": []}, "NSE security master unavailable — " + "; ".join(errors[-3:])
+
+
+@st.cache_data(ttl=86400, max_entries=1000, show_spinner=False)
+def get_yahoo_listing_isin(symbol: str) -> str:
+    """Read a Yahoo listing's ISIN metadata where yfinance exposes it."""
+    try:
+        ticker = yf.Ticker(str(symbol or "").strip().upper())
+        value = getattr(ticker, "isin", "")
+        if callable(value):
+            value = value()
+        return str(value or "").strip().upper()
+    except Exception:
+        return ""
+
+
+def _nse_equity_name_matches(first: Any, second: Any) -> bool:
+    """Require a strong registered-name match before cross-linking exchanges."""
+    ignored = {"limited", "ltd", "company", "co", "corporation", "corp", "india", "private", "pvt", "the", "and"}
+    def tokens(value: Any) -> set[str]:
+        text = re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold())
+        return {token for token in text.split() if token and token not in ignored}
+    left, right = tokens(first), tokens(second)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    shared = left & right
+    # Do not map ambiguous one-word short names (e.g. "Reliance") to the
+    # first similarly named issuer in the exchange master.
+    return len(shared) >= 2 and (len(shared) / len(left | right)) >= 0.72
+
+
+@st.cache_data(ttl=86400, max_entries=1000, show_spinner=False)
+def search_yahoo_nse_symbol(company_name: str) -> str:
+    """Find a matching NSE Yahoo ticker by issuer name when exchange masters fail."""
+    query = " ".join(str(company_name or "").split())
+    if len(query) < 3:
+        return ""
+    try:
+        search = yf.Search(query, max_results=15, news_count=0)
+        quotes = getattr(search, "quotes", None) or []
+    except Exception:
+        return ""
+    candidates = []
+    for quote in quotes:
+        if not isinstance(quote, dict):
+            continue
+        ticker = str(quote.get("symbol") or "").strip().upper()
+        if not ticker.endswith(".NS"):
+            continue
+        quote_name = quote.get("longname") or quote.get("shortname") or quote.get("displayName") or quote.get("longName") or ""
+        if _nse_equity_name_matches(query, quote_name):
+            candidates.append((ticker, quote_name))
+    return candidates[0][0] if len(candidates) == 1 else (candidates[0][0] if candidates else "")
+
+
+def resolve_nse_security_for_stock(symbol: str, info: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Resolve a selected NSE/BSE listing to its true NSE symbol via ISIN/name.
+
+    A BSE Yahoo ticker such as 500325.BO is a BSE scrip code, not an NSE ticker.
+    Removing .BO and querying symbol=500325 is invalid. This resolver uses the
+    official NSE equity master and never treats a numeric BSE code as an NSE
+    symbol unless a cross-reference proves the match.
+    """
+    raw = str(symbol or "").strip().upper()
+    base = _nse_mcap_symbol(raw)
+    if not base:
+        return {"symbol": "", "isin": "", "record": {}, "source": "No symbol", "matched": False}
+    details = info if isinstance(info, dict) else {}
+    known_nse_symbol = str(details.get("_nse_symbol") or "").strip().upper()
+    if known_nse_symbol:
+        return {
+            "symbol": known_nse_symbol,
+            "isin": str(details.get("_nse_isin") or "").strip().upper(),
+            "record": {},
+            "source": str(details.get("_nse_symbol_source") or "Previously resolved NSE cross-reference"),
+            "matched": True,
+        }
+    # A selected .NS ticker is already the NSE trading symbol; do not download
+    # the master just to re-resolve it.
+    if raw.endswith(".NS"):
+        return {"symbol": base, "isin": str(details.get("isin") or ""), "record": {},
+                "source": "Selected NSE ticker", "matched": True}
+
+    master, _status = get_nse_equity_security_master()
+    by_symbol = master.get("by_symbol", {}) if isinstance(master, dict) else {}
+    by_isin = master.get("by_isin", {}) if isinstance(master, dict) else {}
+
+    candidate_isins = [
+        details.get(key) for key in ("isin", "ISIN", "isinNumber", "isinCode", "ISINCode", "isin_number")
+        if str(details.get(key) or "").strip()
+    ]
+    if raw.endswith(".BO"):
+        candidate_isins.append(get_yahoo_listing_isin(raw))
+    for candidate in candidate_isins:
+        isin = str(candidate or "").strip().upper()
+        record = by_isin.get(isin) if isin else None
+        if record:
+            return {"symbol": record["symbol"], "isin": isin, "record": record,
+                    "source": "NSE equity master matched by ISIN", "matched": True}
+
+    names = [details.get(key) for key in ("longName", "shortName", "companyName", "name", "security_name") if details.get(key)]
+    records = master.get("records", []) if isinstance(master, dict) else []
+    for company_name in names:
+        matches = [record for record in records if _nse_equity_name_matches(company_name, record.get("company_name"))]
+        if matches:
+            matches.sort(key=lambda item: (0 if item.get("series") == "EQ" else 1, item.get("symbol", "")))
+            record = matches[0]
+            return {"symbol": record["symbol"], "isin": record.get("isin", ""), "record": record,
+                    "source": "NSE equity master matched by company name", "matched": True}
+
+    # Text NSE symbols may be looked up directly as a final, safe shortcut.
+    # Numeric .BO scrip codes are never sent to NSE as if they were symbols.
+    if raw.endswith(".BO") and not base.isdigit() and base in by_symbol:
+        record = by_symbol[base]
+        return {"symbol": base, "isin": record.get("isin", ""), "record": record,
+                "source": "NSE equity master matched by symbol", "matched": True}
+    if raw.endswith(".BO"):
+        # Last-resort secondary resolution: Yahoo's symbol search can locate the
+        # NSE ticker by the registered company name even when the exchange CSV or
+        # the BSE ticker's ISIN field is unavailable. Candidate names must match.
+        for company_name in names:
+            searched_symbol = search_yahoo_nse_symbol(str(company_name))
+            if searched_symbol:
+                return {"symbol": searched_symbol.removesuffix(".NS"), "isin": "", "record": {},
+                        "source": "Yahoo symbol search matched company name", "matched": True}
+        return {"symbol": "", "isin": "", "record": {},
+                "source": "BSE listing could not be cross-referenced by ISIN, company name or Yahoo symbol search", "matched": False}
+    return {"symbol": base, "isin": "", "record": {}, "source": "Unverified listing", "matched": False}
 
 
 def parse_nse_market_cap_csv(payload: bytes) -> dict[str, dict[str, Any]]:
@@ -10992,15 +11249,21 @@ if page == "Market Dashboard":
                 # missing sector/industry fields, fill from NSE's official
                 # quote-equity classification endpoint and cache per symbol.
                 nse_classification_map: dict[str, dict[str, str]] = {}
+                nse_symbol_map = {
+                    ticker: resolve_nse_security_for_stock(ticker, info_map.get(ticker, {})).get("symbol", "")
+                    for ticker in heat_symbols
+                }
                 classification_lookup_symbols = [
                     ticker for ticker in heat_symbols
-                    if (_classification_text(info_map.get(ticker, {}).get("sector")) == ""
-                        or _classification_text(info_map.get(ticker, {}).get("industry")) == "")
+                    if nse_symbol_map.get(ticker) and (
+                        _classification_text(info_map.get(ticker, {}).get("sector")) == ""
+                        or _classification_text(info_map.get(ticker, {}).get("industry")) == ""
+                    )
                 ]
                 if classification_lookup_symbols:
                     with ThreadPoolExecutor(max_workers=4) as pool:
                         class_futures = {
-                            pool.submit(get_nse_company_classification, ticker): ticker
+                            pool.submit(get_nse_company_classification, nse_symbol_map[ticker]): ticker
                             for ticker in classification_lookup_symbols
                         }
                         for future in as_completed(class_futures):
@@ -11028,16 +11291,10 @@ if page == "Market Dashboard":
                         custom_start=heat_custom_start,
                         custom_end=heat_custom_end,
                     )
-                    ticker_base = _nse_mcap_symbol(ticker)
-                    # A Yahoo .BO suffix only identifies the selected BSE quote
-                    # listing; many of those companies are also NSE-listed. Use
-                    # official NSE data whenever the exact base symbol is present
-                    # in the exchange's daily report. A true BSE-only symbol simply
-                    # has no matching NSE record and continues through fallback.
-                    nse_cap_record = nse_market_cap_map.get(ticker_base, {})
-                    if str(ticker).strip().upper().endswith(".BO") and nse_cap_record:
-                        if not _company_records_match(info, {"security_name": nse_cap_record.get("security_name")}):
-                            nse_cap_record = {}
+                    ticker_base = nse_symbol_map.get(ticker, "")
+                    # BSE numeric scrip codes are cross-referenced through NSE's
+                    # equity master before looking up NSE daily reports.
+                    nse_cap_record = nse_market_cap_map.get(ticker_base, {}) if ticker_base else {}
                     market_cap, market_cap_source = resolve_heatmap_market_cap(
                         info, latest_price, nse_record=nse_cap_record
                     )
@@ -11049,17 +11306,14 @@ if page == "Market Dashboard":
                     classification = resolve_company_classification(
                         info, nse_classification_map.get(ticker, {})
                     )
-                    nse_pe_record = nse_pe_map.get(ticker_base, {})
-                    if str(ticker).strip().upper().endswith(".BO") and not nse_cap_record:
-                        # The P/E report contains symbol but no issuer name; only
-                        # use it for .BO tickers when MCAP confirms the same NSE issuer.
-                        nse_pe_record = {}
+                    nse_pe_record = nse_pe_map.get(ticker_base, {}) if ticker_base else {}
                     company_pe, company_pe_source = resolve_company_trailing_pe(
                         info, latest_price, nse_pe_record=nse_pe_record, nse_mcap_record=nse_cap_record
                     )
                     heat_rows.append({
                         "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
                         "Exchange symbol": str(ticker).strip().upper(),
+                        "NSE symbol": ticker_base,
                         "Company": company_name,
                         "Macro sector": classification["macro_sector"],
                         "Sector": classification["sector"],
@@ -11145,6 +11399,7 @@ if page == "Market Dashboard":
                 }
                 for _symbol_key in (
                     str(_classification_row.get("Exchange symbol") or "").strip().upper(),
+                    str(_classification_row.get("NSE symbol") or "").strip().upper(),
                     str(_classification_row["Ticker"]).strip().upper(),
                 ):
                     if _symbol_key:
@@ -11795,27 +12050,22 @@ elif page == "Explore Stocks":
                     # Pull the same official NSE daily masters used by the heatmap.
                     # These functions are cached for six hours, so this does not
                     # trigger a separate download for every rerun of the stock page.
-                    _stock_ticker_base = _nse_mcap_symbol(exchange_symbol)
-                    # Use NSE's official masters for any company whose base symbol
-                    # appears in the NSE files, even when the selected quote ticker
-                    # carries a .BO suffix. This correctly handles dual-listed stocks.
+                    _stock_nse_crosswalk = resolve_nse_security_for_stock(exchange_symbol, info)
+                    _stock_ticker_base = str(_stock_nse_crosswalk.get("symbol") or "").strip().upper()
                     _stock_mcap_map, _stock_mcap_date, _stock_mcap_status = get_nse_market_cap_master()
-                    _stock_nse_cap_record = _stock_mcap_map.get(_stock_ticker_base, {})
-                    if exchange_symbol.upper().endswith(".BO") and _stock_nse_cap_record:
-                        if not _company_records_match(info, {"security_name": _stock_nse_cap_record.get("security_name")}):
-                            _stock_nse_cap_record = {}
+                    _stock_nse_cap_record = _stock_mcap_map.get(_stock_ticker_base, {}) if _stock_ticker_base else {}
                     _stock_pe_map, _stock_pe_date, _stock_pe_status = get_nse_company_pe_master()
-                    _stock_nse_pe_record = _stock_pe_map.get(_stock_ticker_base, {})
-                    if exchange_symbol.upper().endswith(".BO") and not _stock_nse_cap_record:
-                        _stock_nse_pe_record = {}
-                    if not _stock_nse_cap_record and not _stock_nse_pe_record and exchange_symbol.upper().endswith(".BO"):
-                        _stock_mcap_status = "No NSE report record for this BSE symbol; using provider fallback"
-                        _stock_pe_status = "No NSE daily P/E record for this BSE symbol; using provider fallback"
+                    _stock_nse_pe_record = _stock_pe_map.get(_stock_ticker_base, {}) if _stock_ticker_base else {}
+                    if exchange_symbol.upper().endswith(".BO") and not _stock_ticker_base:
+                        _crosswalk_reason = _stock_nse_crosswalk.get("source", "BSE/NSE cross-reference unavailable")
+                        _stock_mcap_status = f"No verified NSE listing for this BSE security — {_crosswalk_reason}"
+                        _stock_pe_status = f"No verified NSE listing for this BSE security — {_crosswalk_reason}"
 
-                    _nse_industry_pe_data = get_nse_company_industry_pe(exchange_symbol)
+                    _nse_lookup_symbol = _stock_ticker_base or (exchange_symbol if exchange_symbol.upper().endswith(".NS") else "")
+                    _nse_industry_pe_data = get_nse_company_industry_pe(_nse_lookup_symbol) if _nse_lookup_symbol else {}
                     _nse_detail_classification = _nse_industry_pe_data.get("classification", {})
                     if not _nse_detail_classification:
-                        _nse_detail_classification = get_nse_company_classification(exchange_symbol)
+                        _nse_detail_classification = get_nse_company_classification(_nse_lookup_symbol) if _nse_lookup_symbol else {}
                     _stock_classification = resolve_company_classification(
                         info,
                         _nse_detail_classification,
@@ -11831,6 +12081,7 @@ elif page == "Explore Stocks":
                     _heatmap_stock_classification = (
                         _heatmap_stock_classification_lookup.get(exchange_symbol.upper())
                         or _heatmap_stock_classification_lookup.get(_stock_ticker_base, {})
+                        or _heatmap_stock_classification_lookup.get(_stock_ticker_base + ".NS", {})
                     )
                     if _heatmap_stock_classification:
                         for _classification_key in ("macro_sector", "sector", "industry", "basic_industry"):
