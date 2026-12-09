@@ -222,7 +222,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.42.0"
+APP_VERSION = "4.43.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -7987,6 +7987,202 @@ def get_nse_market_cap_master() -> tuple[dict[str, dict[str, Any]], str, str]:
     return {}, "", status
 
 
+def extract_nse_company_classification(payload: Any) -> dict[str, str]:
+    """Extract NSE's four-level company classification from quote-equity JSON.
+
+    NSE response layouts have varied between a top-level `industryInfo` object
+    and `secInfo` nested in an equity response. Handle both without guessing a
+    classification from the company name.
+    """
+    if not isinstance(payload, dict):
+        return {}
+
+    contexts: list[dict[str, Any]] = []
+    for key in ("industryInfo", "secInfo", "securityInfo"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            contexts.append(value)
+    equity_rows = payload.get("equityResponse")
+    if isinstance(equity_rows, list):
+        for row in equity_rows:
+            if not isinstance(row, dict):
+                continue
+            for key in ("industryInfo", "secInfo", "securityInfo"):
+                value = row.get(key)
+                if isinstance(value, dict):
+                    contexts.append(value)
+    nested_data = payload.get("data")
+    if isinstance(nested_data, dict):
+        for key in ("industryInfo", "secInfo", "securityInfo"):
+            value = nested_data.get(key)
+            if isinstance(value, dict):
+                contexts.append(value)
+
+    aliases = {
+        "macro_sector": ("macro", "macroEconomicSector", "macroSector"),
+        "sector": ("sector", "sectorName"),
+        "industry": ("industry", "industryInfo", "industryName"),
+        "basic_industry": ("basicIndustry", "basic_industry", "basicIndustryName"),
+    }
+    result: dict[str, str] = {}
+    for target, candidates in aliases.items():
+        for context in contexts:
+            value = next((context.get(key) for key in candidates if context.get(key) not in (None, "")), None)
+            if isinstance(value, dict):
+                value = value.get("name") or value.get("value")
+            if value not in (None, ""):
+                result[target] = " ".join(str(value).split())
+                break
+    return result
+
+
+@st.cache_data(ttl=86400, max_entries=3000, show_spinner=False)
+def get_nse_company_classification(symbol: str) -> dict[str, str]:
+    """Fetch one NSE-listed company's official industry classification.
+
+    This is a fallback for securities whose sector or industry is missing from
+    supplementary fundamentals. It uses NSE's public quote-equity endpoint and
+    caches the result for one day to avoid repeated requests.
+    """
+    base_symbol = _nse_mcap_symbol(symbol)
+    if not base_symbol or str(symbol or "").strip().upper().endswith(".BO"):
+        return {}
+    user_agent = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+    )
+    query = urlencode({"symbol": base_symbol})
+    landing_url = f"https://www.nseindia.com/get-quotes/equity?{query}"
+    api_url = f"https://www.nseindia.com/api/quote-equity?{query}"
+    headers = {
+        "User-Agent": user_agent,
+        "Accept": "application/json,text/plain,*/*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": landing_url,
+        "Origin": "https://www.nseindia.com",
+        "Connection": "keep-alive",
+    }
+    try:
+        opener = build_opener(HTTPCookieProcessor(CookieJar()))
+        with opener.open(Request(landing_url, headers={**headers, "Accept": "text/html,*/*;q=0.8"}), timeout=10) as response:
+            response.read(256_000)
+        with opener.open(Request(api_url, headers=headers), timeout=10) as response:
+            body = response.read(1_500_000)
+        payload = json.loads(body.decode("utf-8-sig", errors="replace"))
+        return extract_nse_company_classification(payload)
+    except Exception:
+        # Classification fallback is optional; the Yahoo metadata path remains.
+        return {}
+
+
+def resolve_company_classification(
+    info: dict[str, Any] | None,
+    nse_classification: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Prefer official NSE labels; use Yahoo fields only where NSE is missing."""
+    details = info if isinstance(info, dict) else {}
+    nse = nse_classification if isinstance(nse_classification, dict) else {}
+    yahoo_values = {
+        "macro_sector": details.get("macroSector") or details.get("macro"),
+        "sector": details.get("sector"),
+        "industry": details.get("industry"),
+        "basic_industry": details.get("basicIndustry"),
+    }
+    result: dict[str, str] = {}
+    used_nse = False
+    used_yahoo = False
+    for key in ("macro_sector", "sector", "industry", "basic_industry"):
+        official_value = nse.get(key)
+        fallback_value = yahoo_values.get(key)
+        value = official_value or fallback_value
+        result[key] = " ".join(str(value).split()) if value not in (None, "") else ""
+        if official_value not in (None, ""):
+            used_nse = True
+        elif fallback_value not in (None, ""):
+            used_yahoo = True
+    if used_nse and used_yahoo:
+        result["source"] = "NSE official + Yahoo Finance fallback"
+    elif used_nse:
+        result["source"] = "NSE official classification"
+    elif used_yahoo:
+        result["source"] = "Yahoo Finance supplementary classification"
+    else:
+        result["source"] = "Unavailable — classification not returned"
+    for key in ("macro_sector", "sector", "industry", "basic_industry"):
+        if not result[key]:
+            result[key] = "Unclassified"
+    return result
+
+
+def resolve_company_trailing_pe(info: dict[str, Any] | None, latest_price: Any) -> tuple[float, str]:
+    """Calculate current-price / TTM EPS where possible; otherwise use provider TTM P/E."""
+    details = info if isinstance(info, dict) else {}
+    price = safe_num(latest_price)
+    eps = safe_num(details.get("trailingEps"))
+    if np.isfinite(price) and price > 0 and np.isfinite(eps) and abs(eps) > 1e-12:
+        return float(price / eps), "Latest price ÷ provider trailing EPS"
+    provider_pe = safe_num(details.get("trailingPE"))
+    if np.isfinite(provider_pe) and abs(provider_pe) > 1e-12:
+        return float(provider_pe), "Provider-reported trailing P/E"
+    return np.nan, "Unavailable — TTM EPS/P/E missing"
+
+
+def calculate_group_pe_summary(
+    frame: pd.DataFrame,
+    group_columns: list[str] | tuple[str, ...],
+    pe_column_name: str,
+) -> pd.DataFrame:
+    """Compute market-cap / gross TTM earnings for each sector or industry.
+
+    Earnings for each member are inferred as market cap / current trailing P/E.
+    Negative earnings are retained, matching the gross-earnings aggregation
+    principle used in NSE index P/E methodology. Groups with non-positive total
+    earnings have no meaningful positive P/E and are returned as NaN.
+    """
+    columns = list(group_columns)
+    output_columns = columns + [
+        "Stocks", "P/E coverage", "Coverage %", "Covered market cap (₹ Cr)",
+        "TTM earnings (₹ Cr)", pe_column_name,
+    ]
+    if frame is None or frame.empty or not all(col in frame.columns for col in columns):
+        return pd.DataFrame(columns=output_columns)
+    working = frame.copy()
+    working["_group_market_cap"] = pd.to_numeric(working.get("Market cap"), errors="coerce")
+    working["_group_pe"] = pd.to_numeric(working.get("Company P/E"), errors="coerce")
+    rows: list[dict[str, Any]] = []
+    for group_key, group in working.groupby(columns, dropna=False, sort=False):
+        key_values = group_key if isinstance(group_key, tuple) else (group_key,)
+        labels = {column: str(value) for column, value in zip(columns, key_values)}
+        if any(value in {"", "Unclassified", "nan", "None"} for value in labels.values()):
+            continue
+        eligible = group.loc[
+            np.isfinite(group["_group_market_cap"])
+            & (group["_group_market_cap"] > 0)
+            & np.isfinite(group["_group_pe"])
+            & (group["_group_pe"].abs() > 1e-12)
+        ].copy()
+        covered_cap = float(eligible["_group_market_cap"].sum()) if not eligible.empty else 0.0
+        gross_earnings = float((eligible["_group_market_cap"] / eligible["_group_pe"]).sum()) if not eligible.empty else 0.0
+        group_pe = covered_cap / gross_earnings if covered_cap > 0 and gross_earnings > 0 else np.nan
+        total_stocks = int(len(group))
+        coverage = int(len(eligible))
+        row = {
+            **labels,
+            "Stocks": total_stocks,
+            "P/E coverage": coverage,
+            "Coverage %": coverage / total_stocks * 100.0 if total_stocks else 0.0,
+            "Covered market cap (₹ Cr)": covered_cap / 10_000_000.0,
+            "TTM earnings (₹ Cr)": gross_earnings / 10_000_000.0,
+            pe_column_name: group_pe,
+        }
+        rows.append(row)
+    if not rows:
+        return pd.DataFrame(columns=output_columns)
+    return pd.DataFrame(rows, columns=output_columns).sort_values(
+        "Covered market cap (₹ Cr)", ascending=False, kind="stable"
+    ).reset_index(drop=True)
+
+
 def resolve_heatmap_market_cap(
     info: dict[str, Any] | None,
     latest_price: Any = np.nan,
@@ -10092,6 +10288,29 @@ if page == "Market Dashboard":
                         except Exception:
                             info_map[ticker] = {}
 
+                # Yahoo classification is used immediately when available. For
+                # missing sector/industry fields, fill from NSE's official
+                # quote-equity classification endpoint and cache per symbol.
+                nse_classification_map: dict[str, dict[str, str]] = {}
+                classification_lookup_symbols = [
+                    ticker for ticker in heat_symbols
+                    if (not info_map.get(ticker, {}).get("sector")
+                        or not info_map.get(ticker, {}).get("industry"))
+                    and not str(ticker).strip().upper().endswith(".BO")
+                ]
+                if classification_lookup_symbols:
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        class_futures = {
+                            pool.submit(get_nse_company_classification, ticker): ticker
+                            for ticker in classification_lookup_symbols
+                        }
+                        for future in as_completed(class_futures):
+                            ticker = class_futures[future]
+                            try:
+                                nse_classification_map[ticker] = future.result() or {}
+                            except Exception:
+                                nse_classification_map[ticker] = {}
+
                 for ticker in heat_symbols:
                     hist_close = close_frame[ticker].dropna() if ticker in close_frame.columns else pd.Series(dtype=float)
                     info = info_map.get(ticker, {})
@@ -10124,10 +10343,20 @@ if page == "Market Dashboard":
                         info.get("shortName") or info.get("longName")
                         or nse_cap_record.get("security_name") or ticker
                     )
+                    classification = resolve_company_classification(
+                        info, nse_classification_map.get(ticker, {})
+                    )
+                    company_pe, company_pe_source = resolve_company_trailing_pe(info, latest_price)
                     heat_rows.append({
                         "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
                         "Company": company_name,
-                        "Sector": info.get("sector") or "Unclassified",
+                        "Macro sector": classification["macro_sector"],
+                        "Sector": classification["sector"],
+                        "Industry": classification["industry"],
+                        "Basic industry": classification["basic_industry"],
+                        "Classification source": classification["source"],
+                        "Company P/E": company_pe,
+                        "Company P/E source": company_pe_source,
                         "Return": period_return,
                         "Return %": period_return * 100.0 if np.isfinite(period_return) else np.nan,
                         # Keep the real cap only. Missing caps are NaN and are never
@@ -10143,6 +10372,22 @@ if page == "Market Dashboard":
 
         if heat_rows:
             heat_df = pd.DataFrame(heat_rows)
+            sector_pe_summary = calculate_group_pe_summary(heat_df, ["Sector"], "Sector P/E")
+            industry_pe_summary = calculate_group_pe_summary(heat_df, ["Sector", "Industry"], "Industry P/E")
+            sector_pe_lookup = (
+                dict(zip(sector_pe_summary["Sector"], sector_pe_summary["Sector P/E"]))
+                if not sector_pe_summary.empty else {}
+            )
+            industry_pe_lookup = (
+                {(row["Sector"], row["Industry"]): row["Industry P/E"]
+                 for _, row in industry_pe_summary.iterrows()}
+                if not industry_pe_summary.empty else {}
+            )
+            heat_df["Sector P/E"] = heat_df["Sector"].map(sector_pe_lookup)
+            heat_df["Industry P/E"] = [
+                industry_pe_lookup.get((row["Sector"], row["Industry"]), np.nan)
+                for _, row in heat_df.iterrows()
+            ]
             expected_total = len(heat_symbols)
             quote_count = int(heat_df["Quote available"].sum())
             return_count = int(heat_df["Return available"].sum())
@@ -10157,6 +10402,46 @@ if page == "Market Dashboard":
                 "NSE issue size is multiplied by the latest available price where possible; "
                 "otherwise the official NSE reported market cap is used. Yahoo/provider data is a fallback."
             )
+            classified_count = int((heat_df["Sector"] != "Unclassified").sum())
+            industry_count = int((heat_df["Industry"] != "Unclassified").sum())
+            nse_classified_count = int(heat_df["Classification source"].str.contains("NSE official", na=False).sum())
+            st.markdown(
+                f"**Classification coverage:** {classified_count:,}/{len(heat_df):,} sectors · "
+                f"{industry_count:,}/{len(heat_df):,} industries · "
+                f"{nse_classified_count:,} with NSE classification data"
+            )
+            st.caption(
+                "Sector and industry labels prefer NSE's company classification when fetched; "
+                "Yahoo Finance is used where NSE classification is unavailable. Industry P/E is "
+                "calculated for this selected index/watchlist universe, not the entire exchange."
+            )
+            valuation_tab_sector, valuation_tab_industry = st.tabs(["Sector P/E", "Industry P/E"])
+            with valuation_tab_sector:
+                if sector_pe_summary.empty:
+                    st.info("Sector P/E is unavailable because usable market-cap and trailing-earnings data is missing.")
+                else:
+                    sv_dataframe(
+                        sector_pe_summary, width="stretch", hide_index=True,
+                        column_config={
+                            "Coverage %": st.column_config.NumberColumn(format="%.1f%%"),
+                            "Covered market cap (₹ Cr)": st.column_config.NumberColumn(format="₹%,.2f Cr"),
+                            "TTM earnings (₹ Cr)": st.column_config.NumberColumn(format="₹%,.2f Cr"),
+                            "Sector P/E": st.column_config.NumberColumn(format="%.2f×"),
+                        },
+                    )
+            with valuation_tab_industry:
+                if industry_pe_summary.empty:
+                    st.info("Industry P/E is unavailable because usable market-cap and trailing-earnings data is missing.")
+                else:
+                    sv_dataframe(
+                        industry_pe_summary, width="stretch", hide_index=True,
+                        column_config={
+                            "Coverage %": st.column_config.NumberColumn(format="%.1f%%"),
+                            "Covered market cap (₹ Cr)": st.column_config.NumberColumn(format="₹%,.2f Cr"),
+                            "TTM earnings (₹ Cr)": st.column_config.NumberColumn(format="₹%,.2f Cr"),
+                            "Industry P/E": st.column_config.NumberColumn(format="%.2f×"),
+                        },
+                    )
             if selected_index == "NIFTY 500" and len(heat_df) != 500:
                 st.error("Incomplete NIFTY 500 constituent universe. A partial map is not labelled NIFTY 500.")
             # Treemap area is driven only by verified positive market-cap values.
@@ -10184,6 +10469,8 @@ if page == "Market Dashboard":
                 ]
                 customdata = np.column_stack([
                     cap_df["Company"].astype(str), cap_df["Sector"].astype(str),
+                    cap_df["Industry"].astype(str),
+                    cap_df["Industry P/E"].map(lambda value: f"{value:.2f}×" if np.isfinite(value) else "Unavailable").astype(str),
                     np.array(return_labels, dtype=object), np.array(price_labels, dtype=object),
                     np.array(cap_labels, dtype=object), cap_df["Market cap source"].astype(str),
                     np.array(cap_share_labels, dtype=object),
@@ -10193,12 +10480,13 @@ if page == "Market Dashboard":
                     values=pd.to_numeric(cap_df["Market cap"], errors="coerce").astype(float),
                     customdata=customdata,
                     marker=dict(colors=plot_returns, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
-                    texttemplate="<b>%{label}</b><br>%{customdata[2]}",
+                    texttemplate="<b>%{label}</b><br>%{customdata[4]}",
                     hovertemplate=(
                         "<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}"
-                        "<br>Market cap: %{customdata[4]}<br>Mapped market-cap share: %{customdata[6]}"
-                        "<br>Cap source: %{customdata[5]}<br>Return: %{customdata[2]}"
-                        "<br>Price: %{customdata[3]}<extra></extra>"
+                        "<br>Industry: %{customdata[2]}<br>Industry P/E: %{customdata[3]}"
+                        "<br>Market cap: %{customdata[6]}<br>Mapped market-cap share: %{customdata[8]}"
+                        "<br>Cap source: %{customdata[7]}<br>Return: %{customdata[4]}"
+                        "<br>Price: %{customdata[5]}<extra></extra>"
                     ),
                     tiling=dict(packing="squarify", pad=3),
                 ))
@@ -10231,6 +10519,8 @@ if page == "Market Dashboard":
                 missing_customdata = np.column_stack([
                     missing_df["Company"].astype(str),
                     missing_df["Sector"].astype(str),
+                    missing_df["Industry"].astype(str),
+                    missing_df["Industry P/E"].map(lambda value: f"{value:.2f}×" if np.isfinite(value) else "Unavailable").astype(str),
                     np.array(missing_return_labels, dtype=object),
                     np.array(missing_price_labels, dtype=object),
                     missing_df["Market cap source"].astype(str),
@@ -10250,12 +10540,13 @@ if page == "Market Dashboard":
                         cmid=0,
                         showscale=False,
                     ),
-                    texttemplate="<b>%{label}</b><br>%{customdata[2]}",
+                    texttemplate="<b>%{label}</b><br>%{customdata[4]}",
                     hovertemplate=(
                         "<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}"
+                        "<br>Industry: %{customdata[2]}<br>Industry P/E: %{customdata[3]}"
                         "<br>Market cap: Unavailable"
-                        "<br>Cap data status: %{customdata[4]}"
-                        "<br>Return: %{customdata[2]}<br>Price: %{customdata[3]}<extra></extra>"
+                        "<br>Cap data status: %{customdata[6]}"
+                        "<br>Return: %{customdata[4]}<br>Price: %{customdata[5]}<extra></extra>"
                     ),
                     tiling=dict(packing="squarify", pad=3),
                 ))
@@ -10274,11 +10565,14 @@ if page == "Market Dashboard":
                 )
             if st.checkbox("Show constituent list", value=False, key="sv_heatmap_show_constituents"):
                 sv_dataframe(
-                    heat_df[["Company", "Ticker", "Sector", "Price", "Market cap (₹ Cr)", "Market cap source", "Return %", "Quote available", "Return available"]],
+                    heat_df[["Company", "Ticker", "Macro sector", "Sector", "Industry", "Basic industry", "Classification source", "Price", "Market cap (₹ Cr)", "Market cap source", "Company P/E", "Sector P/E", "Industry P/E", "Company P/E source", "Return %", "Quote available", "Return available"]],
                     width="stretch", hide_index=True,
                     column_config={
                         "Price": st.column_config.NumberColumn(format="₹%.2f"),
                         "Market cap (₹ Cr)": st.column_config.NumberColumn(format="₹%,.2f Cr"),
+                        "Company P/E": st.column_config.NumberColumn(format="%.2f×"),
+                        "Sector P/E": st.column_config.NumberColumn(format="%.2f×"),
+                        "Industry P/E": st.column_config.NumberColumn(format="%.2f×"),
                         "Return %": st.column_config.NumberColumn(format="%.2f%%"),
                     },
                 )
