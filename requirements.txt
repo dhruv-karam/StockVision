@@ -8,4 +8,4 @@ plotly>=5.20
 Pillow>=10.0
 yfinance>=0.2.40
 streamlit-sortables>=0.3.1
-kotakneoapi>=3.0.14,<4.0
+kotakneoapi==3.0.13
