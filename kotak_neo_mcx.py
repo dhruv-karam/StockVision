@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable
 
 import pandas as pd
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.1.0"
 EXCHANGE_SEGMENT = "mcx_fo"
 QUOTE_BATCH_SIZE = 50
 
@@ -61,7 +61,7 @@ def _make_client(consumer_key: str, client_factory: Callable[..., Any] | None = 
             from neo_api_client import NeoAPI  # type: ignore
         except ImportError as exc:
             raise KotakNeoMCXError(
-                "Kotak Neo SDK is not installed. Add kotakneoapi>=3.0.14 to requirements.txt."
+                "Kotak Neo SDK is not installed. Add kotakneoapi==3.0.13 to requirements.txt (the currently published SDK release)."
             ) from exc
         factory = NeoAPI
     try:
@@ -265,70 +265,280 @@ def fetch_contract_master(
     return result
 
 
+
+def _canonical_token(value: Any) -> str:
+    """Normalize numeric tokens that may arrive as ints/floats/decimal strings."""
+    raw = _text(value)
+    if not raw:
+        return ""
+    # Instrument tokens are identifiers, not quantities. Remove only a numeric
+    # .0 suffix sometimes introduced by CSV/JSON conversion.
+    if re.fullmatch(r"\d+\.0+", raw):
+        raw = raw.split(".", 1)[0]
+    return raw.strip()
+
+
+def _json_object(value: Any) -> Any:
+    """Decode JSON strings returned by wrappers while leaving ordinary strings alone."""
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8", errors="replace")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError:
+                return value
+    return value
+
+
 def _extract_quote_rows(response: Any) -> list[dict[str, Any]]:
+    """Extract quote dictionaries from Kotak SDK response variants."""
+    response = _json_object(response)
     if isinstance(response, list):
-        return [dict(row) for row in response if isinstance(row, dict)]
-    if isinstance(response, dict):
-        for key in ("data", "items", "quotes", "result"):
-            value = response.get(key)
-            if isinstance(value, list):
-                return [dict(row) for row in value if isinstance(row, dict)]
-            if isinstance(value, dict):
-                nested = _extract_quote_rows(value)
-                if nested:
-                    return nested
-        if response.get("Error") or response.get("Error Message") or response.get("error"):
-            raise KotakNeoMCXError(_text(response.get("message") or response.get("Error") or response.get("error")))
+        rows: list[dict[str, Any]] = []
+        for item in response:
+            item = _json_object(item)
+            if isinstance(item, dict):
+                nested = _extract_quote_rows(item) if not any(
+                    key in item for key in ("ltp", "last_traded_price", "exchange_token", "instrument_token", "token", "tok")
+                ) else [item]
+                rows.extend(nested)
+        return rows
+
+    if not isinstance(response, dict):
+        return []
+
+    # Explicit provider error shapes used across Kotak endpoints.
+    error_value = (
+        response.get("Error")
+        or response.get("Error Message")
+        or response.get("error")
+        or response.get("emsg")
+        or response.get("errMsg")
+    )
+    stat = _text(response.get("stat")).lower()
+    if error_value or stat in {"not_ok", "error", "failed"}:
+        if isinstance(error_value, list) and error_value and isinstance(error_value[0], dict):
+            message = error_value[0].get("message") or error_value[0].get("emsg") or error_value[0]
+        else:
+            message = error_value or response.get("message") or response.get("desc") or "Kotak returned an unsuccessful quote response."
+        raise KotakNeoMCXError(_text(message))
+
+    # New and older SDK response wrappers.
+    for key in ("data", "items", "quotes", "result", "records", "response"):
+        value = _json_object(response.get(key))
+        if isinstance(value, list):
+            return _extract_quote_rows(value)
+        if isinstance(value, dict):
+            nested = _extract_quote_rows(value)
+            if nested:
+                return nested
+
+    # Some gateways return a token-keyed dictionary instead of a list.
+    token_rows: list[dict[str, Any]] = []
+    for key, value in response.items():
+        value = _json_object(value)
+        if isinstance(value, dict) and any(
+            field in value for field in ("ltp", "last_traded_price", "lastTradedPrice", "exchange_token", "instrument_token")
+        ):
+            row = dict(value)
+            row.setdefault("exchange_token", key)
+            token_rows.append(row)
+    if token_rows:
+        return token_rows
+
+    # Direct single-quote dictionary.
+    if any(key in response for key in ("ltp", "last_traded_price", "lastTradedPrice", "exchange_token", "instrument_token", "token", "tok")):
+        return [response]
     return []
+
+
+def _first_present(row: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = row.get(key)
+        if value is not None and value != "":
+            return value
+    return None
+
 
 
 def normalise_quote(row: dict[str, Any], contract: dict[str, Any] | pd.Series) -> dict[str, Any] | None:
     """Map one Kotak quote payload to STOCKVISION's normalized MCX quote."""
     contract = dict(contract)
-    token = _text(contract.get("broker_token") or contract.get("instrument_token"))
-    ltp = _number(row.get("ltp") or row.get("last_traded_price"))
+    # Some response gateways wrap the actual quote under data/quote/marketData.
+    merged = dict(row)
+    for nested_key in ("data", "quote", "marketData", "market_data", "ltpData"):
+        nested = _json_object(merged.get(nested_key))
+        if isinstance(nested, dict):
+            merged.update(nested)
+
+    token = _canonical_token(
+        _first_present(contract, "broker_token", "instrument_token", "token", "pSymbol")
+    )
+    ltp = _number(_first_present(
+        merged, "ltp", "last_traded_price", "lastTradedPrice", "last_price", "lastPrice"
+    ))
     if not token or ltp is None or ltp <= 0:
         return None
-    ohlc = row.get("ohlc") if isinstance(row.get("ohlc"), dict) else {}
-    depth = row.get("depth") if isinstance(row.get("depth"), dict) else {}
-    buys = depth.get("buy") if isinstance(depth.get("buy"), list) else []
-    sells = depth.get("sell") if isinstance(depth.get("sell"), list) else []
-    best_bid = buys[0] if buys and isinstance(buys[0], dict) else {}
-    best_ask = sells[0] if sells and isinstance(sells[0], dict) else {}
-    stamp = row.get("lstup_time") or row.get("timestamp") or row.get("ts")
+
+    ohlc = _first_present(merged, "ohlc", "OHLC") 
+    if not isinstance(ohlc, dict):
+        ohlc = {}
+    depth = _first_present(merged, "depth", "market_depth", "marketDepth")
+    if not isinstance(depth, dict):
+        depth = {}
+    buys = _first_present(depth, "buy", "bids") or []
+    sells = _first_present(depth, "sell", "asks") or []
+    best_bid = buys[0] if isinstance(buys, list) and buys and isinstance(buys[0], dict) else {}
+    best_ask = sells[0] if isinstance(sells, list) and sells and isinstance(sells[0], dict) else {}
+
+    stamp = _first_present(merged, "lstup_time", "timestamp", "ts", "lastUpdateTime", "last_update_time")
     stamp_text = _text(stamp)
-    if stamp_text.isdigit():
-        timestamp = pd.to_datetime(int(stamp_text), unit="s", utc=True).isoformat()
+    if stamp_text in {"", "0", "0.0", "None"}:
+        timestamp = None
+    elif stamp_text.isdigit():
+        timestamp = pd.to_datetime(int(stamp_text), unit="s", utc=True, errors="coerce")
+        timestamp = timestamp.isoformat() if pd.notna(timestamp) else None
     else:
-        parsed = pd.to_datetime(stamp_text, utc=True, errors="coerce") if stamp_text else pd.Timestamp.now(tz="UTC")
-        timestamp = parsed.isoformat() if pd.notna(parsed) else pd.Timestamp.now(tz="UTC").isoformat()
+        parsed = pd.to_datetime(stamp_text, utc=True, errors="coerce")
+        timestamp = parsed.isoformat() if pd.notna(parsed) else None
+
     return {
         "instrument_id": _text(contract.get("instrument_id")) or f"KOTAK-MCX-{token}",
         "broker_token": token,
         "exchange_segment": EXCHANGE_SEGMENT,
-        "symbol": _text(contract.get("symbol") or row.get("display_symbol")),
+        "symbol": _text(contract.get("symbol") or _first_present(merged, "display_symbol", "trading_symbol", "tradingSymbol")),
         "timestamp": timestamp,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
         "ltp": ltp,
-        "ltq": _number(row.get("last_traded_quantity")),
-        "bid": _number(best_bid.get("price")),
-        "bid_qty": _number(best_bid.get("quantity")),
-        "ask": _number(best_ask.get("price")),
-        "ask_qty": _number(best_ask.get("quantity")),
-        "open": _number(ohlc.get("open")),
-        "high": _number(ohlc.get("high")),
-        "low": _number(ohlc.get("low")),
-        "close": _number(ohlc.get("close")),
-        "total_traded_qty": _number(row.get("last_volume") or row.get("volume_traded_today")),
-        "open_interest": _number(row.get("open_int") or row.get("open_interest")),
-        "atp": _number(row.get("avg_cost") or row.get("average_traded_price")),
-        "change": _number(row.get("change")),
-        "change_pct": _number(row.get("per_change")),
-        "total_buy": _number(row.get("total_buy")),
-        "total_sell": _number(row.get("total_sell")),
+        "ltq": _number(_first_present(merged, "last_traded_quantity", "lastTradedQuantity", "ltq")),
+        "bid": _number(_first_present(best_bid, "price", "bid_price", "bidPrice")),
+        "bid_qty": _number(_first_present(best_bid, "quantity", "qty", "bid_qty")),
+        "ask": _number(_first_present(best_ask, "price", "ask_price", "askPrice")),
+        "ask_qty": _number(_first_present(best_ask, "quantity", "qty", "ask_qty")),
+        "open": _number(_first_present(ohlc, "open", "o")),
+        "high": _number(_first_present(ohlc, "high", "h")),
+        "low": _number(_first_present(ohlc, "low", "l")),
+        "close": _number(_first_present(ohlc, "close", "c", "prevClose", "prev_close")),
+        "total_traded_qty": _number(_first_present(
+            merged, "last_volume", "volume_traded_today", "volumeTradedToday", "volume", "total_traded_qty", "totalTradedQty"
+        )),
+        "open_interest": _number(_first_present(
+            merged, "open_int", "open_interest", "openInterest", "oi", "openInt"
+        )),
+        "atp": _number(_first_present(merged, "avg_cost", "average_traded_price", "averageTradedPrice", "atp")),
+        "change": _number(_first_present(merged, "change", "net_change", "netChange", "price_change")),
+        "change_pct": _number(_first_present(merged, "per_change", "perChange", "change_pct", "percentChange", "changePercent")),
+        "total_buy": _number(_first_present(merged, "total_buy", "totalBuy")),
+        "total_sell": _number(_first_present(merged, "total_sell", "totalSell")),
         "source": "Kotak Neo quote snapshot",
         "feed_type": "REST_SNAPSHOT",
         "raw": row,
+        "raw_fields": sorted(str(k) for k in merged.keys()),
     }
+
+
+
+def fetch_quotes_with_diagnostics(
+    consumer_key: str,
+    contracts: pd.DataFrame | Iterable[dict[str, Any]],
+    *,
+    client_factory: Callable[..., Any] | None = None,
+    batch_size: int = QUOTE_BATCH_SIZE,
+    pause_seconds: float = 0.05,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fetch quotes and return safe diagnostics without exposing credentials or prices."""
+    if isinstance(contracts, pd.DataFrame):
+        contract_rows = contracts.to_dict("records")
+    else:
+        contract_rows = [dict(row) for row in contracts]
+    contract_rows = [
+        row for row in contract_rows
+        if _canonical_token(_first_present(row, "broker_token", "instrument_token", "token", "pSymbol"))
+    ]
+    if not contract_rows:
+        return [], {
+            "requested_contracts": 0, "raw_quote_rows": 0, "matched_rows": 0,
+            "normalized_quotes": 0, "quotes_with_ltp": 0, "unmatched_rows": 0,
+            "response_shapes": [], "sample_fields": [],
+        }
+    if batch_size < 1 or batch_size > QUOTE_BATCH_SIZE:
+        raise ValueError(f"Kotak quotes supports at most {QUOTE_BATCH_SIZE} instruments per request.")
+
+    client = _make_client(consumer_key, client_factory=client_factory)
+    by_token = {
+        _canonical_token(_first_present(row, "broker_token", "instrument_token", "token", "pSymbol")): row
+        for row in contract_rows
+    }
+    by_symbol = {
+        _text(_first_present(row, "symbol", "trading_symbol")).upper(): row
+        for row in contract_rows if _text(_first_present(row, "symbol", "trading_symbol"))
+    }
+
+    results: list[dict[str, Any]] = []
+    diagnostics: dict[str, Any] = {
+        "requested_contracts": len(by_token),
+        "raw_quote_rows": 0,
+        "matched_rows": 0,
+        "normalized_quotes": 0,
+        "quotes_with_ltp": 0,
+        "unmatched_rows": 0,
+        "response_shapes": [],
+        "sample_fields": [],
+    }
+    token_list = list(by_token)
+    for offset in range(0, len(token_list), batch_size):
+        batch_tokens = token_list[offset:offset + batch_size]
+        instruments = [
+            {"instrument_token": token, "exchange_segment": EXCHANGE_SEGMENT}
+            for token in batch_tokens
+        ]
+        try:
+            response = client.quotes(instrument_tokens=instruments, quote_type="all")
+            parsed_response = _json_object(response)
+            rows = _extract_quote_rows(parsed_response)
+        except Exception as exc:
+            raise KotakNeoMCXError(f"Kotak Neo quote request failed: {exc.__class__.__name__}: {exc}") from exc
+
+        diagnostics["response_shapes"].append(
+            type(parsed_response).__name__
+            + (f" keys={','.join(sorted(str(k) for k in parsed_response.keys())[:12])}" if isinstance(parsed_response, dict) else "")
+        )
+        diagnostics["raw_quote_rows"] += len(rows)
+        if rows and not diagnostics["sample_fields"]:
+            diagnostics["sample_fields"] = sorted(str(k) for k in rows[0].keys())
+
+        for quote_row in rows:
+            token_value = _first_present(
+                quote_row, "exchange_token", "instrument_token", "token", "tok", "pSymbol", "exchangeToken"
+            )
+            quote_token = _canonical_token(token_value)
+            contract = by_token.get(quote_token) if quote_token else None
+            if contract is None:
+                display = _text(_first_present(
+                    quote_row, "display_symbol", "trading_symbol", "tradingSymbol", "symbol", "ts"
+                )).upper()
+                contract = by_symbol.get(display) if display else None
+            if contract is None and len(batch_tokens) == 1:
+                # Safe single-instrument fallback only; never guess among a batch.
+                contract = by_token.get(batch_tokens[0])
+            if contract is None:
+                diagnostics["unmatched_rows"] += 1
+                continue
+
+            diagnostics["matched_rows"] += 1
+            normalized = normalise_quote(quote_row, contract)
+            if normalized:
+                diagnostics["normalized_quotes"] += 1
+                if normalized.get("ltp") is not None:
+                    diagnostics["quotes_with_ltp"] += 1
+                results.append(normalized)
+
+        if offset + batch_size < len(token_list) and pause_seconds > 0:
+            time.sleep(pause_seconds)
+
+    return results, diagnostics
 
 
 def fetch_quotes(
@@ -339,52 +549,15 @@ def fetch_quotes(
     batch_size: int = QUOTE_BATCH_SIZE,
     pause_seconds: float = 0.05,
 ) -> list[dict[str, Any]]:
-    """Fetch quote snapshots for supplied MCX contracts in batches of <=50."""
-    if isinstance(contracts, pd.DataFrame):
-        contract_rows = contracts.to_dict("records")
-    else:
-        contract_rows = [dict(row) for row in contracts]
-    contract_rows = [row for row in contract_rows if _text(row.get("broker_token") or row.get("instrument_token"))]
-    if not contract_rows:
-        return []
-    if batch_size < 1 or batch_size > QUOTE_BATCH_SIZE:
-        raise ValueError(f"Kotak quotes supports at most {QUOTE_BATCH_SIZE} instruments per request.")
-    client = _make_client(consumer_key, client_factory=client_factory)
-    by_token: dict[str, dict[str, Any]] = {}
-    for row in contract_rows:
-        token = _text(row.get("broker_token") or row.get("instrument_token"))
-        by_token[token] = row
-
-    results: list[dict[str, Any]] = []
-    token_list = list(by_token)
-    for offset in range(0, len(token_list), batch_size):
-        batch_tokens = token_list[offset:offset + batch_size]
-        instruments = [
-            {"instrument_token": token, "exchange_segment": EXCHANGE_SEGMENT}
-            for token in batch_tokens
-        ]
-        try:
-            response = client.quotes(instrument_tokens=instruments, quote_type="all")
-            rows = _extract_quote_rows(response)
-        except Exception as exc:
-            raise KotakNeoMCXError(f"Kotak Neo quote request failed: {exc.__class__.__name__}: {exc}") from exc
-        for quote_row in rows:
-            token = _text(quote_row.get("exchange_token") or quote_row.get("instrument_token") or quote_row.get("token"))
-            contract = by_token.get(token)
-            if contract is None and len(batch_tokens) == 1:
-                contract = by_token.get(batch_tokens[0])
-            if contract is None:
-                # Match by provider display symbol when the quote omits its token.
-                display = _text(quote_row.get("display_symbol") or quote_row.get("trading_symbol")).upper()
-                contract = next((c for c in by_token.values() if _text(c.get("symbol")).upper() == display), None)
-            if contract is None:
-                continue
-            normalized = normalise_quote(quote_row, contract)
-            if normalized:
-                results.append(normalized)
-        if offset + batch_size < len(token_list) and pause_seconds > 0:
-            time.sleep(pause_seconds)
-    return results
+    """Backward-compatible quote fetcher returning normalized snapshots only."""
+    rows, _diagnostics = fetch_quotes_with_diagnostics(
+        consumer_key,
+        contracts,
+        client_factory=client_factory,
+        batch_size=batch_size,
+        pause_seconds=pause_seconds,
+    )
+    return rows
 
 
 def persist_to_stockvision(contracts: pd.DataFrame, quotes: Iterable[dict[str, Any]] = ()) -> dict[str, int]:
