@@ -222,7 +222,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.0"
+APP_VERSION = "4.43.1"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -7711,6 +7711,70 @@ def parse_nse_market_cap_csv(payload: bytes) -> dict[str, dict[str, Any]]:
     return result
 
 
+def parse_nse_pe_csv(payload: bytes, report_date: str = "") -> dict[str, dict[str, Any]]:
+    """Parse NSE's official PE_ddmmyy.csv daily security P/E report.
+
+    NSE publishes Symbol, Symbol P/E and Adjusted P/E. The report is a more
+    reliable primary P/E source than supplementary vendor EPS metadata.
+    """
+    if not payload:
+        return {}
+    decoded = None
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            decoded = payload.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not decoded:
+        return {}
+
+    chosen = None
+    for skip_rows in range(0, min(8, len(decoded.splitlines()))):
+        for delimiter in (",", "|", ";", "\t"):
+            try:
+                frame = pd.read_csv(
+                    io.StringIO(decoded), sep=delimiter, skiprows=skip_rows,
+                    dtype=str, engine="python", keep_default_na=False,
+                    skipinitialspace=True, on_bad_lines="skip",
+                )
+            except Exception:
+                continue
+            normalized = {
+                re.sub(r"[^a-z0-9]", "", str(column).lower()).strip(): column
+                for column in frame.columns
+            }
+            symbol_col = next((normalized[name] for name in ("symbol", "tradingsymbol", "security") if name in normalized), None)
+            pe_col = next((normalized[name] for name in ("symbolpe", "symbolperatio", "pe", "peratio") if name in normalized), None)
+            adjusted_col = next((normalized[name] for name in ("adjustedpe", "adjustedperatio") if name in normalized), None)
+            if symbol_col and (pe_col or adjusted_col):
+                chosen = (frame, symbol_col, pe_col, adjusted_col)
+                break
+        if chosen:
+            break
+    if chosen is None:
+        return {}
+
+    frame, symbol_col, pe_col, adjusted_col = chosen
+    records: dict[str, dict[str, Any]] = {}
+    for _, row in frame.iterrows():
+        symbol = _nse_mcap_symbol(row.get(symbol_col, ""))
+        if not symbol or symbol in {"NAN", "NONE"} or symbol.startswith("TOTAL"):
+            continue
+        symbol_pe = _nse_mcap_number(row.get(pe_col)) if pe_col else np.nan
+        adjusted_pe = _nse_mcap_number(row.get(adjusted_col)) if adjusted_col else np.nan
+        if not (np.isfinite(symbol_pe) or np.isfinite(adjusted_pe)):
+            continue
+        records[symbol] = {
+            "symbol": symbol,
+            "symbol_pe": symbol_pe,
+            "adjusted_pe": adjusted_pe,
+            "report_date": str(report_date or "").strip(),
+            "source": "NSE official daily P/E report",
+        }
+    return records
+
+
 def _nse_daily_report_entries(payload: Any) -> list[dict[str, Any]]:
     """Flatten NSE's CurrentDay/PreviousDay daily-report response safely."""
     if not isinstance(payload, dict):
@@ -7751,9 +7815,16 @@ def _nse_report_entry_url(entry: dict[str, Any]) -> str:
     ).strip()
     if file_path and file_name:
         parsed_path = urlparse(file_path)
+        # Some NSE daily-report revisions return a directory path; others
+        # return the complete file URL alongside fileActlName. Avoid appending
+        # the filename twice when filePath already points to the file.
+        if parsed_path.path.lower().endswith((".csv", ".zip", ".gz", ".dat", ".pdf")):
+            return file_path
         if parsed_path.scheme and parsed_path.netloc:
             base_path = "/".join(part for part in parsed_path.path.split("/") if part)
             return f"{parsed_path.scheme}://{parsed_path.netloc}/{base_path}/{file_name.lstrip('/')}"
+        if Path(file_path).suffix.lower() in {".csv", ".zip", ".gz", ".dat", ".pdf"}:
+            return file_path
         return file_path.rstrip("/") + "/" + file_name.lstrip("/")
     if file_path.startswith("https://") or file_path.startswith("http://"):
         return file_path
@@ -7769,7 +7840,7 @@ def _nse_report_entry_date(entry: dict[str, Any]) -> str:
                 return parsed.strftime("%Y-%m-%d")
             return raw
     file_name = str(entry.get("fileActlName") or entry.get("fileName") or "")
-    match = re.search(r"PR(\d{2})(\d{2})(\d{2})", file_name, re.IGNORECASE)
+    match = re.search(r"(?:PR|PE[_-]?)(\d{2})(\d{2})(\d{2})", file_name, re.IGNORECASE)
     if match:
         day, month, year = map(int, match.groups())
         return f"{2000 + year:04d}-{month:02d}-{day:02d}"
@@ -7804,6 +7875,24 @@ def _nse_daily_report_candidates(
         ):
             pr_archives.append((entry_date, url, entry))
     return direct_mcap, pr_archives
+
+
+def _nse_daily_pe_candidates(
+    entries: list[dict[str, Any]],
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Find official daily PE_ddmmyy.csv entries from NSE's daily-report feed."""
+    candidates: list[tuple[str, str, dict[str, Any]]] = []
+    for entry in entries:
+        url = _nse_report_entry_url(entry)
+        if not url:
+            continue
+        host = (urlparse(url).hostname or "").lower()
+        if not (host == "nseindia.com" or host.endswith(".nseindia.com") or host == "nseindia.in" or host.endswith(".nseindia.in")):
+            continue
+        filename = str(entry.get("fileActlName") or entry.get("fileName") or entry.get("filename") or "").strip()
+        if re.match(r"^PE[_-]?\d{6}\.csv$", Path(urlparse(url).path).name or filename, re.IGNORECASE) or re.match(r"^PE[_-]?\d{6}\.csv$", filename, re.IGNORECASE):
+            candidates.append((_nse_report_entry_date(entry), url, entry))
+    return candidates
 
 
 def _nse_download_pr_archive_from_daily_api(opener: Any, headers: dict[str, str]) -> tuple[bytes, str, str]:
@@ -7987,6 +8076,64 @@ def get_nse_market_cap_master() -> tuple[dict[str, dict[str, Any]], str, str]:
     return {}, "", status
 
 
+@st.cache_data(ttl=21600, max_entries=2, show_spinner=False)
+def get_nse_company_pe_master() -> tuple[dict[str, dict[str, Any]], str, str]:
+    """Download and parse the current/previous NSE daily Symbol P/E report."""
+    user_agent = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+    )
+    headers = {
+        "User-Agent": user_agent,
+        "Accept": "application/json,text/csv,text/plain,*/*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/all-reports",
+        "Cache-Control": "no-cache",
+    }
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    errors: list[str] = []
+    for landing in ("https://www.nseindia.com/all-reports", "https://www.nseindia.in/all-reports"):
+        try:
+            with opener.open(Request(landing, headers={**headers, "Accept": "text/html,*/*;q=0.8"}), timeout=10) as response:
+                response.read(128_000)
+            break
+        except Exception as exc:
+            errors.append(f"landing {type(exc).__name__}")
+
+    entries: list[dict[str, Any]] = []
+    for api_url in (
+        "https://www.nseindia.com/api/daily-reports?key=CM",
+        "https://www.nseindia.in/api/daily-reports?key=CM",
+    ):
+        try:
+            with opener.open(Request(api_url, headers=headers), timeout=12) as response:
+                body = response.read(2_000_000)
+            entries = _nse_daily_report_entries(json.loads(body.decode("utf-8-sig", errors="replace")))
+            if entries:
+                break
+            errors.append("daily reports response had no entries")
+        except Exception as exc:
+            errors.append(f"daily reports {type(exc).__name__}")
+
+    candidates = _nse_daily_pe_candidates(entries)
+    for report_date, url, _entry in candidates:
+        try:
+            with opener.open(Request(url, headers=headers), timeout=18) as response:
+                payload = response.read(8_000_001)
+            if len(payload) > 8_000_000:
+                errors.append("PE report exceeded size limit")
+                continue
+            records = parse_nse_pe_csv(payload, report_date=report_date)
+            if records:
+                return records, report_date, f"NSE official daily P/E · {report_date or 'latest available'} · {len(records):,} securities"
+            errors.append("PE CSV downloaded but no Symbol/Symbol P/E columns were parsed")
+        except Exception as exc:
+            errors.append(f"PE CSV {type(exc).__name__}")
+
+    detail = "; ".join(errors[-3:]) if errors else "daily P/E report was not listed"
+    return {}, "", f"NSE daily P/E unavailable — {detail}"
+
+
 def extract_nse_company_classification(payload: Any) -> dict[str, str]:
     """Extract NSE's four-level company classification from quote-equity JSON.
 
@@ -8036,13 +8183,26 @@ def extract_nse_company_classification(payload: Any) -> dict[str, str]:
     return result
 
 
+def _nse_company_quote_api_url(symbol: str) -> str:
+    """Build the current NSE equity quote endpoint used for company metadata."""
+    base_symbol = _nse_mcap_symbol(symbol)
+    if not base_symbol:
+        return ""
+    query = urlencode({
+        "functionName": "getSymbolData",
+        "marketType": "N",
+        "series": "EQ",
+        "symbol": base_symbol,
+    })
+    return f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?{query}"
+
+
 @st.cache_data(ttl=86400, max_entries=3000, show_spinner=False)
 def get_nse_company_classification(symbol: str) -> dict[str, str]:
-    """Fetch one NSE-listed company's official industry classification.
+    """Fetch NSE's current equity quote payload and extract official classification.
 
-    This is a fallback for securities whose sector or industry is missing from
-    supplementary fundamentals. It uses NSE's public quote-equity endpoint and
-    caches the result for one day to avoid repeated requests.
+    The older /api/quote-equity route is no longer dependable. NSE's current
+    GetQuoteApi response carries the classification in equityResponse[0].secInfo.
     """
     base_symbol = _nse_mcap_symbol(symbol)
     if not base_symbol or str(symbol or "").strip().upper().endswith(".BO"):
@@ -8051,27 +8211,26 @@ def get_nse_company_classification(symbol: str) -> dict[str, str]:
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
     )
-    query = urlencode({"symbol": base_symbol})
-    landing_url = f"https://www.nseindia.com/get-quotes/equity?{query}"
-    api_url = f"https://www.nseindia.com/api/quote-equity?{query}"
+    api_url = _nse_company_quote_api_url(base_symbol)
     headers = {
         "User-Agent": user_agent,
         "Accept": "application/json,text/plain,*/*",
         "Accept-Language": "en-IN,en;q=0.9",
-        "Referer": landing_url,
+        "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={base_symbol}",
         "Origin": "https://www.nseindia.com",
         "Connection": "keep-alive",
     }
     try:
         opener = build_opener(HTTPCookieProcessor(CookieJar()))
-        with opener.open(Request(landing_url, headers={**headers, "Accept": "text/html,*/*;q=0.8"}), timeout=10) as response:
+        # Warm NSE cookies from the site root; the quote page itself is not the API.
+        with opener.open(Request("https://www.nseindia.com/", headers={**headers, "Accept": "text/html,*/*;q=0.8"}), timeout=12) as response:
             response.read(256_000)
-        with opener.open(Request(api_url, headers=headers), timeout=10) as response:
+        with opener.open(Request(api_url, headers=headers), timeout=12) as response:
             body = response.read(1_500_000)
         payload = json.loads(body.decode("utf-8-sig", errors="replace"))
         return extract_nse_company_classification(payload)
     except Exception:
-        # Classification fallback is optional; the Yahoo metadata path remains.
+        # Yahoo remains the fallback; caller reports the number of official matches.
         return {}
 
 
@@ -8114,17 +8273,39 @@ def resolve_company_classification(
     return result
 
 
-def resolve_company_trailing_pe(info: dict[str, Any] | None, latest_price: Any) -> tuple[float, str]:
-    """Calculate current-price / TTM EPS where possible; otherwise use provider TTM P/E."""
+def resolve_company_trailing_pe(
+    info: dict[str, Any] | None,
+    latest_price: Any,
+    nse_pe_record: dict[str, Any] | None = None,
+    nse_mcap_record: dict[str, Any] | None = None,
+) -> tuple[float, str]:
+    """Resolve company trailing P/E from NSE daily report, then vendor EPS/P-E.
+
+    NSE's daily Symbol P/E is an end-of-day value. When the matching NSE MCAP
+    close is available, scale it by latest_price / report_close so the displayed
+    ratio tracks the current Kotak Neo quote without inventing earnings.
+    """
     details = info if isinstance(info, dict) else {}
+    official_pe = nse_pe_record if isinstance(nse_pe_record, dict) else {}
+    official_cap = nse_mcap_record if isinstance(nse_mcap_record, dict) else {}
     price = safe_num(latest_price)
+    report_close = safe_num(official_cap.get("close_price"))
+    symbol_pe = safe_num(official_pe.get("symbol_pe"))
+    adjusted_pe = safe_num(official_pe.get("adjusted_pe"))
+    selected_pe = symbol_pe if np.isfinite(symbol_pe) and abs(symbol_pe) > 1e-12 else adjusted_pe
+    pe_label = "NSE daily Symbol P/E" if np.isfinite(symbol_pe) and abs(symbol_pe) > 1e-12 else "NSE daily Adjusted P/E"
+    if np.isfinite(selected_pe) and abs(selected_pe) > 1e-12:
+        if np.isfinite(price) and price > 0 and np.isfinite(report_close) and report_close > 0:
+            return float(selected_pe * price / report_close), f"{pe_label} · adjusted to latest price"
+        return float(selected_pe), pe_label
+
     eps = safe_num(details.get("trailingEps"))
     if np.isfinite(price) and price > 0 and np.isfinite(eps) and abs(eps) > 1e-12:
         return float(price / eps), "Latest price ÷ provider trailing EPS"
     provider_pe = safe_num(details.get("trailingPE"))
     if np.isfinite(provider_pe) and abs(provider_pe) > 1e-12:
         return float(provider_pe), "Provider-reported trailing P/E"
-    return np.nan, "Unavailable — TTM EPS/P/E missing"
+    return np.nan, "Unavailable — NSE P/E / TTM EPS/P/E missing"
 
 
 def calculate_group_pe_summary(
@@ -10275,6 +10456,7 @@ if page == "Market Dashboard":
                 # for shares in issue and market capitalisation. Kotak Neo continues
                 # to supply the latest quote used for an updated intraday estimate.
                 nse_market_cap_map, nse_market_cap_date, nse_market_cap_status = get_nse_market_cap_master()
+                nse_pe_map, nse_pe_date, nse_pe_status = get_nse_company_pe_master()
                 # Company name/sector and fallback fundamentals are still loaded
                 # independently. A missing Yahoo record no longer blocks official
                 # NSE market-cap coverage for an NSE-listed constituent.
@@ -10346,7 +10528,10 @@ if page == "Market Dashboard":
                     classification = resolve_company_classification(
                         info, nse_classification_map.get(ticker, {})
                     )
-                    company_pe, company_pe_source = resolve_company_trailing_pe(info, latest_price)
+                    nse_pe_record = {} if is_bse_only_ticker else nse_pe_map.get(ticker_base, {})
+                    company_pe, company_pe_source = resolve_company_trailing_pe(
+                        info, latest_price, nse_pe_record=nse_pe_record, nse_mcap_record=nse_cap_record
+                    )
                     heat_rows.append({
                         "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
                         "Company": company_name,
@@ -10357,6 +10542,7 @@ if page == "Market Dashboard":
                         "Classification source": classification["source"],
                         "Company P/E": company_pe,
                         "Company P/E source": company_pe_source,
+                        "P/E data date": str(nse_pe_record.get("report_date") or nse_pe_date or ""),
                         "Return": period_return,
                         "Return %": period_return * 100.0 if np.isfinite(period_return) else np.nan,
                         # Keep the real cap only. Missing caps are NaN and are never
@@ -10401,6 +10587,11 @@ if page == "Market Dashboard":
                 f"Market-cap reference: {nse_market_cap_status}. "
                 "NSE issue size is multiplied by the latest available price where possible; "
                 "otherwise the official NSE reported market cap is used. Yahoo/provider data is a fallback."
+            )
+            st.caption(
+                f"Company P/E reference: {nse_pe_status}. "
+                "NSE daily Symbol P/E is preferred and adjusted from the report close to the latest quote; "
+                "provider trailing EPS/P-E is used only when the NSE report has no value."
             )
             classified_count = int((heat_df["Sector"] != "Unclassified").sum())
             industry_count = int((heat_df["Industry"] != "Unclassified").sum())
@@ -10565,7 +10756,7 @@ if page == "Market Dashboard":
                 )
             if st.checkbox("Show constituent list", value=False, key="sv_heatmap_show_constituents"):
                 sv_dataframe(
-                    heat_df[["Company", "Ticker", "Macro sector", "Sector", "Industry", "Basic industry", "Classification source", "Price", "Market cap (₹ Cr)", "Market cap source", "Company P/E", "Sector P/E", "Industry P/E", "Company P/E source", "Return %", "Quote available", "Return available"]],
+                    heat_df[["Company", "Ticker", "Macro sector", "Sector", "Industry", "Basic industry", "Classification source", "Price", "Market cap (₹ Cr)", "Market cap source", "Company P/E", "Sector P/E", "Industry P/E", "Company P/E source", "P/E data date", "Return %", "Quote available", "Return available"]],
                     width="stretch", hide_index=True,
                     column_config={
                         "Price": st.column_config.NumberColumn(format="₹%.2f"),
