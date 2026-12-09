@@ -9042,19 +9042,66 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # =============================================================================
 # KOTAK NEO MCX · READ-ONLY INSTRUMENT MASTER + QUOTE SNAPSHOTS
 # =============================================================================
+def _kotak_neo_secret_lookup() -> tuple[str, str]:
+    """Return (Consumer Key, source) without ever exposing the secret in UI/logs.
+
+    Prefer root-level Streamlit Secrets and environment variables. Also accept
+    common nested layouts because TOML assignments written after `[auth]` are
+    parsed as auth-scoped values, which previously made a pasted key invisible.
+    """
+    key_names = ("NEO_CONSUMER_KEY", "KOTAK_NEO_CONSUMER_KEY", "KOTAK_CONSUMER_KEY")
+
+    for key_name in key_names:
+        value = str(os.getenv(key_name, "") or "").strip().strip('"').strip("'")
+        if value:
+            return value, f"environment:{key_name}"
+
+    try:
+        store = st.secrets
+    except Exception:
+        store = None
+
+    if store is not None:
+        # Correct and recommended location: a root-level TOML key.
+        for key_name in key_names:
+            try:
+                value = str(store.get(key_name, "") or "").strip().strip('"').strip("'")
+            except Exception:
+                value = ""
+            if value:
+                return value, f"root:{key_name}"
+
+        # Compatibility with keys accidentally pasted inside a TOML table,
+        # especially `[auth]` when the key was appended below the auth fields.
+        section_names = ("kotak", "kotak_neo", "broker", "api", "api_keys", "auth")
+        for section_name in section_names:
+            try:
+                section = store.get(section_name, {})
+            except Exception:
+                section = {}
+            if not hasattr(section, "get"):
+                continue
+            for key_name in key_names:
+                try:
+                    value = str(section.get(key_name, "") or "").strip().strip('"').strip("'")
+                except Exception:
+                    value = ""
+                if value:
+                    return value, f"{section_name}.{key_name}"
+            # Also accept a short nested spelling, e.g. [kotak] consumer_key.
+            for short_name in ("consumer_key", "consumerKey", "api_key"):
+                try:
+                    value = str(section.get(short_name, "") or "").strip().strip('"').strip("'")
+                except Exception:
+                    value = ""
+                if value:
+                    return value, f"{section_name}.{short_name}"
+    return "", "not found"
+
+
 def get_kotak_neo_consumer_key() -> str:
     """Read the Kotak Neo Consumer Key from deployment secrets/environment."""
-    for key_name in ("NEO_CONSUMER_KEY", "KOTAK_NEO_CONSUMER_KEY", "KOTAK_CONSUMER_KEY"):
-        value = str(os.getenv(key_name, "")).strip()
-        if value:
-            return value
-        try:
-            value = str(st.secrets.get(key_name, "")).strip()
-        except Exception:
-            value = ""
-        if value:
-            return value
-    return ""
+    return _kotak_neo_secret_lookup()[0]
 
 
 def _render_kotak_neo_mcx_page() -> None:
@@ -9064,12 +9111,18 @@ def _render_kotak_neo_mcx_page() -> None:
         "MCX markets",
         "MCX futures contracts and quote snapshots from Kotak Neo. Contract discovery and quote retrieval use the read-only Consumer Key API.",
     )
-    consumer_key = get_kotak_neo_consumer_key()
+    consumer_key, consumer_key_source = _kotak_neo_secret_lookup()
     if not consumer_key:
-        st.error("Kotak Neo Consumer Key is not configured.")
-        st.code('NEO_CONSUMER_KEY = "YOUR_KOTAK_NEO_CONSUMER_KEY"', language="toml")
-        st.caption("Add this at the root level of Streamlit Cloud → Manage app → Settings → Secrets, then reboot the app.")
+        st.error("Kotak Neo Consumer Key is not visible to the running Streamlit app.")
+        st.markdown("**Recommended: add this at the very top of Secrets, before `[auth]`:**")
+        st.code('NEO_CONSUMER_KEY = "paste_the_actual_Kotak_Consumer_Key_here"\n\n[auth]\n# keep your existing Google login settings below', language="toml")
+        st.caption(
+            "For compatibility, STOCKVISION also checks NEO_CONSUMER_KEY inside [auth], [kotak], "
+            "[kotak_neo], [broker], [api] and [api_keys]. The key value is never shown. "
+            "After saving Secrets, reboot the app."
+        )
         return
+    st.caption(f"Kotak Neo Consumer Key detected from `{consumer_key_source}`. Secret value is hidden.")
 
     import hashlib as _hashlib
     key_fingerprint = _hashlib.sha256(consumer_key.encode("utf-8")).hexdigest()[:12]
@@ -9277,7 +9330,7 @@ def _render_kotak_neo_mcx_page() -> None:
         st.write({
             "Provider": "Kotak Neo",
             "Exchange segment": kotak_neo_mcx.EXCHANGE_SEGMENT,
-            "SDK requirement": "kotakneoapi>=3.0.14,<4",
+            "SDK requirement": "kotakneoapi==3.0.13",
             "Instrument master URL": contracts_frame.attrs.get("master_url", "URL not retained in session state"),
             "Master contracts": len(contracts_frame),
             "Quote requests received": len(quotes),
