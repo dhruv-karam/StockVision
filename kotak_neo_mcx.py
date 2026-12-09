@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable
 
 import pandas as pd
 
-MODULE_VERSION = "1.1.0"
+MODULE_VERSION = "1.2.0"
 EXCHANGE_SEGMENT = "mcx_fo"
 QUOTE_BATCH_SIZE = 50
 
@@ -571,7 +571,17 @@ def persist_to_stockvision(contracts: pd.DataFrame, quotes: Iterable[dict[str, A
     quote_count = 0
     for quote in quotes:
         try:
-            mcx_datafeed.ingest_quote(quote, update_feed_state=False)
+            item = dict(quote)
+            # Kotak's timestamp is the last-trade/provider timestamp and may not
+            # change between REST polls. Store each sampled observation using
+            # STOCKVISION's actual capture time; retain provider time in raw_json.
+            if str(item.get("feed_type") or "").upper() == "REST_SNAPSHOT":
+                item.setdefault(
+                    "captured_at",
+                    datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                )
+                item["source"] = "Kotak Neo sampled L1 quote"
+            mcx_datafeed.ingest_quote(item, update_feed_state=False)
             quote_count += 1
         except (TypeError, ValueError):
             continue
