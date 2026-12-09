@@ -578,6 +578,63 @@ def persist_to_stockvision(contracts: pd.DataFrame, quotes: Iterable[dict[str, A
     return {"contracts": contract_count, "quotes": quote_count}
 
 
+
+def search_contract_master(
+    frame: pd.DataFrame,
+    query: str,
+    *,
+    limit: int = 40,
+    active_only: bool = True,
+) -> pd.DataFrame:
+    """Search Kotak's normalized MCX contract master for global app search.
+
+    Searches readable commodity names, broker trading symbols, expiry dates,
+    contract months, and product types. The caller supplies the authoritative
+    contract master; no Yahoo symbol aliases or synthetic contracts are used.
+    """
+    if frame is None or frame.empty:
+        return pd.DataFrame()
+    out = frame.copy()
+    if active_only and "expiry" in out.columns:
+        today = pd.Timestamp.now(tz="Asia/Kolkata").date()
+        expiry = pd.to_datetime(out["expiry"], errors="coerce").dt.date
+        out = out[expiry.isna() | (expiry >= today)].copy()
+    q = re.sub(r"\s+", "", str(query or "")).upper()
+    if q:
+        fields = [
+            c for c in ("commodity", "symbol", "trading_symbol", "contract_month",
+                        "expiry", "product", "quotation_unit")
+            if c in out.columns
+        ]
+        if not fields:
+            return pd.DataFrame()
+        searchable = out[fields].fillna("").astype(str).agg(" ".join, axis=1)
+        compact = searchable.str.replace(r"\s+", "", regex=True).str.upper()
+        # Add human-friendly commodity synonyms so searches such as "Gold
+        # Mini" find the GOLDM trading symbols and "Crude Oil Mini" finds
+        # CRUDEOILM. This is a display/search alias only; broker tokens remain
+        # the identifiers used for market-data requests.
+        commodity_values = out["commodity"].fillna("").astype(str).str.upper() if "commodity" in out else pd.Series("", index=out.index)
+        alias_map = {
+            "GOLDM": "GOLD MINI", "GOLDMIC": "GOLD MICRO",
+            "SILVERM": "SILVER MINI", "SILVERMIC": "SILVER MICRO",
+            "CRUDEOILM": "CRUDE OIL MINI", "CRUDEOIL": "CRUDE OIL",
+            "NATURALGAS": "NATURAL GAS", "ALUMINIUM": "ALUMINUM",
+        }
+        alias_text = commodity_values.map(lambda value: alias_map.get(value, ""))
+        searchable_with_alias = searchable + " " + alias_text
+        compact_with_alias = searchable_with_alias.str.replace(r"\s+", "", regex=True).str.upper()
+        mask = (
+            searchable_with_alias.str.contains(re.escape(str(query).strip()), case=False, na=False)
+            | compact_with_alias.str.contains(re.escape(q), na=False)
+        )
+        out = out.loc[mask].copy()
+    sort_cols = [c for c in ("commodity", "expiry", "symbol") if c in out.columns]
+    if sort_cols:
+        out = out.sort_values(sort_cols, na_position="last")
+    return out.head(max(1, min(int(limit), 100))).reset_index(drop=True)
+
+
 def contracts_for_display(frame: pd.DataFrame, active_only: bool = True) -> pd.DataFrame:
     """Return a stable, sorted contract table for the MCX UI."""
     if frame is None or frame.empty:
