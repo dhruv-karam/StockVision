@@ -7,6 +7,7 @@ import hashlib
 import re
 import warnings
 import time
+import threading
 import base64
 import io
 import zipfile
@@ -36,6 +37,10 @@ except ImportError:
     sv_sort_items = None
     SV_SORTABLES_AVAILABLE = False
 import yfinance as yf
+try:
+    from curl_cffi import requests as curl_requests
+except ImportError:  # requirements.txt installs curl_cffi for NSE classification requests
+    curl_requests = None
 from plotly.subplots import make_subplots
 import ml_model
 import kotak_neo_equity  # Primary read-only NSE/BSE quotes and historical candles
@@ -222,7 +227,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.5"
+APP_VERSION = "4.43.7"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -5020,12 +5025,63 @@ def _get_secondary_company_fundamentals(symbol: str) -> dict[str, Any]:
         return {}
 
 
+def _company_fundamentals_is_missing(value: Any) -> bool:
+    """Treat empty provider placeholders as missing without rejecting valid zeroes."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().casefold() in {"", "-", "—", "n/a", "na", "none", "null", "nan", "unclassified"}
+    return False
+
+
+def _company_names_match(first: Any, second: Any) -> bool:
+    """Conservatively confirm that BSE and NSE records refer to the same issuer."""
+    def tokens(value: Any) -> set[str]:
+        text = re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold())
+        ignored = {"limited", "ltd", "company", "co", "corporation", "corp", "india", "private", "pvt", "the", "and"}
+        return {token for token in text.split() if token and token not in ignored}
+
+    left, right = tokens(first), tokens(second)
+    if not left or not right:
+        return False
+    overlap = len(left & right)
+    return left == right or left.issubset(right) or right.issubset(left) or (
+        overlap / len(left | right) >= 0.72
+    )
+
+
+def _company_records_match(first: dict[str, Any] | None, second: dict[str, Any] | None) -> bool:
+    """Use ISIN when available; otherwise require a close company-name match."""
+    left = first if isinstance(first, dict) else {}
+    right = second if isinstance(second, dict) else {}
+    left_isin = str(left.get("isin") or left.get("ISIN") or left.get("isinNumber") or "").strip().upper()
+    right_isin = str(right.get("isin") or right.get("ISIN") or right.get("isinNumber") or "").strip().upper()
+    if left_isin and right_isin:
+        return left_isin == right_isin
+    left_name = next((left.get(key) for key in ("longName", "shortName", "companyName", "name", "security_name", "securityName") if not _company_fundamentals_is_missing(left.get(key))), "")
+    right_name = next((right.get(key) for key in ("longName", "shortName", "companyName", "name", "security_name", "securityName") if not _company_fundamentals_is_missing(right.get(key))), "")
+    return _company_names_match(left_name, right_name)
+
+
 def get_company_info(symbol: str) -> dict[str, Any]:
-    result = _get_secondary_company_fundamentals(symbol)
+    # Start with the user-selected listing. Yahoo sometimes has materially
+    # better fundamentals on the NSE ticker than the corresponding BSE ticker.
+    result = dict(_get_secondary_company_fundamentals(symbol) or {})
+    raw_symbol = str(symbol or "").strip().upper()
+    if raw_symbol.endswith(".BO"):
+        nse_alternate = f"{_nse_mcap_symbol(raw_symbol)}.NS"
+        if nse_alternate != raw_symbol:
+            alternate = _get_secondary_company_fundamentals(nse_alternate) or {}
+            if _company_records_match(result, alternate):
+                for key, value in alternate.items():
+                    if _company_fundamentals_is_missing(result.get(key)) and not _company_fundamentals_is_missing(value):
+                        result[key] = value
+                if alternate:
+                    result["_fundamentals_fallback"] = "Matching NSE Yahoo listing used to fill missing BSE listing fields"
     if get_partner_api_key():
         partner = partner_fundamentals(symbol)
         for key, value in partner.items():
-            if result.get(key) in (None, "", 0):
+            if _company_fundamentals_is_missing(result.get(key)) or result.get(key) == 0:
                 result[key] = value
     # Kotak wins for current market-price fields whenever its quote is available.
     try:
@@ -5664,19 +5720,33 @@ def get_statements(symbol: str, frequency: str = "annual", reporting_basis: str 
                "Cash flow": "quarterly_cashflow" if quarterly else "cashflow"}
     if all(label in output for label in missing):
         return output
-    try:
-        ticker = yf.Ticker(symbol)
-    except Exception:
-        return {label: output.get(label, pd.DataFrame()) for label in missing}
-    for label, attr in missing.items():
-        if label in output:
-            continue
+    raw_symbol = str(symbol or "").strip().upper()
+    yahoo_candidates = [symbol]
+    if raw_symbol.endswith(".BO"):
+        nse_alternate = f"{_nse_mcap_symbol(raw_symbol)}.NS"
+        primary_identity = _get_secondary_company_fundamentals(raw_symbol) or {}
+        alternate_identity = _get_secondary_company_fundamentals(nse_alternate) or {}
+        if nse_alternate not in yahoo_candidates and _company_records_match(primary_identity, alternate_identity):
+            yahoo_candidates.append(nse_alternate)
+    for yahoo_symbol in yahoo_candidates:
+        if all(label in output and not output[label].empty for label in missing):
+            break
         try:
-            result = getattr(ticker, attr)
-            output[label] = result if isinstance(result, pd.DataFrame) else pd.DataFrame()
+            ticker = yf.Ticker(yahoo_symbol)
         except Exception:
-            output[label] = pd.DataFrame()
-    return output
+            continue
+        for label, attr in missing.items():
+            if label in output and not output[label].empty:
+                continue
+            try:
+                result = getattr(ticker, attr)
+                if isinstance(result, pd.DataFrame) and not result.empty:
+                    output[label] = result
+                else:
+                    output.setdefault(label, pd.DataFrame())
+            except Exception:
+                output.setdefault(label, pd.DataFrame())
+    return {label: output.get(label, pd.DataFrame()) for label in missing}
 
 
 def statement_row(frame: pd.DataFrame, candidates: list[str]) -> pd.Series | None:
@@ -8134,51 +8204,140 @@ def get_nse_company_pe_master() -> tuple[dict[str, dict[str, Any]], str, str]:
     return {}, "", f"NSE daily P/E unavailable — {detail}"
 
 
-def extract_nse_company_classification(payload: Any) -> dict[str, str]:
-    """Extract NSE's four-level company classification from quote-equity JSON.
+# NSE protects its JSON APIs with Akamai bot detection. Plain urllib/requests
+# can receive HTTP 403 even with valid cookies because their TLS fingerprint is
+# not browser-like. curl_cffi impersonates Chrome and keeps a warmed session.
+_NSE_CURL_SESSION: Any = None
+_NSE_CURL_WARMED = False
+_NSE_CURL_LOCK = threading.RLock()
 
-    NSE response layouts have varied between a top-level `industryInfo` object
-    and `secInfo` nested in an equity response. Handle both without guessing a
-    classification from the company name.
+
+def _nse_get_json_browser_session(url: str, timeout: int = 20) -> dict[str, Any]:
+    """Fetch NSE JSON using a Chrome-impersonating, warmed curl_cffi session."""
+    global _NSE_CURL_SESSION, _NSE_CURL_WARMED
+    if curl_requests is None:
+        raise RuntimeError("curl_cffi is required for NSE quote data; install requirements.txt")
+
+    base_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/option-chain",
+        "Origin": "https://www.nseindia.com",
+        "Connection": "keep-alive",
+    }
+
+    with _NSE_CURL_LOCK:
+        if _NSE_CURL_SESSION is None:
+            _NSE_CURL_SESSION = curl_requests.Session(impersonate="chrome124")
+            _NSE_CURL_WARMED = False
+
+        def warm_session() -> None:
+            global _NSE_CURL_WARMED
+            # NSE hands out the cookies needed by JSON endpoints after both visits.
+            home = _NSE_CURL_SESSION.get(
+                "https://www.nseindia.com/", headers=base_headers, timeout=timeout
+            )
+            if getattr(home, "status_code", 0) >= 400:
+                raise RuntimeError(f"NSE home warm-up HTTP {home.status_code}")
+            chain = _NSE_CURL_SESSION.get(
+                "https://www.nseindia.com/option-chain", headers=base_headers, timeout=timeout
+            )
+            if getattr(chain, "status_code", 0) >= 400:
+                raise RuntimeError(f"NSE option-chain warm-up HTTP {chain.status_code}")
+            _NSE_CURL_WARMED = True
+
+        if not _NSE_CURL_WARMED:
+            warm_session()
+
+        response = _NSE_CURL_SESSION.get(url, headers=base_headers, timeout=timeout)
+        if getattr(response, "status_code", 0) in {401, 403, 429, 503}:
+            # Refresh the Akamai cookie jar once before declaring the endpoint unavailable.
+            try:
+                _NSE_CURL_SESSION.close()
+            except Exception:
+                pass
+            _NSE_CURL_SESSION = curl_requests.Session(impersonate="chrome124")
+            _NSE_CURL_WARMED = False
+            warm_session()
+            response = _NSE_CURL_SESSION.get(url, headers=base_headers, timeout=timeout)
+
+        if getattr(response, "status_code", 0) != 200:
+            raise RuntimeError(f"NSE quote API HTTP {getattr(response, 'status_code', 'unknown')}")
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("NSE quote API returned a non-object JSON payload")
+        return payload
+
+
+def _classification_text(value: Any) -> str:
+    """Extract a classification label from NSE's string or nested-object forms."""
+    if isinstance(value, dict):
+        for key in ("name", "value", "label", "description", "industry", "sector"):
+            if value.get(key) not in (None, ""):
+                return _classification_text(value.get(key))
+        return ""
+    if isinstance(value, (list, tuple)):
+        return next((_classification_text(item) for item in value if _classification_text(item)), "")
+    text = " ".join(str(value or "").split())
+    if text.casefold() in {"", "-", "—", "na", "n/a", "none", "null", "nan", "unclassified"}:
+        return ""
+    return text
+
+
+def extract_nse_company_classification(payload: Any) -> dict[str, str]:
+    """Extract NSE four-level classification from the live GetQuoteApi payload.
+
+    The current response shape is equityResponse[0].secInfo with keys
+    macro, sector, industryInfo and basicIndustry. Older nested variations
+    are accepted as well.
     """
     if not isinstance(payload, dict):
         return {}
 
-    contexts: list[dict[str, Any]] = []
-    for key in ("industryInfo", "secInfo", "securityInfo"):
-        value = payload.get(key)
-        if isinstance(value, dict):
-            contexts.append(value)
-    equity_rows = payload.get("equityResponse")
-    if isinstance(equity_rows, list):
-        for row in equity_rows:
-            if not isinstance(row, dict):
-                continue
-            for key in ("industryInfo", "secInfo", "securityInfo"):
-                value = row.get(key)
-                if isinstance(value, dict):
-                    contexts.append(value)
-    nested_data = payload.get("data")
-    if isinstance(nested_data, dict):
-        for key in ("industryInfo", "secInfo", "securityInfo"):
-            value = nested_data.get(key)
-            if isinstance(value, dict):
-                contexts.append(value)
-
     aliases = {
         "macro_sector": ("macro", "macroEconomicSector", "macroSector"),
         "sector": ("sector", "sectorName"),
-        "industry": ("industry", "industryInfo", "industryName"),
+        "industry": ("industryInfo", "industry", "industryName"),
         "basic_industry": ("basicIndustry", "basic_industry", "basicIndustryName"),
     }
+    contexts: list[dict[str, Any]] = []
+
+    # Exact, current NSE GetQuoteApi schema.
+    equity_rows = payload.get("equityResponse")
+    if isinstance(equity_rows, list):
+        for row in equity_rows:
+            if isinstance(row, dict) and isinstance(row.get("secInfo"), dict):
+                contexts.append(row["secInfo"])
+            if isinstance(row, dict):
+                for key in ("industryInfo", "securityInfo"):
+                    if isinstance(row.get(key), dict):
+                        contexts.append(row[key])
+    elif isinstance(equity_rows, dict):
+        sec_info = equity_rows.get("secInfo")
+        if isinstance(sec_info, dict):
+            contexts.append(sec_info)
+
+    # Compatibility for older wrapped payloads and direct classification objects.
+    for key in ("secInfo", "industryInfo", "securityInfo"):
+        if isinstance(payload.get(key), dict):
+            contexts.append(payload[key])
+    nested_data = payload.get("data")
+    if isinstance(nested_data, dict):
+        for key in ("secInfo", "industryInfo", "securityInfo"):
+            if isinstance(nested_data.get(key), dict):
+                contexts.append(nested_data[key])
+
     result: dict[str, str] = {}
     for target, candidates in aliases.items():
         for context in contexts:
             value = next((context.get(key) for key in candidates if context.get(key) not in (None, "")), None)
-            if isinstance(value, dict):
-                value = value.get("name") or value.get("value")
-            if value not in (None, ""):
-                result[target] = " ".join(str(value).split())
+            text = _classification_text(value)
+            if text:
+                result[target] = text
                 break
     return result
 
@@ -8197,40 +8356,24 @@ def _nse_company_quote_api_url(symbol: str) -> str:
     return f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?{query}"
 
 
-@st.cache_data(ttl=86400, max_entries=3000, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=3000, show_spinner=False)
 def get_nse_company_classification(symbol: str) -> dict[str, str]:
-    """Fetch NSE's current equity quote payload and extract official classification.
+    """Fetch NSE classification for NSE symbols, including dual-listed .BO tickers.
 
-    The older /api/quote-equity route is no longer dependable. NSE's current
-    GetQuoteApi response carries the classification in equityResponse[0].secInfo.
+    A .BO suffix identifies the Yahoo listing used for the price/fundamentals
+    request; it does NOT prove the company is BSE-exclusive. Strip the suffix
+    and attempt the corresponding NSE cash-market symbol. Empty results have a
+    short cache lifetime so transient NSE/Akamai failures do not hide a sector
+    for an entire day.
     """
     base_symbol = _nse_mcap_symbol(symbol)
-    if not base_symbol or str(symbol or "").strip().upper().endswith(".BO"):
+    if not base_symbol:
         return {}
-    user_agent = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
-    )
     api_url = _nse_company_quote_api_url(base_symbol)
-    headers = {
-        "User-Agent": user_agent,
-        "Accept": "application/json,text/plain,*/*",
-        "Accept-Language": "en-IN,en;q=0.9",
-        "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={base_symbol}",
-        "Origin": "https://www.nseindia.com",
-        "Connection": "keep-alive",
-    }
     try:
-        opener = build_opener(HTTPCookieProcessor(CookieJar()))
-        # Warm NSE cookies from the site root; the quote page itself is not the API.
-        with opener.open(Request("https://www.nseindia.com/", headers={**headers, "Accept": "text/html,*/*;q=0.8"}), timeout=12) as response:
-            response.read(256_000)
-        with opener.open(Request(api_url, headers=headers), timeout=12) as response:
-            body = response.read(1_500_000)
-        payload = json.loads(body.decode("utf-8-sig", errors="replace"))
+        payload = _nse_get_json_browser_session(api_url)
         return extract_nse_company_classification(payload)
     except Exception:
-        # Yahoo remains the fallback; caller reports the number of official matches.
         return {}
 
 
@@ -8238,7 +8381,7 @@ def resolve_company_classification(
     info: dict[str, Any] | None,
     nse_classification: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Prefer official NSE labels; use Yahoo fields only where NSE is missing."""
+    """Prefer official NSE labels; use Yahoo fields only when NSE is missing."""
     details = info if isinstance(info, dict) else {}
     nse = nse_classification if isinstance(nse_classification, dict) else {}
     yahoo_values = {
@@ -8251,13 +8394,13 @@ def resolve_company_classification(
     used_nse = False
     used_yahoo = False
     for key in ("macro_sector", "sector", "industry", "basic_industry"):
-        official_value = nse.get(key)
-        fallback_value = yahoo_values.get(key)
+        official_value = _classification_text(nse.get(key))
+        fallback_value = _classification_text(yahoo_values.get(key))
         value = official_value or fallback_value
-        result[key] = " ".join(str(value).split()) if value not in (None, "") else ""
-        if official_value not in (None, ""):
+        result[key] = value or "Unclassified"
+        if official_value:
             used_nse = True
-        elif fallback_value not in (None, ""):
+        elif fallback_value:
             used_yahoo = True
     if used_nse and used_yahoo:
         result["source"] = "NSE official + Yahoo Finance fallback"
@@ -8267,9 +8410,6 @@ def resolve_company_classification(
         result["source"] = "Yahoo Finance supplementary classification"
     else:
         result["source"] = "Unavailable — classification not returned"
-    for key in ("macro_sector", "sector", "industry", "basic_industry"):
-        if not result[key]:
-            result[key] = "Unclassified"
     return result
 
 
@@ -8425,6 +8565,103 @@ def resolve_stock_book_value(info: dict[str, Any] | None, latest_price: Any = np
     return np.nan, "Unavailable — provider did not supply book value or usable P/B"
 
 
+def resolve_stock_statement_fundamentals(
+    info: dict[str, Any] | None,
+    latest_price: Any,
+    market_cap: Any,
+    nse_mcap_record: dict[str, Any] | None,
+    annual_income_statement: pd.DataFrame | None,
+    annual_balance_sheet: pd.DataFrame | None,
+) -> dict[str, Any]:
+    """Fill missing book value, P/B and ROE from reported annual statements.
+
+    No financial metric is set to zero. Amounts are converted to INR only for
+    book-value-per-share; ROE is a ratio and is scale invariant.
+    """
+    details = info if isinstance(info, dict) else {}
+    income = annual_income_statement if isinstance(annual_income_statement, pd.DataFrame) else pd.DataFrame()
+    balance = annual_balance_sheet if isinstance(annual_balance_sheet, pd.DataFrame) else pd.DataFrame()
+    price = safe_num(latest_price)
+    cap = safe_num(market_cap)
+    mcap_record = nse_mcap_record if isinstance(nse_mcap_record, dict) else {}
+
+    def ordered_statement_values(frame: pd.DataFrame, candidates: list[str]) -> pd.Series:
+        if frame is None or frame.empty:
+            return pd.Series(dtype=float)
+        row = statement_row(frame, candidates)
+        if row is None:
+            return pd.Series(dtype=float)
+        values = pd.to_numeric(row, errors="coerce")
+        if isinstance(values, pd.DataFrame):
+            values = values.iloc[0]
+        values = pd.Series(values.to_numpy(), index=values.index).replace([np.inf, -np.inf], np.nan).dropna()
+        parsed_dates = pd.to_datetime(values.index, errors="coerce")
+        valid_dates = ~pd.isna(parsed_dates)
+        if bool(np.asarray(valid_dates).any()):
+            values = pd.Series(values.to_numpy()[valid_dates], index=pd.DatetimeIndex(parsed_dates[valid_dates]))
+            values = values.loc[~values.index.duplicated(keep="last")].sort_index(ascending=False)
+        return values
+
+    equity_values = ordered_statement_values(balance, [
+        "Common Stock Equity", "Stockholders Equity", "Total Stockholder Equity",
+        "Total Equity Gross Minority Interest", "Total Equity",
+    ])
+    income_values = ordered_statement_values(income, [
+        "Net Income Common Stockholders", "Net Income", "Net Income From Continuing Operations",
+        "Net Income Including Noncontrolling Interests", "Profit After Tax", "PAT",
+    ])
+
+    # Shares in issue from the official NSE MCAP report is preferred.
+    shares = next((value for value in (
+        _nse_mcap_number(mcap_record.get("issue_size")),
+        safe_num(details.get("sharesOutstanding")),
+        safe_num(details.get("impliedSharesOutstanding")),
+        cap / price if np.isfinite(cap) and cap > 0 and np.isfinite(price) and price > 0 else np.nan,
+    ) if np.isfinite(value) and value > 0), np.nan)
+
+    equity_latest = safe_num(equity_values.iloc[0]) if len(equity_values) else np.nan
+    equity_previous = safe_num(equity_values.iloc[1]) if len(equity_values) > 1 else np.nan
+    income_latest = safe_num(income_values.iloc[0]) if len(income_values) else np.nan
+
+    equity_unit = str(balance.attrs.get("amount_unit", "raw")).strip().lower() if not balance.empty else "raw"
+    equity_raw_inr = equity_latest * 10_000_000.0 if equity_unit in {"cr", "crore", "crores"} and np.isfinite(equity_latest) else equity_latest
+
+    book_value = next((value for value in (
+        safe_num(details.get("bookValue")),
+        safe_num(details.get("book_value")),
+        safe_num(details.get("bookValuePerShare")),
+        safe_num(details.get("book_value_per_share")),
+    ) if np.isfinite(value)), np.nan)
+    book_value_source = "Provider-reported book value" if np.isfinite(book_value) else "Unavailable"
+    if not np.isfinite(book_value) and np.isfinite(equity_raw_inr) and np.isfinite(shares) and shares > 0:
+        book_value = float(equity_raw_inr / shares)
+        book_value_source = "Annual balance-sheet equity ÷ NSE/provider shares in issue"
+
+    pb = safe_num(details.get("priceToBook"))
+    pb_source = "Provider-reported P/B" if np.isfinite(pb) and pb > 0 else "Unavailable"
+    if not (np.isfinite(pb) and pb > 0) and np.isfinite(price) and price > 0 and np.isfinite(book_value) and book_value > 0:
+        pb = float(price / book_value)
+        pb_source = "Latest price ÷ statement-derived book value per share"
+
+    roe = safe_num(details.get("returnOnEquity"))
+    roe_source = "Provider-reported ROE" if np.isfinite(roe) else "Unavailable"
+    if not np.isfinite(roe) and np.isfinite(income_latest) and np.isfinite(equity_latest) and equity_latest != 0:
+        denominator = (equity_latest + equity_previous) / 2.0 if np.isfinite(equity_previous) else equity_latest
+        if denominator != 0:
+            roe = float(income_latest / denominator)
+            roe_source = "Annual net income ÷ average shareholder equity" if np.isfinite(equity_previous) else "Annual net income ÷ latest shareholder equity"
+
+    return {
+        "book_value_per_share": book_value,
+        "book_value_source": book_value_source,
+        "price_to_book": pb,
+        "price_to_book_source": pb_source,
+        "return_on_equity": roe,
+        "return_on_equity_source": roe_source,
+        "shares_outstanding": shares,
+    }
+
+
 def resolve_stock_eps_values(
     info: dict[str, Any] | None,
     latest_price: Any = np.nan,
@@ -8486,81 +8723,35 @@ def _nse_company_quote_equity_url(symbol: str) -> str:
     return f"https://www.nseindia.com/api/quote-equity?{urlencode({'symbol': base_symbol})}"
 
 
-@st.cache_data(ttl=21600, max_entries=1200, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=1200, show_spinner=False)
 def get_nse_company_industry_pe(symbol: str) -> dict[str, Any]:
-    """Fetch NSE quote-equity P/E benchmark fields for one NSE-listed symbol."""
+    """Fetch NSE classification and valuation for NSE symbols, including dual-listed .BO tickers."""
     raw_symbol = str(symbol or "").strip().upper()
-    if not raw_symbol or raw_symbol.endswith(".BO"):
-        return {"industry_pe": np.nan, "sector_pe": np.nan, "sector_index": "", "as_of": "", "source": "NSE unavailable for BSE-only symbol"}
-    api_url = _nse_company_quote_equity_url(raw_symbol)
-    user_agent = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
-    )
-    headers = {
-        "User-Agent": user_agent,
-        "Accept": "application/json,text/plain,*/*",
-        "Accept-Language": "en-IN,en;q=0.9",
-        "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={_nse_mcap_symbol(raw_symbol)}",
-        "Origin": "https://www.nseindia.com",
-        "Connection": "keep-alive",
-    }
-    opener = build_opener(HTTPCookieProcessor(CookieJar()))
-    errors: list[str] = []
+    if not raw_symbol:
+        return {"industry_pe": np.nan, "sector_pe": np.nan, "sector_index": "", "as_of": "", "source": "NSE symbol unavailable"}
+    # .BO means the selected quote came from BSE. Many such companies are
+    # also listed on NSE; _nse_company_quote_api_url strips the suffix.
+    api_url = _nse_company_quote_api_url(raw_symbol)
     try:
-        with opener.open(
-            Request("https://www.nseindia.com/", headers={**headers, "Accept": "text/html,*/*;q=0.8"}),
-            timeout=8,
-        ) as response:
-            response.read(128_000)
+        payload = _nse_get_json_browser_session(api_url)
+        result = extract_nse_industry_pe(payload)
+        result["classification"] = extract_nse_company_classification(payload)
+        result["source"] = "NSE official GetQuoteApi"
+        if result["classification"] and not (
+            np.isfinite(safe_num(result.get("industry_pe")))
+            or np.isfinite(safe_num(result.get("sector_pe")))
+        ):
+            result["source"] = "NSE official classification; no quote P/E benchmark returned"
+        return result
     except Exception as exc:
-        errors.append(f"session {type(exc).__name__}")
-
-    current_quote_api_url = _nse_company_quote_api_url(raw_symbol)
-    endpoint_urls = (
-        api_url,
-        api_url.replace("www.nseindia.com", "www.nseindia.in"),
-        current_quote_api_url,
-        current_quote_api_url.replace("www.nseindia.com", "www.nseindia.in"),
-    )
-    classification_fallback: dict[str, str] = {}
-    for host_url in dict.fromkeys(url for url in endpoint_urls if url):
-        try:
-            with opener.open(Request(host_url, headers=headers), timeout=9) as response:
-                body = response.read(1_500_000)
-            payload = json.loads(body.decode("utf-8-sig", errors="replace"))
-            result = extract_nse_industry_pe(payload)
-            result["classification"] = extract_nse_company_classification(payload)
-            if result["classification"] and not classification_fallback:
-                classification_fallback = result["classification"]
-            if np.isfinite(safe_num(result.get("industry_pe"))) or np.isfinite(safe_num(result.get("sector_pe"))):
-                result["source"] = "NSE official quote-equity"
-                if "GetQuoteApi" in host_url:
-                    result["source"] = "NSE official GetQuoteApi"
-                result["classification"] = result["classification"] or classification_fallback
-                return result
-            errors.append("quote response did not include industryPE or pdSectorPe")
-        except Exception as exc:
-            errors.append(type(exc).__name__)
-
-    if classification_fallback:
         return {
             "industry_pe": np.nan,
             "sector_pe": np.nan,
             "sector_index": "",
             "as_of": "",
-            "classification": classification_fallback,
-            "source": "NSE classification returned; no industry/sector P/E field found",
+            "classification": {},
+            "source": f"NSE quote unavailable — {type(exc).__name__}",
         }
-
-    return {
-        "industry_pe": np.nan,
-        "sector_pe": np.nan,
-        "sector_index": "",
-        "as_of": "",
-        "classification": {},
-        "source": "NSE quote-equity unavailable — " + "; ".join(errors[-2:]),
-    }
 
 
 def resolve_company_trailing_pe(
@@ -10803,9 +10994,8 @@ if page == "Market Dashboard":
                 nse_classification_map: dict[str, dict[str, str]] = {}
                 classification_lookup_symbols = [
                     ticker for ticker in heat_symbols
-                    if (not info_map.get(ticker, {}).get("sector")
-                        or not info_map.get(ticker, {}).get("industry"))
-                    and not str(ticker).strip().upper().endswith(".BO")
+                    if (_classification_text(info_map.get(ticker, {}).get("sector")) == ""
+                        or _classification_text(info_map.get(ticker, {}).get("industry")) == "")
                 ]
                 if classification_lookup_symbols:
                     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -10839,11 +11029,15 @@ if page == "Market Dashboard":
                         custom_end=heat_custom_end,
                     )
                     ticker_base = _nse_mcap_symbol(ticker)
-                    # The MCAP bundle is an NSE report. Do not silently map a
-                    # BSE-only watchlist symbol by text coincidence; retain its
-                    # existing fundamentals fallback unless it is an NSE ticker.
-                    is_bse_only_ticker = str(ticker).strip().upper().endswith(".BO")
-                    nse_cap_record = {} if is_bse_only_ticker else nse_market_cap_map.get(ticker_base, {})
+                    # A Yahoo .BO suffix only identifies the selected BSE quote
+                    # listing; many of those companies are also NSE-listed. Use
+                    # official NSE data whenever the exact base symbol is present
+                    # in the exchange's daily report. A true BSE-only symbol simply
+                    # has no matching NSE record and continues through fallback.
+                    nse_cap_record = nse_market_cap_map.get(ticker_base, {})
+                    if str(ticker).strip().upper().endswith(".BO") and nse_cap_record:
+                        if not _company_records_match(info, {"security_name": nse_cap_record.get("security_name")}):
+                            nse_cap_record = {}
                     market_cap, market_cap_source = resolve_heatmap_market_cap(
                         info, latest_price, nse_record=nse_cap_record
                     )
@@ -10855,7 +11049,11 @@ if page == "Market Dashboard":
                     classification = resolve_company_classification(
                         info, nse_classification_map.get(ticker, {})
                     )
-                    nse_pe_record = {} if is_bse_only_ticker else nse_pe_map.get(ticker_base, {})
+                    nse_pe_record = nse_pe_map.get(ticker_base, {})
+                    if str(ticker).strip().upper().endswith(".BO") and not nse_cap_record:
+                        # The P/E report contains symbol but no issuer name; only
+                        # use it for .BO tickers when MCAP confirms the same NSE issuer.
+                        nse_pe_record = {}
                     company_pe, company_pe_source = resolve_company_trailing_pe(
                         info, latest_price, nse_pe_record=nse_pe_record, nse_mcap_record=nse_cap_record
                     )
@@ -11597,18 +11795,22 @@ elif page == "Explore Stocks":
                     # Pull the same official NSE daily masters used by the heatmap.
                     # These functions are cached for six hours, so this does not
                     # trigger a separate download for every rerun of the stock page.
-                    _is_bse_stock = exchange_symbol.upper().endswith(".BO")
                     _stock_ticker_base = _nse_mcap_symbol(exchange_symbol)
-                    if _is_bse_stock:
-                        _stock_nse_cap_record = {}
+                    # Use NSE's official masters for any company whose base symbol
+                    # appears in the NSE files, even when the selected quote ticker
+                    # carries a .BO suffix. This correctly handles dual-listed stocks.
+                    _stock_mcap_map, _stock_mcap_date, _stock_mcap_status = get_nse_market_cap_master()
+                    _stock_nse_cap_record = _stock_mcap_map.get(_stock_ticker_base, {})
+                    if exchange_symbol.upper().endswith(".BO") and _stock_nse_cap_record:
+                        if not _company_records_match(info, {"security_name": _stock_nse_cap_record.get("security_name")}):
+                            _stock_nse_cap_record = {}
+                    _stock_pe_map, _stock_pe_date, _stock_pe_status = get_nse_company_pe_master()
+                    _stock_nse_pe_record = _stock_pe_map.get(_stock_ticker_base, {})
+                    if exchange_symbol.upper().endswith(".BO") and not _stock_nse_cap_record:
                         _stock_nse_pe_record = {}
-                        _stock_mcap_status = "NSE report not applicable to BSE-only listing"
-                        _stock_pe_status = "NSE daily P/E not applicable to BSE-only listing"
-                    else:
-                        _stock_mcap_map, _stock_mcap_date, _stock_mcap_status = get_nse_market_cap_master()
-                        _stock_nse_cap_record = _stock_mcap_map.get(_stock_ticker_base, {})
-                        _stock_pe_map, _stock_pe_date, _stock_pe_status = get_nse_company_pe_master()
-                        _stock_nse_pe_record = _stock_pe_map.get(_stock_ticker_base, {})
+                    if not _stock_nse_cap_record and not _stock_nse_pe_record and exchange_symbol.upper().endswith(".BO"):
+                        _stock_mcap_status = "No NSE report record for this BSE symbol; using provider fallback"
+                        _stock_pe_status = "No NSE daily P/E record for this BSE symbol; using provider fallback"
 
                     _nse_industry_pe_data = get_nse_company_industry_pe(exchange_symbol)
                     _nse_detail_classification = _nse_industry_pe_data.get("classification", {})
@@ -11697,12 +11899,19 @@ elif page == "Explore Stocks":
                         nse_record=_stock_nse_cap_record,
                     )
 
-                    # FY EPS comes from a directly-reported EPS field when present;
-                    # otherwise inspect the latest annual income statement EPS row.
+                    # Pull annual statements once when provider ratios are missing, then
+                    # derive only ratios supported by reported income/balance-sheet data.
                     _eps_fy, _eps_fy_source, _eps_ttm, _eps_ttm_source = resolve_stock_eps_values(
                         info, header_price, _company_pe_ttm
                     )
-                    if not np.isfinite(_eps_fy):
+                    _needs_annual_fundamentals = (
+                        not np.isfinite(_eps_fy)
+                        or not np.isfinite(safe_num(info.get("returnOnEquity")))
+                        or not np.isfinite(safe_num(info.get("priceToBook")))
+                        or not np.isfinite(safe_num(info.get("bookValue")))
+                    )
+                    _annual_stock_statements = {"Income statement": pd.DataFrame(), "Balance sheet": pd.DataFrame()}
+                    if _needs_annual_fundamentals:
                         try:
                             _annual_stock_statements = get_statements(exchange_symbol, "annual")
                             _eps_fy, _eps_fy_source, _eps_ttm, _eps_ttm_source = resolve_stock_eps_values(
@@ -11714,19 +11923,31 @@ elif page == "Explore Stocks":
                         except Exception:
                             pass
 
-                    _book_value_per_share, _book_value_source = resolve_stock_book_value(info, header_price)
+                    _statement_metrics = resolve_stock_statement_fundamentals(
+                        info,
+                        header_price,
+                        _market_cap_value,
+                        _stock_nse_cap_record,
+                        _annual_stock_statements.get("Income statement", pd.DataFrame()),
+                        _annual_stock_statements.get("Balance sheet", pd.DataFrame()),
+                    )
+                    _book_value_per_share = _statement_metrics["book_value_per_share"]
+                    _book_value_source = _statement_metrics["book_value_source"]
+                    _pe_ratio_display = safe_num(info.get("trailingPE"))
+                    if not np.isfinite(_pe_ratio_display):
+                        _pe_ratio_display = _company_pe_ttm
                     fields = [
                         ("Market cap", short_num(_market_cap_value)),
                         ("Book value / share", inr(_book_value_per_share)),
                         ("Sector name", _stock_classification["sector"]),
                         ("Sector P/E", nfmt(_sector_pe_value)),
                         (_industry_pe_label, nfmt(_industry_pe_value)),
-                        ("P/E ratio", nfmt(info.get("trailingPE"))),
+                        ("P/E ratio", nfmt(_pe_ratio_display)),
                         ("P/E TTM", nfmt(_company_pe_ttm)),
                         ("EPS (FY)", inr(_eps_fy)),
                         ("EPS TTM", inr(_eps_ttm)),
-                        ("ROE", pct(info.get("returnOnEquity"), False)),
-                        ("P/B ratio", nfmt(info.get("priceToBook"))),
+                        ("ROE", pct(_statement_metrics["return_on_equity"], False)),
+                        ("P/B ratio", nfmt(_statement_metrics["price_to_book"])),
                         ("Dividend yield", dividend_yield_display(info, header_price)),
                         ("Industry", _stock_classification["industry"]),
                     ]
@@ -11745,7 +11966,9 @@ elif page == "Explore Stocks":
                     st.caption(
                         f"Market cap source: {_market_cap_source}. P/E TTM source: {_company_pe_ttm_source}. "
                         f"Sector P/E source: {_sector_pe_source}. Industry P/E source: {_industry_pe_source}. "
-                        f"Book value source: {_book_value_source}."
+                        f"Book value source: {_book_value_source}. "
+                        f"ROE source: {_statement_metrics['return_on_equity_source']}; "
+                        f"P/B source: {_statement_metrics['price_to_book_source']}."
                     )
                     st.caption(
                         f"EPS sources: FY {_eps_fy_source}; TTM {_eps_ttm_source}. "
