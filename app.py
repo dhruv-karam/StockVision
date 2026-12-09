@@ -222,7 +222,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.41.0"
+APP_VERSION = "4.42.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -7711,13 +7711,187 @@ def parse_nse_market_cap_csv(payload: bytes) -> dict[str, dict[str, Any]]:
     return result
 
 
+def _nse_daily_report_entries(payload: Any) -> list[dict[str, Any]]:
+    """Flatten NSE's CurrentDay/PreviousDay daily-report response safely."""
+    if not isinstance(payload, dict):
+        return []
+    entries: list[dict[str, Any]] = []
+    for bucket_name in ("CurrentDay", "PreviousDay", "currentDay", "previousDay"):
+        bucket = payload.get(bucket_name)
+        if isinstance(bucket, list):
+            entries.extend(item for item in bucket if isinstance(item, dict))
+        elif isinstance(bucket, dict):
+            nested = bucket.get("data") or bucket.get("reports") or bucket.get("items")
+            if isinstance(nested, list):
+                entries.extend(item for item in nested if isinstance(item, dict))
+    # Some response revisions have placed rows under a top-level `data` array.
+    if not entries and isinstance(payload.get("data"), list):
+        entries.extend(item for item in payload["data"] if isinstance(item, dict))
+    return entries
+
+
+def _nse_report_entry_text(entry: dict[str, Any]) -> str:
+    fields = (
+        "fileKey", "fileName", "fileActlName", "reportName", "displayName",
+        "name", "description", "filePath", "fileUrl", "downloadUrl",
+    )
+    return " ".join(str(entry.get(field, "")) for field in fields).strip().lower()
+
+
+def _nse_report_entry_url(entry: dict[str, Any]) -> str:
+    """Resolve a report link from the daily-reports API's file fields."""
+    for field in ("downloadUrl", "fileUrl", "url", "fileURL"):
+        value = str(entry.get(field) or "").strip()
+        if value.startswith("https://") or value.startswith("http://"):
+            return value
+    file_path = str(entry.get("filePath") or entry.get("filepath") or "").strip()
+    file_name = str(
+        entry.get("fileActlName") or entry.get("fileName")
+        or entry.get("filename") or ""
+    ).strip()
+    if file_path and file_name:
+        parsed_path = urlparse(file_path)
+        if parsed_path.scheme and parsed_path.netloc:
+            base_path = "/".join(part for part in parsed_path.path.split("/") if part)
+            return f"{parsed_path.scheme}://{parsed_path.netloc}/{base_path}/{file_name.lstrip('/')}"
+        return file_path.rstrip("/") + "/" + file_name.lstrip("/")
+    if file_path.startswith("https://") or file_path.startswith("http://"):
+        return file_path
+    return ""
+
+
+def _nse_report_entry_date(entry: dict[str, Any]) -> str:
+    for field in ("tradingDate", "tradeDate", "reportDate", "date", "fileDate"):
+        raw = str(entry.get(field) or "").strip()
+        if raw:
+            parsed = pd.to_datetime(raw, errors="coerce", dayfirst=True)
+            if not pd.isna(parsed):
+                return parsed.strftime("%Y-%m-%d")
+            return raw
+    file_name = str(entry.get("fileActlName") or entry.get("fileName") or "")
+    match = re.search(r"PR(\d{2})(\d{2})(\d{2})", file_name, re.IGNORECASE)
+    if match:
+        day, month, year = map(int, match.groups())
+        return f"{2000 + year:04d}-{month:02d}-{day:02d}"
+    return ""
+
+
+def _nse_daily_report_candidates(
+    entries: list[dict[str, Any]],
+) -> tuple[list[tuple[str, str, dict[str, Any]]], list[tuple[str, str, dict[str, Any]]]]:
+    """Separate direct MCAP CSV entries from the official PR ZIP entries."""
+    direct_mcap: list[tuple[str, str, dict[str, Any]]] = []
+    pr_archives: list[tuple[str, str, dict[str, Any]]] = []
+    for entry in entries:
+        text_value = _nse_report_entry_text(entry)
+        url = _nse_report_entry_url(entry)
+        if not url:
+            continue
+        host = (urlparse(url).hostname or "").lower()
+        if not (
+            host == "nseindia.com" or host.endswith(".nseindia.com")
+            or host == "nseindia.in" or host.endswith(".nseindia.in")
+        ):
+            continue
+        filename = str(entry.get("fileActlName") or entry.get("fileName") or "").strip().lower()
+        entry_date = _nse_report_entry_date(entry)
+        if "mcap" in filename and filename.endswith(".csv"):
+            direct_mcap.append((entry_date, url, entry))
+        elif (
+            re.search(r"(?:^|/)pr\d{6}\.zip(?:$|\?)", url, re.IGNORECASE)
+            or (filename.startswith("pr") and filename.endswith(".zip"))
+            or ("bhavcopy" in text_value and ".zip" in (filename or url.lower()))
+        ):
+            pr_archives.append((entry_date, url, entry))
+    return direct_mcap, pr_archives
+
+
+def _nse_download_pr_archive_from_daily_api(opener: Any, headers: dict[str, str]) -> tuple[bytes, str, str]:
+    """Use NSE's own daily-reports API to discover the current/previous PR ZIP.
+
+    Returns (zip_bytes, report_date, diagnostic). The endpoint supplies the live
+    file path and actual filename, avoiding hard-coded archive URL assumptions.
+    """
+    errors: list[str] = []
+    api_urls = (
+        "https://www.nseindia.com/api/daily-reports?key=CM",
+        "https://www.nseindia.in/api/daily-reports?key=CM",
+    )
+    entries: list[dict[str, Any]] = []
+    for api_url in api_urls:
+        try:
+            request = Request(
+                api_url,
+                headers={**headers, "Accept": "application/json,text/plain,*/*"},
+            )
+            with opener.open(request, timeout=12) as response:
+                body = response.read(2_000_000)
+            parsed = json.loads(body.decode("utf-8-sig", errors="replace"))
+            entries = _nse_daily_report_entries(parsed)
+            if entries:
+                break
+            errors.append(f"{urlparse(api_url).netloc}: response contained no report entries")
+        except Exception as exc:
+            errors.append(f"{urlparse(api_url).netloc}: {type(exc).__name__}")
+
+    if not entries:
+        return b"", "", "NSE daily-reports API unavailable (" + "; ".join(errors[-2:]) + ")"
+
+    # Prefer a directly exposed MCAP CSV if NSE ever lists it separately.
+    # Otherwise download the official Bhavcopy (PR) ZIP, which contains MCAP.
+    direct_mcap, pr_archives = _nse_daily_report_candidates(entries)
+
+    # `_nse_daily_report_entries` preserves NSE's CurrentDay-then-PreviousDay
+    # order, so keep that order and use the first available report.
+    for report_date, url, entry in direct_mcap:
+        try:
+            with opener.open(Request(url, headers=headers), timeout=18) as response:
+                content = response.read(12_000_001)
+            if len(content) <= 12_000_000:
+                parsed_records = parse_nse_market_cap_csv(content)
+                if parsed_records:
+                    return content, report_date, "direct MCAP CSV"
+        except Exception as exc:
+            errors.append(f"MCAP CSV: {type(exc).__name__}")
+
+    for report_date, url, entry in pr_archives:
+        try:
+            with opener.open(Request(url, headers=headers), timeout=20) as response:
+                archive_bytes = response.read(25_000_001)
+            if len(archive_bytes) > 25_000_000 or not zipfile.is_zipfile(io.BytesIO(archive_bytes)):
+                errors.append("PR archive URL did not return a valid ZIP")
+                continue
+            with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+                members = [
+                    name for name in archive.namelist()
+                    if re.search(r"(?:^|/)mcap\d{8}\.csv$", name, flags=re.IGNORECASE)
+                ]
+                if not members:
+                    members = [
+                        name for name in archive.namelist()
+                        if "mcap" in Path(name).name.lower() and Path(name).suffix.lower() == ".csv"
+                    ]
+                if not members:
+                    errors.append("PR ZIP downloaded but contains no MCAP CSV member")
+                    continue
+                member = members[0]
+                csv_bytes = archive.read(member)
+                records = parse_nse_market_cap_csv(csv_bytes)
+                if records:
+                    return csv_bytes, report_date, f"PR archive {Path(urlparse(url).path).name}"
+                errors.append("MCAP CSV was found but its header/rows could not be parsed")
+        except Exception as exc:
+            errors.append(f"PR ZIP: {type(exc).__name__}")
+
+    return b"", "", "NSE daily-reports API returned no usable MCAP file (" + "; ".join(errors[-3:]) + ")"
+
+
 @st.cache_data(ttl=21600, max_entries=2, show_spinner=False)
 def get_nse_market_cap_master() -> tuple[dict[str, dict[str, Any]], str, str]:
-    """Fetch the newest available NSE daily MCAP file (cached for six hours).
+    """Fetch NSE's latest MCAP CSV using the daily-reports API first.
 
-    NSE distributes the MCAP CSV inside its daily PR ZIP. The ZIP's date uses
-    DDMMYY while the enclosed MCAP CSV uses mcapDDMMYYYY.csv. Look back across
-    weekends and exchange holidays to use the latest published trading day.
+    NSE's API supplies the real current/previous PR ZIP URLs. Guessed archive
+    URLs are retained only as a fallback for API outages or response changes.
     """
     india_tz = timezone(timedelta(hours=5, minutes=30))
     today = datetime.now(india_tz).date()
@@ -7727,46 +7901,62 @@ def get_nse_market_cap_master() -> tuple[dict[str, dict[str, Any]], str, str]:
     )
     headers = {
         "User-Agent": user_agent,
-        "Accept": "application/zip,application/octet-stream,*/*",
+        "Accept": "application/json,application/zip,application/octet-stream,*/*",
         "Accept-Language": "en-IN,en;q=0.9",
         "Referer": "https://www.nseindia.com/all-reports",
         "Cache-Control": "no-cache",
     }
-    # NSE's archive host may require a session cookie issued by the main site.
-    # Warm the first-party session before requesting the public archive bundle.
     opener = build_opener(HTTPCookieProcessor(CookieJar()))
+
+    # The official daily-reports listing is the source of truth for current
+    # report paths and filenames; it also exposes the previous trading day.
+    try:
+        csv_payload, report_date, api_status = _nse_download_pr_archive_from_daily_api(opener, headers)
+        if csv_payload:
+            records = parse_nse_market_cap_csv(csv_payload)
+            if records:
+                report_label = report_date or "latest available trading day"
+                return records, report_date, f"NSE official MCAP · {report_label} · {len(records):,} securities"
+    except Exception as exc:
+        api_status = f"NSE daily-reports API error: {type(exc).__name__}"
+
+    # Fallback: warm the session and try both documented PR archive paths.
     landing_headers = {
         **headers,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     }
-    try:
-        with opener.open(
-            Request("https://www.nseindia.com/all-reports", headers=landing_headers),
-            timeout=12,
-        ) as landing_response:
-            landing_response.read(256_000)
-    except Exception:
-        # Keep trying the archive directly; some environments can access it
-        # without the landing-page cookie.
-        pass
+    for landing_url in ("https://www.nseindia.com/all-reports", "https://www.nseindia.in/all-reports"):
+        try:
+            with opener.open(Request(landing_url, headers=landing_headers), timeout=10) as response:
+                response.read(128_000)
+            break
+        except Exception:
+            continue
 
-    # nsearchives is NSE's public archive host. The second host is a legacy
-    # alias retained for deployments where the archive CDN resolves differently.
-    for offset in range(0, 11):
+    fallback_errors: list[str] = []
+    for offset in range(0, 15):
         trade_date = today - timedelta(days=offset)
         if trade_date.weekday() >= 5:
             continue
         zip_name = f"PR{trade_date:%d%m%y}.zip"
-        urls = (
-            f"https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/{zip_name}",
-            f"https://archives.nseindia.com/archives/equities/bhavcopy/pr/{zip_name}",
+        historical_month = trade_date.strftime("%b").upper()
+        historical_url = (
+            "https://nsearchives.nseindia.com/content/historical/EQUITIES/"
+            f"{trade_date:%Y}/{historical_month}/{zip_name}"
         )
-        for url in urls:
+        # Keep the original public archive location as a second path.
+        archive_urls = (
+            f"https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/{zip_name}",
+            historical_url,
+            f"https://archives.nseindia.com/archives/equities/bhavcopy/pr/{zip_name}",
+            f"https://archives.nseindia.com/content/historical/EQUITIES/{trade_date:%Y}/{historical_month}/{zip_name}",
+        )
+        for url in archive_urls:
             try:
-                request = Request(url, headers=headers)
-                with opener.open(request, timeout=18) as response:
+                with opener.open(Request(url, headers=headers), timeout=16) as response:
                     archive_bytes = response.read(25_000_001)
                 if len(archive_bytes) > 25_000_000 or not zipfile.is_zipfile(io.BytesIO(archive_bytes)):
+                    fallback_errors.append("download was not a valid ZIP")
                     continue
                 with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
                     members = [
@@ -7776,18 +7966,25 @@ def get_nse_market_cap_master() -> tuple[dict[str, dict[str, Any]], str, str]:
                     if not members:
                         members = [
                             name for name in archive.namelist()
-                            if "mcap" in Path(name).name.lower() and name.lower().endswith(".csv")
+                            if "mcap" in Path(name).name.lower() and Path(name).suffix.lower() == ".csv"
                         ]
                     if not members:
+                        fallback_errors.append("PR ZIP had no MCAP CSV")
                         continue
-                    # Prefer the dated MCAP file if the archive contains extras.
-                    member = sorted(members, key=lambda name: trade_date.strftime("%d%m%Y") not in name)[0]
-                    records = parse_nse_market_cap_csv(archive.read(member))
+                    csv_payload = archive.read(members[0])
+                    records = parse_nse_market_cap_csv(csv_payload)
                     if records:
-                        return records, trade_date.isoformat(), f"NSE official MCAP · {trade_date:%d %b %Y}"
-            except Exception:
+                        return records, trade_date.isoformat(), f"NSE official MCAP · {trade_date:%d %b %Y} · {len(records):,} securities"
+                    fallback_errors.append("MCAP CSV could not be parsed")
+            except Exception as exc:
+                fallback_errors.append(type(exc).__name__)
                 continue
-    return {}, "", "NSE daily MCAP report unavailable; provider fallback in use"
+
+    details = "; ".join(fallback_errors[-3:])
+    status = f"NSE feed unavailable — {api_status}"
+    if details:
+        status += f"; archive fallback: {details}"
+    return {}, "", status
 
 
 def resolve_heatmap_market_cap(
