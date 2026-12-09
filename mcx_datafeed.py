@@ -23,7 +23,7 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-MODULE_VERSION = "0.3.0"
+MODULE_VERSION = "0.4.0"
 DEFAULT_DATA_DIR = Path(os.getenv("STOCKVISION_MCX_DATA_DIR", str(Path(__file__).resolve().parent / "data" / "mcx")))
 DB_PATH = Path(os.getenv("STOCKVISION_MCX_DB_PATH", str(DEFAULT_DATA_DIR / "market_data.sqlite3")))
 GATEWAY_URL = os.getenv("STOCKVISION_MCX_GATEWAY_URL", "").strip().rstrip("/")
@@ -184,7 +184,13 @@ def ingest_quote(message: dict[str, Any], *, update_feed_state: bool = True) -> 
     ltp = _number(message.get("ltp", message.get("last_traded_price")))
     if not instrument_id or ltp is None or ltp <= 0:
         raise ValueError("MCX quote requires an instrument_id and a positive LTP.")
-    ts = _timestamp(message.get("timestamp") or message.get("ts") or message.get("last_trade_time"))
+    ts = _timestamp(
+        message.get("captured_at")
+        or message.get("capture_timestamp")
+        or message.get("timestamp")
+        or message.get("ts")
+        or message.get("last_trade_time")
+    )
     source = str(message.get("source") or "MCX Market Data")[:100]
     fields = {
         "ltp": ltp,
@@ -900,6 +906,32 @@ def history(instrument_id: Any, period: str = "1y", interval: str = "1d") -> pd.
             return grouped
     return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
 
+
+
+def snapshot_history(instrument_id: Any, period: str = "1d") -> pd.DataFrame:
+    """Return genuine captured L1 quote observations as a timestamped price series."""
+    key = instrument_id_from_symbol(instrument_id)
+    start = _period_start(period).isoformat()
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT ts AS Timestamp,ltp AS Close,total_traded_qty AS Volume,
+               open_interest AS OpenInterest,source AS Source
+               FROM mcx_ticks WHERE instrument_id=? AND ts>=?
+                 AND source='Kotak Neo sampled L1 quote' ORDER BY ts""",
+            (key, start),
+        ).fetchall()
+    if not rows:
+        return pd.DataFrame(columns=["Close", "Volume", "OpenInterest"])
+    frame = pd.DataFrame([dict(row) for row in rows]).set_index("Timestamp")
+    frame.index = pd.to_datetime(frame.index, errors="coerce", utc=True).tz_convert("Asia/Kolkata")
+    frame = frame.loc[~frame.index.isna()]
+    frame = frame.loc[~frame.index.duplicated(keep="last")].sort_index()
+    for column in ("Close", "Volume", "OpenInterest"):
+        if column in frame:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    sources = sorted({str(value) for value in frame["Source"].dropna() if str(value).strip()})
+    frame.attrs["data_source"] = ", ".join(sources) if sources else "Kotak Neo captured quote observations"
+    return frame.drop(columns=["Source"], errors="ignore").dropna(subset=["Close"])
 
 
 def data_counts() -> dict[str, int]:
