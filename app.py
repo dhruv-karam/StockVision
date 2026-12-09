@@ -9129,6 +9129,7 @@ def _render_kotak_neo_mcx_page() -> None:
     master_state_key = f"sv_kotak_mcx_master_{key_fingerprint}"
     quote_state_key = f"sv_kotak_mcx_quotes_{key_fingerprint}"
     quote_time_key = f"sv_kotak_mcx_quotes_time_{key_fingerprint}"
+    quote_diag_key = f"sv_kotak_mcx_quote_diag_{key_fingerprint}"
     error_state_key = f"sv_kotak_mcx_error_{key_fingerprint}"
 
     top = st.columns([1, 1, 2])
@@ -9138,9 +9139,11 @@ def _render_kotak_neo_mcx_page() -> None:
     if master_refresh:
         st.session_state.pop(master_state_key, None)
         st.session_state.pop(quote_state_key, None)
+        st.session_state.pop(quote_diag_key, None)
         st.session_state.pop(error_state_key, None)
     if quote_refresh:
         st.session_state.pop(quote_state_key, None)
+        st.session_state.pop(quote_diag_key, None)
         st.session_state.pop(error_state_key, None)
 
     contracts_frame = st.session_state.get(master_state_key)
@@ -9181,22 +9184,62 @@ def _render_kotak_neo_mcx_page() -> None:
     # A quote snapshot is refreshed on first load or by the explicit button.
     # Avoid refetching on every Streamlit rerun (e.g. selectbox changes).
     quotes = st.session_state.get(quote_state_key)
+    quote_diagnostics = st.session_state.get(quote_diag_key, {})
     quote_stamp = float(st.session_state.get(quote_time_key, 0) or 0)
     quote_is_stale = (time.time() - quote_stamp) > 20
     if quotes is None or quote_refresh or quote_is_stale:
         try:
             with st.spinner("Fetching latest Kotak Neo MCX quotes…"):
-                quotes = kotak_neo_mcx.fetch_quotes(consumer_key, contracts_frame)
+                if hasattr(kotak_neo_mcx, "fetch_quotes_with_diagnostics"):
+                    quotes, quote_diagnostics = kotak_neo_mcx.fetch_quotes_with_diagnostics(
+                        consumer_key, contracts_frame
+                    )
+                else:
+                    quotes = kotak_neo_mcx.fetch_quotes(consumer_key, contracts_frame)
+                    quote_diagnostics = {
+                        "requested_contracts": len(contracts_frame),
+                        "raw_quote_rows": len(quotes),
+                        "matched_rows": len(quotes),
+                        "normalized_quotes": len(quotes),
+                        "quotes_with_ltp": sum(1 for item in quotes if item.get("ltp") is not None),
+                        "unmatched_rows": 0,
+                        "response_shapes": ["legacy adapter"],
+                        "sample_fields": sorted(quotes[0].keys()) if quotes else [],
+                    }
                 kotak_neo_mcx.persist_to_stockvision(contracts_frame, quotes)
                 st.session_state[quote_state_key] = quotes
+                st.session_state[quote_diag_key] = quote_diagnostics
                 st.session_state[quote_time_key] = time.time()
                 st.session_state.pop(error_state_key, None)
         except Exception as exc:
             quotes = []
+            quote_diagnostics = {"fetch_error": f"{exc.__class__.__name__}: {exc}"}
+            st.session_state[quote_state_key] = []
+            st.session_state[quote_diag_key] = quote_diagnostics
             st.session_state[error_state_key] = f"{exc.__class__.__name__}: {exc}"
 
     quotes = quotes if isinstance(quotes, list) else []
-    quote_by_id = {str(row.get("instrument_id")): row for row in quotes if isinstance(row, dict)}
+    quote_diagnostics = quote_diagnostics if isinstance(quote_diagnostics, dict) else {}
+    quote_by_id = {
+        str(row.get("instrument_id")): row
+        for row in quotes if isinstance(row, dict) and row.get("instrument_id")
+    }
+
+    def _kotak_token_key(value: Any) -> str:
+        token = str(value or "").strip()
+        if re.fullmatch(r"\d+\.0+", token):
+            token = token.split(".", 1)[0]
+        return token
+
+    quote_by_token = {
+        _kotak_token_key(row.get("broker_token")): row
+        for row in quotes if isinstance(row, dict) and row.get("broker_token")
+    }
+
+    def _quote_for_contract(contract: dict[str, Any]) -> dict[str, Any]:
+        contract_id = str(contract.get("instrument_id") or "")
+        token = _kotak_token_key(contract.get("broker_token") or contract.get("instrument_token"))
+        return quote_by_id.get(contract_id) or quote_by_token.get(token) or {}
     counts = mcx_datafeed.data_counts()
     last_quote_time = max((str(row.get("timestamp") or "") for row in quotes), default="") or "Not received"
 
@@ -9210,6 +9253,17 @@ def _render_kotak_neo_mcx_page() -> None:
         f"{len(quotes):,} quote snapshots received"
     )
     st.caption(f"Latest provider timestamp: {last_quote_time} · Quotes are REST snapshots, not a continuous WebSocket stream.")
+    if not quotes:
+        st.warning(
+            "Kotak Neo returned no usable MCX quote rows for this snapshot. "
+            "The contracts are loaded, but prices remain unavailable until the provider returns valid quote data."
+        )
+        st.caption(
+            f"Quote diagnostics · Requested: {quote_diagnostics.get('requested_contracts', len(contracts_frame))} · "
+            f"Raw rows: {quote_diagnostics.get('raw_quote_rows', '—')} · "
+            f"Matched: {quote_diagnostics.get('matched_rows', '—')} · "
+            f"Usable LTP: {quote_diagnostics.get('quotes_with_ltp', '—')}"
+        )
     if load_error:
         st.warning(str(load_error))
 
@@ -9249,7 +9303,7 @@ def _render_kotak_neo_mcx_page() -> None:
     )
     st.session_state["sv_kotak_mcx_selected_id"] = selected_id
     selected_contract = next((row for row in visible_records if str(row.get("instrument_id")) == str(selected_id)), {})
-    selected_quote = quote_by_id.get(str(selected_id)) or mcx_datafeed.latest_quote(selected_id) or {}
+    selected_quote = _quote_for_contract(selected_contract) or mcx_datafeed.latest_quote(selected_id) or {}
 
     # Fetch a selected quote on demand if a large master exceeded the provider
     # response cap, or the selected scrip had no quote in the initial batch.
@@ -9261,6 +9315,8 @@ def _render_kotak_neo_mcx_page() -> None:
                 if one:
                     selected_quote = one[0]
                     quote_by_id[str(selected_id)] = selected_quote
+                    if selected_quote.get("broker_token"):
+                        quote_by_token[_kotak_token_key(selected_quote.get("broker_token"))] = selected_quote
                     st.session_state[quote_state_key] = list(quote_by_id.values())
                     st.rerun()
                 else:
@@ -9307,7 +9363,7 @@ def _render_kotak_neo_mcx_page() -> None:
     st.markdown("### MCX futures snapshot")
     snapshot_rows = []
     for contract in visible_records:
-        quote = quote_by_id.get(str(contract.get("instrument_id")), {})
+        quote = _quote_for_contract(contract)
         snapshot_rows.append({
             "Commodity": contract.get("commodity"),
             "Trading symbol": contract.get("symbol"),
@@ -9334,6 +9390,7 @@ def _render_kotak_neo_mcx_page() -> None:
             "Instrument master URL": contracts_frame.attrs.get("master_url", "URL not retained in session state"),
             "Master contracts": len(contracts_frame),
             "Quote requests received": len(quotes),
+            "Quote diagnostics": quote_diagnostics,
             "Last quote timestamp": last_quote_time,
             "Historical candle API for mcx_fo": "Not supported by Kotak Neo documentation",
             "Trading/order placement": "Not implemented; this integration is read-only",
