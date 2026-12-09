@@ -227,7 +227,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.8"
+APP_VERSION = "4.43.9"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -8634,40 +8634,138 @@ def get_nse_company_classification(symbol: str) -> dict[str, str]:
         return {}
 
 
+def extract_company_overview_classification(info: dict[str, Any] | None) -> dict[str, str]:
+    """Extract sector/industry labels exposed by the company overview/profile.
+
+    Yahoo-style company profiles commonly expose `sector` and `industry` as
+    first-class fields. Some adapters nest them under summaryProfile/assetProfile,
+    while other adapters include a labelled footer such as
+    `Sector: Financial Services · Industry: Banks - Regional`.
+    Only explicitly labelled metadata is parsed; free-form business prose is
+    never mined for guessed classifications.
+    """
+    details = info if isinstance(info, dict) else {}
+    contexts: list[dict[str, Any]] = [details]
+    for nested_key in ("summaryProfile", "summary_profile", "assetProfile",
+                       "asset_profile", "companyProfile", "company_profile",
+                       "profile", "companyOverview", "company_overview"):
+        nested = details.get(nested_key)
+        if isinstance(nested, dict):
+            contexts.append(nested)
+
+    aliases = {
+        "macro_sector": ("macroSector", "macro_sector", "macro", "macroEconomicSector"),
+        "sector": ("sector", "sectorName", "sector_name"),
+        "industry": ("industry", "industryInfo", "industryName", "industry_name"),
+        "basic_industry": ("basicIndustry", "basic_industry", "basicIndustryName", "basic_industry_name"),
+    }
+    extracted: dict[str, str] = {}
+    for target, candidates in aliases.items():
+        for context in contexts:
+            candidate = next((context.get(key) for key in candidates
+                              if context.get(key) not in (None, "")), None)
+            label = _classification_text(candidate)
+            if label:
+                extracted[target] = label
+                break
+
+    # Optional adapters store the classification footer as a single string.
+    # Parse only explicit `Label: value` metadata and stop at the next known
+    # classification/exchange label, avoiding guesses from business prose.
+    metadata_fields = (
+        "classificationSummary", "classification_summary", "overviewMetadata",
+        "overview_metadata", "profileMetadata", "profile_metadata",
+        "companyOverviewText", "company_overview_text", "overviewFooter",
+        "overview_footer", "longBusinessSummary",
+    )
+    metadata_text = " ".join(
+        str(details.get(key) or "") for key in metadata_fields
+        if isinstance(details.get(key), str)
+    )
+    if metadata_text:
+        labels = {
+            "macro_sector": r"macro\s+sector",
+            "sector": r"sector",
+            "industry": r"industry",
+            "basic_industry": r"basic\s+industry",
+        }
+        # `Sector:` and `Industry:` must be explicit; the capture ends at the
+        # next metadata label or separator, for example `· Exchange:`.
+        for target, label_pattern in labels.items():
+            if extracted.get(target):
+                continue
+            match = re.search(
+                rf"(?:^|[\n;|·])\s*{label_pattern}\s*:\s*(.*?)"
+                rf"(?=\s*(?:[·;|]\s*)?(?:macro\s+sector|sector|industry|basic\s+industry|exchange|classification)\s*:|$)",
+                metadata_text, flags=re.IGNORECASE,
+            )
+            if match:
+                label = _classification_text(match.group(1))
+                if label:
+                    extracted[target] = label
+    return extracted
+
+
 def resolve_company_classification(
     info: dict[str, Any] | None,
     nse_classification: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Prefer official NSE labels; use Yahoo fields only when NSE is missing."""
+    """Prefer official NSE labels, then company-overview profile metadata.
+
+    Overview labels are the next trusted fallback because the same values are
+    already displayed with the company's profile. Empty/sentinel values such
+    as `Unclassified` never override a valid classification from another
+    source.
+    """
     details = info if isinstance(info, dict) else {}
     nse = nse_classification if isinstance(nse_classification, dict) else {}
-    yahoo_values = {
-        "macro_sector": details.get("macroSector") or details.get("macro"),
-        "sector": details.get("sector"),
-        "industry": details.get("industry"),
-        "basic_industry": details.get("basicIndustry"),
-    }
+    overview = extract_company_overview_classification(details)
     result: dict[str, str] = {}
     used_nse = False
-    used_yahoo = False
+    used_overview = False
     for key in ("macro_sector", "sector", "industry", "basic_industry"):
         official_value = _classification_text(nse.get(key))
-        fallback_value = _classification_text(yahoo_values.get(key))
-        value = official_value or fallback_value
+        overview_value = _classification_text(overview.get(key))
+        value = official_value or overview_value
         result[key] = value or "Unclassified"
         if official_value:
             used_nse = True
-        elif fallback_value:
-            used_yahoo = True
-    if used_nse and used_yahoo:
-        result["source"] = "NSE official + Yahoo Finance fallback"
+        elif overview_value:
+            used_overview = True
+    if used_nse and used_overview:
+        result["source"] = "NSE official + company overview profile fallback"
     elif used_nse:
         result["source"] = "NSE official classification"
-    elif used_yahoo:
-        result["source"] = "Yahoo Finance supplementary classification"
+    elif used_overview:
+        result["source"] = "Company overview profile classification"
     else:
         result["source"] = "Unavailable — classification not returned"
     return result
+
+
+def merge_company_classification_with_heatmap(
+    base_classification: dict[str, Any] | None,
+    heatmap_classification: dict[str, Any] | None,
+) -> dict[str, str]:
+    """Merge heatmap labels without allowing placeholders to erase good data."""
+    base = base_classification if isinstance(base_classification, dict) else {}
+    heatmap = heatmap_classification if isinstance(heatmap_classification, dict) else {}
+    merged = {
+        key: (_classification_text(base.get(key)) or "Unclassified")
+        for key in ("macro_sector", "sector", "industry", "basic_industry")
+    }
+    merged["source"] = str(base.get("source") or "Unavailable — classification not returned")
+    heatmap_used = False
+    for key in ("macro_sector", "sector", "industry", "basic_industry"):
+        heatmap_value = _classification_text(heatmap.get(key))
+        # `_classification_text` intentionally converts sentinels such as
+        # `Unclassified`, `—`, and `N/A` to empty strings.
+        if heatmap_value:
+            merged[key] = heatmap_value
+            heatmap_used = True
+    if heatmap_used:
+        merged["source"] = (merged["source"] + " · exact heatmap constituent mapping").strip(" ·")
+    return merged
 
 
 def normalize_industry_lookup_key(value: Any) -> str:
@@ -12084,14 +12182,9 @@ elif page == "Explore Stocks":
                         or _heatmap_stock_classification_lookup.get(_stock_ticker_base + ".NS", {})
                     )
                     if _heatmap_stock_classification:
-                        for _classification_key in ("macro_sector", "sector", "industry", "basic_industry"):
-                            _heatmap_value = str(_heatmap_stock_classification.get(_classification_key) or "").strip()
-                            if _heatmap_value:
-                                _stock_classification[_classification_key] = _heatmap_value
-                        _stock_classification["source"] = (
-                            str(_stock_classification.get("source") or "")
-                            + " · exact heatmap constituent mapping"
-                        ).strip(" ·")
+                        _stock_classification = merge_company_classification_with_heatmap(
+                            _stock_classification, _heatmap_stock_classification
+                        )
                     _sector_lookup_key = normalize_industry_lookup_key(_stock_classification.get("sector"))
                     _industry_lookup_key = (
                         _sector_lookup_key,
@@ -12481,7 +12574,16 @@ elif page == "Explore Stocks":
 
             st.markdown("### Company overview")
             st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
-            st.caption(f"Sector: {info.get('sector') or '—'} · Industry: {info.get('industry') or '—'} · Exchange: {info.get('exchange') or '—'}")
+            _overview_classification = resolve_company_classification(
+                info, get_nse_company_classification(
+                    str(info.get("_nse_symbol") or exchange_symbol).replace(".NS", "").replace(".BO", "")
+                )
+            )
+            st.caption(
+                f"Sector: {_overview_classification.get('sector') or '—'} · "
+                f"Industry: {_overview_classification.get('industry') or '—'} · "
+                f"Exchange: {info.get('exchange') or '—'}"
+            )
 
         elif detail_tab == "Technicals":
             # Screenshot-based compact technical intelligence dashboard.
