@@ -8,6 +8,8 @@ import re
 import warnings
 import time
 import base64
+import io
+import zipfile
 from PIL import Image as PILImage
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -220,7 +222,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.40.0"
+APP_VERSION = "4.41.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -7597,28 +7599,231 @@ def safe_num(value: Any) -> float:
         return np.nan
 
 
+def _nse_mcap_number(value: Any) -> float:
+    """Parse NSE numeric cells, including comma-grouped values."""
+    if value is None:
+        return np.nan
+    text_value = str(value).strip().replace(",", "").replace("₹", "")
+    if text_value.lower() in {"", "na", "n/a", "nan", "-", "null"}:
+        return np.nan
+    try:
+        number = float(text_value)
+        return number if np.isfinite(number) else np.nan
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def _nse_mcap_symbol(value: Any) -> str:
+    """Normalize NSE ticker keys and STOCKVISION exchange suffixes."""
+    return str(value or "").strip().upper().removesuffix(".NS").removesuffix(".BO")
+
+
+def parse_nse_market_cap_csv(payload: bytes) -> dict[str, dict[str, Any]]:
+    """Parse the official NSE MCAP CSV from a daily Bhavcopy (PR) ZIP.
+
+    The published report columns include Trade Date, Symbol, Series, Category,
+    Issue Size, Close Price/Paid up value(Rs.) and Market Cap(Rs.). Parsing is
+    tolerant of delimiter, encoding and header punctuation variations.
+    """
+    if not payload:
+        return {}
+    decoded = None
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            decoded = payload.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not decoded:
+        return {}
+
+    required_symbol_names = {"symbol", "security", "tradingsymbol"}
+    market_cap_names = {"marketcaprs", "marketcap", "marketcapitalisationrs", "marketcapitalizationrs"}
+    issue_size_names = {"issuesize", "sharesinissue", "numberofshares"}
+    chosen = None
+    for skip_rows in range(0, min(8, len(decoded.splitlines()))):
+        for delimiter in (",", "|", ";", "\t"):
+            try:
+                frame = pd.read_csv(
+                    io.StringIO(decoded), sep=delimiter, skiprows=skip_rows,
+                    dtype=str, engine="python", keep_default_na=False,
+                    skipinitialspace=True, on_bad_lines="skip",
+                )
+            except Exception:
+                continue
+            normalized = {
+                re.sub(r"[^a-z0-9]", "", str(column).lower()).strip(): column
+                for column in frame.columns
+            }
+            symbol_col = next((normalized[name] for name in required_symbol_names if name in normalized), None)
+            cap_col = next((normalized[name] for name in market_cap_names if name in normalized), None)
+            issue_col = next((normalized[name] for name in issue_size_names if name in normalized), None)
+            if symbol_col and cap_col:
+                chosen = (frame, normalized, symbol_col, cap_col, issue_col)
+                break
+        if chosen:
+            break
+    if chosen is None:
+        return {}
+
+    frame, normalized, symbol_col, cap_col, issue_col = chosen
+    series_col = normalized.get("series")
+    category_col = normalized.get("category")
+    security_name_col = normalized.get("securityname") or normalized.get("companyname")
+    trade_date_col = normalized.get("tradedate") or normalized.get("date")
+    close_col = next((
+        normalized[name] for name in (
+            "closepricepaidupvaluers", "closeprice", "paidupvaluers", "close"
+        ) if name in normalized
+    ), None)
+    result: dict[str, dict[str, Any]] = {}
+    quality: dict[str, tuple[int, int]] = {}
+
+    for _, row in frame.iterrows():
+        symbol = _nse_mcap_symbol(row.get(symbol_col, ""))
+        if not symbol or symbol in {"NAN", "NONE"}:
+            continue
+        market_cap = _nse_mcap_number(row.get(cap_col))
+        if not np.isfinite(market_cap) or market_cap <= 0:
+            continue
+        issue_size = _nse_mcap_number(row.get(issue_col)) if issue_col else np.nan
+        close_price = _nse_mcap_number(row.get(close_col)) if close_col else np.nan
+        series = str(row.get(series_col, "") if series_col else "").strip().upper()
+        category = str(row.get(category_col, "") if category_col else "").strip()
+        security_name = str(row.get(security_name_col, "") if security_name_col else "").strip()
+        category_score = 2 if category.lower() == "listed" else (1 if category.lower() == "permitted" else 0)
+        series_score = 2 if series == "EQ" else (1 if series in {"BE", "BZ"} else 0)
+        score = (category_score, series_score)
+        record = {
+            "symbol": symbol,
+            "security_name": security_name,
+            "series": series,
+            "category": category,
+            "trade_date": str(row.get(trade_date_col, "") if trade_date_col else "").strip(),
+            "issue_size": issue_size,
+            "close_price": close_price,
+            "market_cap": market_cap,
+            "source": "NSE official daily MCAP report",
+        }
+        if symbol not in result or score > quality[symbol]:
+            result[symbol] = record
+            quality[symbol] = score
+    return result
+
+
+@st.cache_data(ttl=21600, max_entries=2, show_spinner=False)
+def get_nse_market_cap_master() -> tuple[dict[str, dict[str, Any]], str, str]:
+    """Fetch the newest available NSE daily MCAP file (cached for six hours).
+
+    NSE distributes the MCAP CSV inside its daily PR ZIP. The ZIP's date uses
+    DDMMYY while the enclosed MCAP CSV uses mcapDDMMYYYY.csv. Look back across
+    weekends and exchange holidays to use the latest published trading day.
+    """
+    india_tz = timezone(timedelta(hours=5, minutes=30))
+    today = datetime.now(india_tz).date()
+    user_agent = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+    )
+    headers = {
+        "User-Agent": user_agent,
+        "Accept": "application/zip,application/octet-stream,*/*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/all-reports",
+        "Cache-Control": "no-cache",
+    }
+    # NSE's archive host may require a session cookie issued by the main site.
+    # Warm the first-party session before requesting the public archive bundle.
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    landing_headers = {
+        **headers,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    try:
+        with opener.open(
+            Request("https://www.nseindia.com/all-reports", headers=landing_headers),
+            timeout=12,
+        ) as landing_response:
+            landing_response.read(256_000)
+    except Exception:
+        # Keep trying the archive directly; some environments can access it
+        # without the landing-page cookie.
+        pass
+
+    # nsearchives is NSE's public archive host. The second host is a legacy
+    # alias retained for deployments where the archive CDN resolves differently.
+    for offset in range(0, 11):
+        trade_date = today - timedelta(days=offset)
+        if trade_date.weekday() >= 5:
+            continue
+        zip_name = f"PR{trade_date:%d%m%y}.zip"
+        urls = (
+            f"https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/{zip_name}",
+            f"https://archives.nseindia.com/archives/equities/bhavcopy/pr/{zip_name}",
+        )
+        for url in urls:
+            try:
+                request = Request(url, headers=headers)
+                with opener.open(request, timeout=18) as response:
+                    archive_bytes = response.read(25_000_001)
+                if len(archive_bytes) > 25_000_000 or not zipfile.is_zipfile(io.BytesIO(archive_bytes)):
+                    continue
+                with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+                    members = [
+                        name for name in archive.namelist()
+                        if re.search(r"(?:^|/)mcap\d{8}\.csv$", name, flags=re.IGNORECASE)
+                    ]
+                    if not members:
+                        members = [
+                            name for name in archive.namelist()
+                            if "mcap" in Path(name).name.lower() and name.lower().endswith(".csv")
+                        ]
+                    if not members:
+                        continue
+                    # Prefer the dated MCAP file if the archive contains extras.
+                    member = sorted(members, key=lambda name: trade_date.strftime("%d%m%Y") not in name)[0]
+                    records = parse_nse_market_cap_csv(archive.read(member))
+                    if records:
+                        return records, trade_date.isoformat(), f"NSE official MCAP · {trade_date:%d %b %Y}"
+            except Exception:
+                continue
+    return {}, "", "NSE daily MCAP report unavailable; provider fallback in use"
+
+
 def resolve_heatmap_market_cap(
     info: dict[str, Any] | None,
     latest_price: Any = np.nan,
+    nse_record: dict[str, Any] | None = None,
 ) -> tuple[float, str]:
     """Return a genuine INR market cap and its derivation/source.
 
-    Prefer shares outstanding multiplied by the newest available price (which
-    can be the Kotak Neo quote overlaid by get_company_info). Otherwise use a
-    provider-reported raw INR marketCap. Never invent a median/equal-weight cap.
+    Prefer NSE's official issue size multiplied by the newest available price
+    (Kotak Neo when available). Otherwise use NSE's reported market cap, then
+    provider fundamentals. Never invent a median/equal-weight cap.
     """
     details = info if isinstance(info, dict) else {}
-    shares = next((
-        value for value in (
-            safe_num(details.get("sharesOutstanding")),
-            safe_num(details.get("impliedSharesOutstanding")),
-        ) if np.isfinite(value) and value > 0
-    ), np.nan)
+    official_nse = nse_record if isinstance(nse_record, dict) else {}
+    nse_issue_size = _nse_mcap_number(official_nse.get("issue_size"))
+    nse_reported_cap = _nse_mcap_number(official_nse.get("market_cap"))
     price = next((
         value for value in (
             safe_num(details.get("currentPrice")),
             safe_num(details.get("regularMarketPrice")),
             safe_num(latest_price),
+        ) if np.isfinite(value) and value > 0
+    ), np.nan)
+    report_date = str(official_nse.get("trade_date") or "").strip()
+    date_note = f" · NSE {report_date}" if report_date else ""
+    if np.isfinite(nse_issue_size) and nse_issue_size > 0 and np.isfinite(price) and price > 0:
+        price_provider = str(details.get("_market_data_provider") or "latest available")
+        return float(nse_issue_size * price), f"NSE issue size × {price_provider} price{date_note}"
+    if np.isfinite(nse_reported_cap) and nse_reported_cap > 0:
+        return float(nse_reported_cap), f"NSE official daily market cap{date_note}"
+
+    shares = next((
+        value for value in (
+            safe_num(details.get("sharesOutstanding")),
+            safe_num(details.get("impliedSharesOutstanding")),
         ) if np.isfinite(value) and value > 0
     ), np.nan)
     if np.isfinite(shares) and np.isfinite(price):
@@ -9673,9 +9878,13 @@ if page == "Market Dashboard":
                     start_date=str(heat_custom_start) if heat_custom_start is not None else None,
                     end_date=str(heat_custom_end) if heat_custom_end is not None else None,
                 )
-                # Market-cap metadata is fetched independently from the historical
-                # close batch. Use a moderate worker count to avoid triggering Yahoo
-                # throttling and creating a large number of false missing-cap rows.
+                # Use NSE's official end-of-day MCAP report as the primary source
+                # for shares in issue and market capitalisation. Kotak Neo continues
+                # to supply the latest quote used for an updated intraday estimate.
+                nse_market_cap_map, nse_market_cap_date, nse_market_cap_status = get_nse_market_cap_master()
+                # Company name/sector and fallback fundamentals are still loaded
+                # independently. A missing Yahoo record no longer blocks official
+                # NSE market-cap coverage for an NSE-listed constituent.
                 info_map: dict[str, dict[str, Any]] = {}
                 with ThreadPoolExecutor(max_workers=6) as pool:
                     futures = {pool.submit(get_company_info, ticker): ticker for ticker in heat_symbols}
@@ -9704,11 +9913,23 @@ if page == "Market Dashboard":
                         custom_start=heat_custom_start,
                         custom_end=heat_custom_end,
                     )
-                    market_cap, market_cap_source = resolve_heatmap_market_cap(info, latest_price)
+                    ticker_base = _nse_mcap_symbol(ticker)
+                    # The MCAP bundle is an NSE report. Do not silently map a
+                    # BSE-only watchlist symbol by text coincidence; retain its
+                    # existing fundamentals fallback unless it is an NSE ticker.
+                    is_bse_only_ticker = str(ticker).strip().upper().endswith(".BO")
+                    nse_cap_record = {} if is_bse_only_ticker else nse_market_cap_map.get(ticker_base, {})
+                    market_cap, market_cap_source = resolve_heatmap_market_cap(
+                        info, latest_price, nse_record=nse_cap_record
+                    )
                     market_cap_available = bool(np.isfinite(market_cap) and market_cap > 0)
+                    company_name = (
+                        info.get("shortName") or info.get("longName")
+                        or nse_cap_record.get("security_name") or ticker
+                    )
                     heat_rows.append({
                         "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
-                        "Company": info.get("shortName") or info.get("longName") or ticker,
+                        "Company": company_name,
                         "Sector": info.get("sector") or "Unclassified",
                         "Return": period_return,
                         "Return %": period_return * 100.0 if np.isfinite(period_return) else np.nan,
@@ -9733,6 +9954,11 @@ if page == "Market Dashboard":
                 f"**Constituents loaded: {len(heat_df):,} / {expected_total:,}** · "
                 f"Quotes: {quote_count:,} · {heat_period_label} returns: {return_count:,} · "
                 f"Market-cap values: {cap_count:,}"
+            )
+            st.caption(
+                f"Market-cap reference: {nse_market_cap_status}. "
+                "NSE issue size is multiplied by the latest available price where possible; "
+                "otherwise the official NSE reported market cap is used. Yahoo/provider data is a fallback."
             )
             if selected_index == "NIFTY 500" and len(heat_df) != 500:
                 st.error("Incomplete NIFTY 500 constituent universe. A partial map is not labelled NIFTY 500.")
