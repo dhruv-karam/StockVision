@@ -222,7 +222,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.3"
+APP_VERSION = "4.43.5"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -8273,6 +8273,19 @@ def resolve_company_classification(
     return result
 
 
+def normalize_industry_lookup_key(value: Any) -> str:
+    """Normalize sector/industry labels for stable peer lookups.
+
+    Handles harmless provider variations such as ampersands, punctuation,
+    whitespace and the Defense/Defence spelling difference.
+    """
+    text = str(value or "").strip().casefold()
+    text = text.replace("&", " and ")
+    text = text.replace("defence", "defense")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
+
+
 def extract_nse_industry_pe(payload: Any) -> dict[str, Any]:
     """Extract NSE's industry P/E or its sector-level P/E benchmark.
 
@@ -8365,7 +8378,8 @@ def resolve_stock_industry_pe(
         coverage = heat.get("coverage")
         stocks = heat.get("stocks")
         coverage_note = f" · {coverage}/{stocks} stocks with P/E" if coverage is not None and stocks is not None else ""
-        return float(heat_pe), "Industry P/E", f"STOCKVISION industry aggregate · selected heatmap universe{coverage_note}"
+        source_note = str(heat.get("source") or "STOCKVISION industry aggregate · selected heatmap universe")
+        return float(heat_pe), "Industry P/E", f"{source_note}{coverage_note}"
 
     exact_yahoo = next((
         safe_num(details.get(key)) for key in ("industryPE", "industryPe", "industry_pe", "industryPeRatio")
@@ -8638,6 +8652,43 @@ def calculate_group_pe_summary(
     return pd.DataFrame(rows, columns=output_columns).sort_values(
         "Covered market cap (₹ Cr)", ascending=False, kind="stable"
     ).reset_index(drop=True)
+
+
+def build_heatmap_stock_peer_pe_lookup(frame: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    """Bind already-calculated heatmap peer P/Es to each constituent symbol.
+
+    The stock detail page should not have to reproduce sector/industry string
+    matching. A symbol-level lookup is deterministic even when providers use
+    different labels for the same classification.
+    """
+    if frame is None or frame.empty:
+        return {}
+    required = {"Exchange symbol", "Ticker", "Sector", "Industry", "Sector P/E", "Industry P/E"}
+    if not required.issubset(set(frame.columns)):
+        return {}
+    lookup: dict[str, dict[str, Any]] = {}
+    for _, row in frame.iterrows():
+        sector = str(row.get("Sector") or "").strip()
+        industry = str(row.get("Industry") or "").strip()
+        entry = {
+            "pe": safe_num(row.get("Industry P/E")),
+            "sector_pe": safe_num(row.get("Sector P/E")),
+            "sector": sector,
+            "industry": industry,
+            "coverage": None,
+            "stocks": None,
+            "source": "STOCKVISION heatmap peer aggregate · symbol matched",
+        }
+        raw_symbols = (row.get("Exchange symbol"), row.get("Ticker"))
+        for raw_symbol in raw_symbols:
+            raw = str(raw_symbol or "").strip().upper()
+            if not raw:
+                continue
+            base = _nse_mcap_symbol(raw)
+            for key in (raw, base, f"{base}.NS" if base else ""):
+                if key:
+                    lookup[key] = entry
+    return lookup
 
 
 def resolve_heatmap_market_cap(
@@ -10850,7 +10901,7 @@ if page == "Market Dashboard":
             # the user's session so the individual stock Fundamentals card
             # can show the same peer-group metric when the stock is opened.
             st.session_state["sv_heatmap_industry_pe_lookup"] = {
-                (str(row["Sector"]).strip().casefold(), str(row["Industry"]).strip().casefold()): {
+                (normalize_industry_lookup_key(row["Sector"]), normalize_industry_lookup_key(row["Industry"])): {
                     "pe": safe_num(row["Industry P/E"]),
                     "coverage": int(row["P/E coverage"]),
                     "stocks": int(row["Stocks"]),
@@ -10863,7 +10914,7 @@ if page == "Market Dashboard":
             # the exact (sector, industry) lookup can then miss a valid heatmap PE.
             industry_name_summary = calculate_group_pe_summary(heat_df, ["Industry"], "Industry P/E")
             st.session_state["sv_heatmap_industry_pe_by_name_lookup"] = {
-                str(row["Industry"]).strip().casefold(): {
+                normalize_industry_lookup_key(row["Industry"]): {
                     "pe": safe_num(row["Industry P/E"]),
                     "coverage": int(row["P/E coverage"]),
                     "stocks": int(row["Stocks"]),
@@ -10874,7 +10925,7 @@ if page == "Market Dashboard":
             # Persist the sector roll-up too, so stock detail pages can display
             # the same sector P/E even after navigation away from the heatmap.
             st.session_state["sv_heatmap_sector_pe_lookup"] = {
-                str(row["Sector"]).strip().casefold(): {
+                normalize_industry_lookup_key(row["Sector"]): {
                     "pe": safe_num(row["Sector P/E"]),
                     "coverage": int(row["P/E coverage"]),
                     "stocks": int(row["Stocks"]),
@@ -10906,6 +10957,10 @@ if page == "Market Dashboard":
                 industry_pe_lookup.get((row["Sector"], row["Industry"]), np.nan)
                 for _, row in heat_df.iterrows()
             ]
+            # Persist the completed peer benchmarks directly by security symbol.
+            # This prevents stock detail from losing a valid heatmap P/E because
+            # a Yahoo/NSE classification label differs by punctuation/spelling.
+            st.session_state["sv_heatmap_stock_peer_pe_lookup"] = build_heatmap_stock_peer_pe_lookup(heat_df)
             expected_total = len(heat_symbols)
             quote_count = int(heat_df["Quote available"].sum())
             return_count = int(heat_df["Return available"].sum())
@@ -11584,21 +11639,39 @@ elif page == "Explore Stocks":
                             str(_stock_classification.get("source") or "")
                             + " · exact heatmap constituent mapping"
                         ).strip(" ·")
-                    _sector_lookup_key = str(_stock_classification.get("sector") or "").strip().casefold()
+                    _sector_lookup_key = normalize_industry_lookup_key(_stock_classification.get("sector"))
                     _industry_lookup_key = (
                         _sector_lookup_key,
-                        str(_stock_classification.get("industry") or "").strip().casefold(),
+                        normalize_industry_lookup_key(_stock_classification.get("industry")),
+                    )
+                    _heatmap_stock_peer_lookup = st.session_state.get(
+                        "sv_heatmap_stock_peer_pe_lookup", {}
+                    )
+                    _heatmap_stock_peer_entry = (
+                        _heatmap_stock_peer_lookup.get(exchange_symbol.upper())
+                        or _heatmap_stock_peer_lookup.get(_stock_ticker_base.upper())
+                        or _heatmap_stock_peer_lookup.get(f"{_stock_ticker_base.upper()}.NS")
+                        or {}
                     )
                     _heatmap_sector_entry = st.session_state.get(
                         "sv_heatmap_sector_pe_lookup", {}
                     ).get(_sector_lookup_key, {})
+                    if np.isfinite(safe_num(_heatmap_stock_peer_entry.get("sector_pe"))) and safe_num(_heatmap_stock_peer_entry.get("sector_pe")) > 0:
+                        _heatmap_sector_entry = {
+                            "pe": safe_num(_heatmap_stock_peer_entry.get("sector_pe")),
+                            "source": _heatmap_stock_peer_entry.get("source", "STOCKVISION heatmap peer aggregate · symbol matched"),
+                        }
                     _heatmap_industry_entry = st.session_state.get(
                         "sv_heatmap_industry_pe_lookup", {}
                     ).get(_industry_lookup_key, {})
-                    if not (np.isfinite(safe_num(_heatmap_industry_entry.get("pe"))) and safe_num(_heatmap_industry_entry.get("pe")) > 0):
+                    # Prefer symbol-linked peer valuation; fall back to normalized
+                    # sector+industry and industry-name lookups for non-member stocks.
+                    if np.isfinite(safe_num(_heatmap_stock_peer_entry.get("pe"))) and safe_num(_heatmap_stock_peer_entry.get("pe")) > 0:
+                        _heatmap_industry_entry = _heatmap_stock_peer_entry
+                    elif not (np.isfinite(safe_num(_heatmap_industry_entry.get("pe"))) and safe_num(_heatmap_industry_entry.get("pe")) > 0):
                         _heatmap_industry_entry = st.session_state.get(
                             "sv_heatmap_industry_pe_by_name_lookup", {}
-                        ).get(str(_stock_classification.get("industry") or "").strip().casefold(), {})
+                        ).get(normalize_industry_lookup_key(_stock_classification.get("industry")), {})
                     _industry_pe_value, _industry_pe_label, _industry_pe_source = resolve_stock_industry_pe(
                         info,
                         _nse_industry_pe_data,
@@ -11678,6 +11751,13 @@ elif page == "Explore Stocks":
                         f"EPS sources: FY {_eps_fy_source}; TTM {_eps_ttm_source}. "
                         f"Official reference status: MCAP {_stock_mcap_status}; P/E {_stock_pe_status}."
                     )
+                    if not (np.isfinite(safe_num(_industry_pe_value)) and safe_num(_industry_pe_value) > 0):
+                        st.info(
+                            f"Industry P/E for {_stock_classification['industry']} is not available from the "
+                            "current peer data. Load an index or watchlist containing this stock in Market Heatmap "
+                            "to calculate its peer-group benchmark. A sector P/E is shown separately and is not "
+                            "substituted for industry P/E."
+                        )
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
