@@ -8397,6 +8397,20 @@ def resolve_stock_sector_pe(
     return np.nan, "Unavailable — no sector P/E benchmark returned"
 
 
+def resolve_stock_book_value(info: dict[str, Any] | None, latest_price: Any = np.nan) -> tuple[float, str]:
+    """Resolve book value per share; derive from price/PB only as a fallback."""
+    details = info if isinstance(info, dict) else {}
+    for key in ("bookValue", "book_value", "bookValuePerShare", "book_value_per_share", "netAssetValuePerShare"):
+        value = safe_num(details.get(key))
+        if np.isfinite(value):
+            return float(value), f"Provider-reported {key}"
+    price = safe_num(latest_price)
+    pb = safe_num(details.get("priceToBook"))
+    if np.isfinite(price) and price > 0 and np.isfinite(pb) and pb > 0:
+        return float(price / pb), "Derived as latest price ÷ P/B ratio"
+    return np.nan, "Unavailable — provider did not supply book value or usable P/B"
+
+
 def resolve_stock_eps_values(
     info: dict[str, Any] | None,
     latest_price: Any = np.nan,
@@ -10844,6 +10858,19 @@ if page == "Market Dashboard":
                 for _, row in industry_pe_summary.iterrows()
                 if str(row["Sector"]).strip() and str(row["Industry"]).strip()
             }
+            # Also persist an industry-name-only lookup. Stock detail providers
+            # sometimes label the same industry under a different parent sector;
+            # the exact (sector, industry) lookup can then miss a valid heatmap PE.
+            industry_name_summary = calculate_group_pe_summary(heat_df, ["Industry"], "Industry P/E")
+            st.session_state["sv_heatmap_industry_pe_by_name_lookup"] = {
+                str(row["Industry"]).strip().casefold(): {
+                    "pe": safe_num(row["Industry P/E"]),
+                    "coverage": int(row["P/E coverage"]),
+                    "stocks": int(row["Stocks"]),
+                }
+                for _, row in industry_name_summary.iterrows()
+                if str(row["Industry"]).strip() and str(row["Industry"]).strip().casefold() not in {"unclassified", "nan", "none"}
+            }
             # Persist the sector roll-up too, so stock detail pages can display
             # the same sector P/E even after navigation away from the heatmap.
             st.session_state["sv_heatmap_sector_pe_lookup"] = {
@@ -11568,6 +11595,10 @@ elif page == "Explore Stocks":
                     _heatmap_industry_entry = st.session_state.get(
                         "sv_heatmap_industry_pe_lookup", {}
                     ).get(_industry_lookup_key, {})
+                    if not (np.isfinite(safe_num(_heatmap_industry_entry.get("pe"))) and safe_num(_heatmap_industry_entry.get("pe")) > 0):
+                        _heatmap_industry_entry = st.session_state.get(
+                            "sv_heatmap_industry_pe_by_name_lookup", {}
+                        ).get(str(_stock_classification.get("industry") or "").strip().casefold(), {})
                     _industry_pe_value, _industry_pe_label, _industry_pe_source = resolve_stock_industry_pe(
                         info,
                         _nse_industry_pe_data,
@@ -11610,8 +11641,10 @@ elif page == "Explore Stocks":
                         except Exception:
                             pass
 
+                    _book_value_per_share, _book_value_source = resolve_stock_book_value(info, header_price)
                     fields = [
                         ("Market cap", short_num(_market_cap_value)),
+                        ("Book value / share", inr(_book_value_per_share)),
                         ("Sector name", _stock_classification["sector"]),
                         ("Sector P/E", nfmt(_sector_pe_value)),
                         (_industry_pe_label, nfmt(_industry_pe_value)),
@@ -11638,7 +11671,8 @@ elif page == "Explore Stocks":
                     )
                     st.caption(
                         f"Market cap source: {_market_cap_source}. P/E TTM source: {_company_pe_ttm_source}. "
-                        f"Sector P/E source: {_sector_pe_source}. Industry P/E source: {_industry_pe_source}."
+                        f"Sector P/E source: {_sector_pe_source}. Industry P/E source: {_industry_pe_source}. "
+                        f"Book value source: {_book_value_source}."
                     )
                     st.caption(
                         f"EPS sources: FY {_eps_fy_source}; TTM {_eps_ttm_source}. "
