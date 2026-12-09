@@ -222,7 +222,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.1"
+APP_VERSION = "4.43.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -8273,6 +8273,199 @@ def resolve_company_classification(
     return result
 
 
+def extract_nse_industry_pe(payload: Any) -> dict[str, Any]:
+    """Extract NSE's industry P/E or its sector-level P/E benchmark.
+
+    NSE's quote-equity response has historically exposed `metadata.pdSectorPe`
+    (the P/E for the associated sector benchmark). Some quote variants may
+    expose an industry-specific P/E directly. Keep those two meanings separate
+    so the UI never labels a sector proxy as an exact industry aggregate.
+    """
+    if not isinstance(payload, (dict, list)):
+        return {"industry_pe": np.nan, "sector_pe": np.nan, "sector_index": "", "as_of": ""}
+
+    exact_keys = {
+        "industrype", "industryperatio", "industryaveragepe",
+        "industrypevalue", "industrypebenchmark",
+    }
+    sector_keys = {
+        "pdsectorpe", "sectorpe", "sectorperatio", "sectoraveragepe",
+        "sectorpevalue", "pdsectorperatio",
+    }
+    industry_values: list[float] = []
+    sector_values: list[float] = []
+    sector_indexes: list[str] = []
+    as_of_values: list[str] = []
+
+    def walk(node: Any, parent_keys: tuple[str, ...] = ()) -> None:
+        if isinstance(node, dict):
+            normalized_items = {
+                re.sub(r"[^a-z0-9]", "", str(key).lower()): (key, value)
+                for key, value in node.items()
+            }
+            # A nested `industryInfo: {pe: ...}` shape is accepted only when
+            # the parent context itself is explicitly industry-related.
+            industry_context = any("industry" in key for key in parent_keys[-2:])
+            if industry_context:
+                for key in ("pe", "peratio", "averagepe"):
+                    if key in normalized_items:
+                        number = safe_num(normalized_items[key][1])
+                        if np.isfinite(number) and number > 0:
+                            industry_values.append(float(number))
+                            break
+            for normalized, (original, value) in normalized_items.items():
+                if normalized in exact_keys:
+                    number = safe_num(value)
+                    if np.isfinite(number) and number > 0:
+                        industry_values.append(float(number))
+                elif normalized in sector_keys:
+                    number = safe_num(value)
+                    if np.isfinite(number) and number > 0:
+                        sector_values.append(float(number))
+                elif normalized in {"pdsectorind", "sectorindex", "sectorbenchmark"} and value not in (None, ""):
+                    sector_indexes.append(str(value).strip())
+                elif normalized in {"lastupdatetime", "lastupdated", "asof", "date"} and value not in (None, ""):
+                    as_of_values.append(str(value).strip())
+                if isinstance(value, (dict, list)):
+                    walk(value, parent_keys + (normalized,))
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, parent_keys)
+
+    walk(payload)
+    return {
+        "industry_pe": industry_values[0] if industry_values else np.nan,
+        "sector_pe": sector_values[0] if sector_values else np.nan,
+        "sector_index": sector_indexes[0] if sector_indexes else "",
+        "as_of": as_of_values[0] if as_of_values else "",
+    }
+
+
+def resolve_stock_industry_pe(
+    info: dict[str, Any] | None,
+    nse_pe_data: dict[str, Any] | None = None,
+    heatmap_industry_entry: dict[str, Any] | None = None,
+) -> tuple[float, str, str]:
+    """Choose the best available industry benchmark for the stock detail card.
+
+    Exact industry aggregates take precedence. The NSE `pdSectorPe` field is a
+    sector benchmark, not an industry aggregate, and is labelled accordingly.
+    """
+    details = info if isinstance(info, dict) else {}
+    nse = nse_pe_data if isinstance(nse_pe_data, dict) else {}
+    heat = heatmap_industry_entry if isinstance(heatmap_industry_entry, dict) else {}
+
+    exact_nse = safe_num(nse.get("industry_pe"))
+    if np.isfinite(exact_nse) and exact_nse > 0:
+        return float(exact_nse), "Industry P/E", "NSE quote-equity · industry P/E"
+
+    heat_pe = safe_num(heat.get("pe"))
+    if np.isfinite(heat_pe) and heat_pe > 0:
+        coverage = heat.get("coverage")
+        stocks = heat.get("stocks")
+        coverage_note = f" · {coverage}/{stocks} stocks with P/E" if coverage is not None and stocks is not None else ""
+        return float(heat_pe), "Industry P/E", f"STOCKVISION industry aggregate · selected heatmap universe{coverage_note}"
+
+    exact_yahoo = next((
+        safe_num(details.get(key)) for key in ("industryPE", "industryPe", "industry_pe", "industryPeRatio")
+        if np.isfinite(safe_num(details.get(key))) and safe_num(details.get(key)) > 0
+    ), np.nan)
+    if np.isfinite(exact_yahoo):
+        return float(exact_yahoo), "Industry P/E", "Yahoo Finance · provider-reported industry P/E"
+
+    sector_pe = safe_num(nse.get("sector_pe"))
+    if np.isfinite(sector_pe) and sector_pe > 0:
+        sector_index = str(nse.get("sector_index") or "NSE sector benchmark").strip()
+        return float(sector_pe), "Sector P/E (proxy)", f"NSE quote-equity · {sector_index}"
+
+    return np.nan, "Industry P/E", "Unavailable — no industry or sector benchmark returned"
+
+
+def _nse_company_quote_equity_url(symbol: str) -> str:
+    """Build the NSE quote-equity endpoint used for official valuation fields."""
+    base_symbol = _nse_mcap_symbol(symbol)
+    if not base_symbol:
+        return ""
+    return f"https://www.nseindia.com/api/quote-equity?{urlencode({'symbol': base_symbol})}"
+
+
+@st.cache_data(ttl=21600, max_entries=1200, show_spinner=False)
+def get_nse_company_industry_pe(symbol: str) -> dict[str, Any]:
+    """Fetch NSE quote-equity P/E benchmark fields for one NSE-listed symbol."""
+    raw_symbol = str(symbol or "").strip().upper()
+    if not raw_symbol or raw_symbol.endswith(".BO"):
+        return {"industry_pe": np.nan, "sector_pe": np.nan, "sector_index": "", "as_of": "", "source": "NSE unavailable for BSE-only symbol"}
+    api_url = _nse_company_quote_equity_url(raw_symbol)
+    user_agent = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+    )
+    headers = {
+        "User-Agent": user_agent,
+        "Accept": "application/json,text/plain,*/*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={_nse_mcap_symbol(raw_symbol)}",
+        "Origin": "https://www.nseindia.com",
+        "Connection": "keep-alive",
+    }
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    errors: list[str] = []
+    try:
+        with opener.open(
+            Request("https://www.nseindia.com/", headers={**headers, "Accept": "text/html,*/*;q=0.8"}),
+            timeout=8,
+        ) as response:
+            response.read(128_000)
+    except Exception as exc:
+        errors.append(f"session {type(exc).__name__}")
+
+    current_quote_api_url = _nse_company_quote_api_url(raw_symbol)
+    endpoint_urls = (
+        api_url,
+        api_url.replace("www.nseindia.com", "www.nseindia.in"),
+        current_quote_api_url,
+        current_quote_api_url.replace("www.nseindia.com", "www.nseindia.in"),
+    )
+    classification_fallback: dict[str, str] = {}
+    for host_url in dict.fromkeys(url for url in endpoint_urls if url):
+        try:
+            with opener.open(Request(host_url, headers=headers), timeout=9) as response:
+                body = response.read(1_500_000)
+            payload = json.loads(body.decode("utf-8-sig", errors="replace"))
+            result = extract_nse_industry_pe(payload)
+            result["classification"] = extract_nse_company_classification(payload)
+            if result["classification"] and not classification_fallback:
+                classification_fallback = result["classification"]
+            if np.isfinite(safe_num(result.get("industry_pe"))) or np.isfinite(safe_num(result.get("sector_pe"))):
+                result["source"] = "NSE official quote-equity"
+                if "GetQuoteApi" in host_url:
+                    result["source"] = "NSE official GetQuoteApi"
+                result["classification"] = result["classification"] or classification_fallback
+                return result
+            errors.append("quote response did not include industryPE or pdSectorPe")
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+
+    if classification_fallback:
+        return {
+            "industry_pe": np.nan,
+            "sector_pe": np.nan,
+            "sector_index": "",
+            "as_of": "",
+            "classification": classification_fallback,
+            "source": "NSE classification returned; no industry/sector P/E field found",
+        }
+
+    return {
+        "industry_pe": np.nan,
+        "sector_pe": np.nan,
+        "sector_index": "",
+        "as_of": "",
+        "classification": {},
+        "source": "NSE quote-equity unavailable — " + "; ".join(errors[-2:]),
+    }
+
+
 def resolve_company_trailing_pe(
     info: dict[str, Any] | None,
     latest_price: Any,
@@ -10569,6 +10762,18 @@ if page == "Market Dashboard":
                  for _, row in industry_pe_summary.iterrows()}
                 if not industry_pe_summary.empty else {}
             )
+            # Keep the most recently calculated industry peer benchmarks in
+            # the user's session so the individual stock Fundamentals card
+            # can show the same peer-group metric when the stock is opened.
+            st.session_state["sv_heatmap_industry_pe_lookup"] = {
+                (str(row["Sector"]).strip().casefold(), str(row["Industry"]).strip().casefold()): {
+                    "pe": safe_num(row["Industry P/E"]),
+                    "coverage": int(row["P/E coverage"]),
+                    "stocks": int(row["Stocks"]),
+                }
+                for _, row in industry_pe_summary.iterrows()
+                if str(row["Sector"]).strip() and str(row["Industry"]).strip()
+            }
             heat_df["Sector P/E"] = heat_df["Sector"].map(sector_pe_lookup)
             heat_df["Industry P/E"] = [
                 industry_pe_lookup.get((row["Sector"], row["Industry"]), np.nan)
@@ -11207,11 +11412,36 @@ elif page == "Explore Stocks":
                     st.markdown("".join(profile_html), unsafe_allow_html=True)
                 else:
                     st.markdown("<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
+                    _nse_industry_pe_data = get_nse_company_industry_pe(exchange_symbol)
+                    _nse_detail_classification = _nse_industry_pe_data.get("classification", {})
+                    if not _nse_detail_classification:
+                        _nse_detail_classification = get_nse_company_classification(exchange_symbol)
+                    _stock_classification = resolve_company_classification(
+                        info,
+                        _nse_detail_classification,
+                    )
+                    _industry_lookup_key = (
+                        str(_stock_classification.get("sector") or "").strip().casefold(),
+                        str(_stock_classification.get("industry") or "").strip().casefold(),
+                    )
+                    _heatmap_industry_entry = st.session_state.get(
+                        "sv_heatmap_industry_pe_lookup", {}
+                    ).get(_industry_lookup_key, {})
+                    _industry_pe_value, _industry_pe_label, _industry_pe_source = resolve_stock_industry_pe(
+                        info,
+                        _nse_industry_pe_data,
+                        _heatmap_industry_entry,
+                    )
                     fields=[("Market cap",short_num(info.get("marketCap"))), ("ROE",pct(info.get("returnOnEquity"),False)),
                             ("P/E ratio",nfmt(info.get("trailingPE"))), ("P/B ratio",nfmt(info.get("priceToBook"))),
-                            ("Industry P/E",nfmt(info.get("industryPE"))), ("Dividend yield",dividend_yield_display(info,header_price))]
+                            (_industry_pe_label,nfmt(_industry_pe_value)), ("Dividend yield",dividend_yield_display(info,header_price))]
                     for i in range(0,len(fields),2):
                         a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
+                    st.caption(
+                        f"Sector: {_stock_classification['sector']} · Industry: {_stock_classification['industry']} · "
+                        f"Classification: {_stock_classification['source']}. "
+                        f"Industry benchmark source: {_industry_pe_source}."
+                    )
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
