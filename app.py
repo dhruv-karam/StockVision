@@ -4048,10 +4048,24 @@ def get_market_quote(symbol: str) -> dict[str, Any]:
     return {}
 
 
+# Long-range chart windows deliberately use Yahoo Finance directly. Kotak Neo
+# remains primary for short/medium-range quotes and candles, while Yahoo is the
+# designated source for 3Y, 5Y, All and Custom Range chart requests.
+YAHOO_LONG_RANGE_PERIODS = frozenset({"3y", "5y", "max", "all", "custom", "custom range"})
+
+
+def history_period_uses_yahoo(period: str) -> bool:
+    """Return True for chart windows that are explicitly assigned to Yahoo."""
+    return str(period or "").strip().lower() in YAHOO_LONG_RANGE_PERIODS
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _get_equity_history_cached(symbol: str, period: str, interval: str, consumer_key: str = "") -> pd.DataFrame:
-    """Kotak Neo first; Yahoo Finance is only a secondary OHLCV fallback."""
-    if consumer_key:
+    """Kotak Neo for regular windows; Yahoo is primary for 3Y/5Y/All/custom ranges and fallback otherwise."""
+    yahoo_long_range = history_period_uses_yahoo(period)
+
+    # Do not call Kotak at all for long-range windows explicitly assigned to Yahoo.
+    if consumer_key and not yahoo_long_range:
         try:
             master = _cached_kotak_equity_master(consumer_key)
             instrument = kotak_neo_equity.find_instrument(master, symbol)
@@ -4061,41 +4075,49 @@ def _get_equity_history_cached(symbol: str, period: str, interval: str, consumer
                 )
                 cleaned_kotak = clean_ohlcv_frame(kotak_frame)
                 if not cleaned_kotak.empty:
-                    cleaned_kotak.attrs["data_source"] = "Kotak Neo"
+                    cleaned_kotak.attrs["data_source"] = "Kotak Neo (primary)"
                     return cleaned_kotak
         except Exception:
             # A provider outage, unsupported index token or missing entitlement
             # falls through to Yahoo. Diagnostics remain available in Settings.
             pass
 
-    # Secondary fallback for symbols/data ranges Kotak does not return.
+    # Yahoo is deliberately primary for long-range chart windows; otherwise it
+    # is only a secondary fallback when Kotak has no usable result.
+    yahoo_source = (
+        "Yahoo Finance (long-range chart provider)"
+        if yahoo_long_range else "Yahoo Finance (secondary fallback)"
+    )
     try:
         frame = yf.Ticker(symbol).history(
             period=period, interval=interval, auto_adjust=False, actions=False,
         )
         cleaned = clean_ohlcv_frame(frame)
         if not cleaned.empty:
-            cleaned.attrs["data_source"] = "Yahoo Finance (secondary fallback)"
+            cleaned.attrs["data_source"] = yahoo_source
             return cleaned
     except Exception:
         pass
     fallback = _history_from_yfinance_download(symbol, period, interval)
     if not fallback.empty:
-        fallback.attrs["data_source"] = "Yahoo Finance (secondary fallback)"
+        fallback.attrs["data_source"] = yahoo_source
     return fallback
 
 
 
 def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
-    """Fetch NSE/BSE OHLCV from Kotak Neo first, then Yahoo as fallback."""
+    """Fetch NSE/BSE OHLCV: Kotak for normal windows, Yahoo for 3Y/5Y/All/custom."""
     if not symbol or not str(symbol).strip():
         return pd.DataFrame()
     try:
         canonical = normalize_symbol(symbol)
     except ValueError:
         return pd.DataFrame()
+    normalized_period = str(period or "2y").strip()
+    if normalized_period.lower() in {"all", "custom", "custom range"}:
+        normalized_period = "max"
     consumer_key = get_kotak_neo_consumer_key()
-    return _get_equity_history_cached(canonical, str(period), str(interval), consumer_key)
+    return _get_equity_history_cached(canonical, normalized_period, str(interval), consumer_key)
 
 
 
@@ -4413,6 +4435,7 @@ def render_searched_index_detailed_chart(index_name: str) -> None:
         else period_map.get(period, period_map["6M"])
     )
     frame = get_history(ticker, history_range, interval)
+    st.caption(f"Chart data source: {frame.attrs.get('data_source', 'Unavailable')}")
 
     default_custom_end = datetime.now().date()
     default_custom_start = default_custom_end - timedelta(days=365)
@@ -4718,6 +4741,7 @@ def render_searched_index_overview_chart(index_name: str) -> None:
         else period_map.get(period, period_map["1Y"])
     )
     frame = get_history(ticker, history_range, interval)
+    st.caption(f"Chart data source: {frame.attrs.get('data_source', 'Unavailable')}")
     default_custom_end = datetime.now().date()
     default_custom_start = default_custom_end - timedelta(days=365)
     st.session_state.setdefault(custom_dates_key, (default_custom_start, default_custom_end))
@@ -9877,6 +9901,7 @@ elif page == "Explore Stocks":
             else:
                 chart_range, chart_interval = overview_periods.get(chart_period, overview_periods["5Y"])
             price_frame = get_history(exchange_symbol, chart_range, chart_interval)
+            st.caption(f"Chart data source: {price_frame.attrs.get('data_source', 'Unavailable')}")
             if chart_period == "Custom Range" and not price_frame.empty and isinstance(custom_overview_dates, (tuple, list)) and len(custom_overview_dates) == 2:
                 _start_date, _end_date = custom_overview_dates
                 if _start_date <= _end_date:
@@ -10152,6 +10177,7 @@ elif page == "Explore Stocks":
             else:
                 history_period, history_interval = chart_period_options.get(detailed_period, chart_period_options["6M"])
             detailed_frame = get_history(exchange_symbol, history_period, history_interval)
+            st.caption(f"Chart data source: {detailed_frame.attrs.get('data_source', 'Unavailable')}")
             if detailed_period == "Custom Range" and not detailed_frame.empty and isinstance(custom_chart_dates, (tuple, list)) and len(custom_chart_dates) == 2:
                 _custom_start, _custom_end = custom_chart_dates
                 _custom_index = pd.DatetimeIndex(pd.to_datetime(detailed_frame.index, errors="coerce"))
@@ -12086,7 +12112,7 @@ elif page == "Settings":
     st.markdown("---")
     st.markdown("### Market data providers")
     st.write(
-        "Kotak Neo is the primary read-only NSE/BSE market-data source for quotes and supported historical candles. Yahoo Finance is a secondary fallback when Kotak has no matching instrument or data range, and a supplemental source for company fundamentals / bulk historical heatmaps. Yahoo fallback data may be delayed or incomplete."
+        "Kotak Neo is the primary read-only NSE/BSE market-data source for current quotes and regular chart windows. Yahoo Finance is deliberately used for 3Y, 5Y, All and Custom Range history, and remains the secondary fallback for shorter windows plus supplemental company fundamentals / bulk historical heatmaps. Yahoo data may be delayed or incomplete."
     )
     st.markdown("#### Market-data provider priority")
     _kotak_key_for_status, _kotak_key_source = _kotak_neo_secret_lookup()
@@ -12105,7 +12131,7 @@ elif page == "Settings":
             st.warning(f"Kotak Neo primary provider is configured, but its instrument master could not be loaded: {_provider_error}")
     else:
         st.warning("Kotak Neo Consumer Key is not configured. Add NEO_CONSUMER_KEY to Streamlit Secrets to enable primary market data.")
-    st.caption("Yahoo Finance is retained only as a secondary fallback for unsupported symbols, unavailable Kotak history, and supplemental company fundamentals. Broker order placement is disabled.")
+    st.caption("Provider routing: Kotak Neo for standard chart windows and live quotes; Yahoo Finance for 3Y, 5Y, All and Custom Range charts, plus fallback and supplemental fundamentals. Broker order placement is disabled.")
     if get_partner_api_key():
         st.success("Authenticated India-market data integration is connected. Provider-backed datasets are shown only where verified records are returned.")
     else:
