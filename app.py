@@ -9542,7 +9542,7 @@ if page == "Market Dashboard":
             else:
                 _render_market_index_group(_visible_indexes, "Sector-based indices")
     elif dashboard_view == "Market heatmap":
-        panel("Market heatmap", "Tile area is proportional to verified market capitalisation. Companies without a verified cap remain in the constituent list but are excluded from tile sizing; missing returns appear neutral.")
+        panel("Market heatmap", "All loaded constituents are shown. Verified market caps determine tile area in the main map; companies with unavailable market caps appear in a separate equal-tile panel clearly marked as not to scale.")
         source_mode = segmented_choice("Heatmap source", ["Selected index", "My watchlist"], "Selected index", "market_heatmap_source")
         heat_symbols: list[str] = []
         selected_index = None
@@ -9791,7 +9791,64 @@ if page == "Market Dashboard":
                     "Check the fundamentals provider rather than assigning artificial tile sizes."
                 )
             if missing_cap_count:
-                st.caption(f"Market cap unavailable for {missing_cap_count:,} of {len(heat_df):,} constituents; these remain in the constituent table.")
+                # Keep all loaded index/watchlist constituents visible. Unknown market
+                # caps must not be assigned invented weights in the proportional map,
+                # so render them in a separate equal-tile panel with an explicit warning.
+                missing_df = heat_df.loc[~heat_df["Market cap available"]].copy()
+                missing_returns = pd.to_numeric(missing_df["Return %"], errors="coerce")
+                missing_return_labels = [
+                    f"{value:+.2f}%" if np.isfinite(value)
+                    else ("Insufficient history" if bool(quote_ok) else "Quote unavailable")
+                    for value, quote_ok in zip(missing_df["Return %"], missing_df["Quote available"])
+                ]
+                missing_price_labels = [
+                    f"₹{value:,.2f}" if np.isfinite(value) else "Unavailable"
+                    for value in missing_df["Price"]
+                ]
+                missing_customdata = np.column_stack([
+                    missing_df["Company"].astype(str),
+                    missing_df["Sector"].astype(str),
+                    np.array(missing_return_labels, dtype=object),
+                    np.array(missing_price_labels, dtype=object),
+                    missing_df["Market cap source"].astype(str),
+                ])
+                st.markdown("**Companies included, but market cap unavailable**")
+                missing_fig = go.Figure(go.Treemap(
+                    labels=missing_df["Ticker"],
+                    parents=[""] * len(missing_df),
+                    # Equal values are used only inside this separate panel to make
+                    # every unknown-cap constituent visible; they are NOT market-cap
+                    # estimates and are never mixed with verified-cap tiles.
+                    values=np.ones(len(missing_df), dtype=float),
+                    customdata=missing_customdata,
+                    marker=dict(
+                        colors=missing_returns.fillna(0.0),
+                        colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]],
+                        cmid=0,
+                        showscale=False,
+                    ),
+                    texttemplate="<b>%{label}</b><br>%{customdata[2]}",
+                    hovertemplate=(
+                        "<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}"
+                        "<br>Market cap: Unavailable"
+                        "<br>Cap data status: %{customdata[4]}"
+                        "<br>Return: %{customdata[2]}<br>Price: %{customdata[3]}<extra></extra>"
+                    ),
+                    tiling=dict(packing="squarify", pad=3),
+                ))
+                missing_fig.update_layout(
+                    height=460,
+                    margin=dict(l=8, r=8, t=8, b=8),
+                    paper_bgcolor=C["surface"],
+                    plot_bgcolor=C["surface"],
+                    autosize=True,
+                )
+                render_chart(missing_fig, width="stretch", config={"displayModeBar": False})
+                st.caption(
+                    f"All {len(heat_df):,} loaded constituents are represented across the heatmap panels. "
+                    f"The {missing_cap_count:,} tiles above have equal display sizes for visibility only; "
+                    "their areas do not represent market capitalisation."
+                )
             if st.checkbox("Show constituent list", value=False, key="sv_heatmap_show_constituents"):
                 sv_dataframe(
                     heat_df[["Company", "Ticker", "Sector", "Price", "Market cap (₹ Cr)", "Market cap source", "Return %", "Quote available", "Return available"]],
