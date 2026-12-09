@@ -7597,6 +7597,56 @@ def safe_num(value: Any) -> float:
         return np.nan
 
 
+def resolve_heatmap_market_cap(
+    info: dict[str, Any] | None,
+    latest_price: Any = np.nan,
+) -> tuple[float, str]:
+    """Return a genuine INR market cap and its derivation/source.
+
+    Prefer shares outstanding multiplied by the newest available price (which
+    can be the Kotak Neo quote overlaid by get_company_info). Otherwise use a
+    provider-reported raw INR marketCap. Never invent a median/equal-weight cap.
+    """
+    details = info if isinstance(info, dict) else {}
+    shares = next((
+        value for value in (
+            safe_num(details.get("sharesOutstanding")),
+            safe_num(details.get("impliedSharesOutstanding")),
+        ) if np.isfinite(value) and value > 0
+    ), np.nan)
+    price = next((
+        value for value in (
+            safe_num(details.get("currentPrice")),
+            safe_num(details.get("regularMarketPrice")),
+            safe_num(latest_price),
+        ) if np.isfinite(value) and value > 0
+    ), np.nan)
+    if np.isfinite(shares) and np.isfinite(price):
+        provider = str(details.get("_market_data_provider") or "latest available quote")
+        return float(shares * price), f"Shares outstanding × {provider} price"
+
+    reported = next((
+        value for value in (
+            safe_num(details.get("marketCap")),
+            safe_num(details.get("market_cap")),
+        ) if np.isfinite(value) and value > 0
+    ), np.nan)
+    if np.isfinite(reported):
+        return float(reported), str(details.get("_fundamentals_provider") or "Provider-reported market cap")
+
+    # Explicit crore-denominated fields are converted to raw INR for treemap math.
+    reported_crore = next((
+        value for value in (
+            safe_num(details.get("marketCapCrores")),
+            safe_num(details.get("market_cap_crores")),
+            safe_num(details.get("marketCapInCrores")),
+        ) if np.isfinite(value) and value > 0
+    ), np.nan)
+    if np.isfinite(reported_crore):
+        return float(reported_crore * 10_000_000.0), "Provider-reported market cap (₹ Cr converted to INR)"
+    return np.nan, "Unavailable — no verified market-cap data"
+
+
 def _risk_statement_series(frame: pd.DataFrame, candidates: list[str]) -> pd.Series:
     """Return a provider statement row ordered newest first where dates exist."""
     found = statement_row(frame, candidates)
@@ -9492,7 +9542,7 @@ if page == "Market Dashboard":
             else:
                 _render_market_index_group(_visible_indexes, "Sector-based indices")
     elif dashboard_view == "Market heatmap":
-        panel("Market heatmap", "Choose a supported index or saved watchlist. All fetched constituents stay in the map; missing quotes appear as neutral tiles.")
+        panel("Market heatmap", "Tile area is proportional to verified market capitalisation. Companies without a verified cap remain in the constituent list but are excluded from tile sizing; missing returns appear neutral.")
         source_mode = segmented_choice("Heatmap source", ["Selected index", "My watchlist"], "Selected index", "market_heatmap_source")
         heat_symbols: list[str] = []
         selected_index = None
@@ -9623,9 +9673,11 @@ if page == "Market Dashboard":
                     start_date=str(heat_custom_start) if heat_custom_start is not None else None,
                     end_date=str(heat_custom_end) if heat_custom_end is not None else None,
                 )
-                # Fetch market-cap metadata concurrently; unavailable values are explicitly neutral-weighted.
+                # Market-cap metadata is fetched independently from the historical
+                # close batch. Use a moderate worker count to avoid triggering Yahoo
+                # throttling and creating a large number of false missing-cap rows.
                 info_map: dict[str, dict[str, Any]] = {}
-                with ThreadPoolExecutor(max_workers=12) as pool:
+                with ThreadPoolExecutor(max_workers=6) as pool:
                     futures = {pool.submit(get_company_info, ticker): ticker for ticker in heat_symbols}
                     for future in as_completed(futures):
                         ticker = futures[future]
@@ -9633,20 +9685,26 @@ if page == "Market Dashboard":
                             info_map[ticker] = future.result() or {}
                         except Exception:
                             info_map[ticker] = {}
-                valid_caps = [safe_num(info.get("marketCap")) for info in info_map.values()]
-                valid_caps = [value for value in valid_caps if np.isfinite(value) and value > 0]
-                fallback_cap = float(np.median(valid_caps)) if valid_caps else 1.0
+
                 for ticker in heat_symbols:
                     hist_close = close_frame[ticker].dropna() if ticker in close_frame.columns else pd.Series(dtype=float)
                     info = info_map.get(ticker, {})
-                    last_price = float(hist_close.iloc[-1]) if len(hist_close) else np.nan
+                    history_last_price = float(hist_close.iloc[-1]) if len(hist_close) else np.nan
+                    # get_company_info overlays Kotak's current quote when available.
+                    latest_price = next((
+                        value for value in (
+                            safe_num(info.get("currentPrice")),
+                            safe_num(info.get("regularMarketPrice")),
+                            history_last_price,
+                        ) if np.isfinite(value) and value > 0
+                    ), np.nan)
                     period_return = heatmap_period_return(
                         hist_close,
                         heat_period_label,
                         custom_start=heat_custom_start,
                         custom_end=heat_custom_end,
                     )
-                    market_cap = safe_num(info.get("marketCap"))
+                    market_cap, market_cap_source = resolve_heatmap_market_cap(info, latest_price)
                     market_cap_available = bool(np.isfinite(market_cap) and market_cap > 0)
                     heat_rows.append({
                         "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
@@ -9654,9 +9712,13 @@ if page == "Market Dashboard":
                         "Sector": info.get("sector") or "Unclassified",
                         "Return": period_return,
                         "Return %": period_return * 100.0 if np.isfinite(period_return) else np.nan,
-                        "Market cap": market_cap if market_cap_available else fallback_cap,
-                        "Price": last_price,
-                        "Quote available": bool(np.isfinite(last_price)),
+                        # Keep the real cap only. Missing caps are NaN and are never
+                        # replaced with a median/equal-size placeholder.
+                        "Market cap": market_cap,
+                        "Market cap (₹ Cr)": market_cap / 10_000_000.0 if market_cap_available else np.nan,
+                        "Market cap source": market_cap_source,
+                        "Price": latest_price,
+                        "Quote available": bool(np.isfinite(latest_price)),
                         "Return available": bool(np.isfinite(period_return)),
                         "Market cap available": market_cap_available,
                     })
@@ -9674,36 +9736,72 @@ if page == "Market Dashboard":
             )
             if selected_index == "NIFTY 500" and len(heat_df) != 500:
                 st.error("Incomplete NIFTY 500 constituent universe. A partial map is not labelled NIFTY 500.")
-            # Keep the full index universe in the treemap; sector is retained
-            # as hover metadata, but the separate sector filter has been removed.
-            if not heat_df.empty:
-                # Use percentage points consistently for both treemap colour and text.
-                plot_returns = pd.to_numeric(heat_df["Return %"], errors="coerce").fillna(0.0)
+            # Treemap area is driven only by verified positive market-cap values.
+            # Missing values are excluded from the size calculation rather than
+            # silently replaced with the median, which previously made unrelated
+            # companies appear to have similar market capitalisations.
+            cap_df = heat_df.loc[
+                heat_df["Market cap available"]
+                & pd.to_numeric(heat_df["Market cap"], errors="coerce").gt(0)
+            ].copy()
+            missing_cap_count = int(len(heat_df) - len(cap_df))
+            if not cap_df.empty:
+                plot_returns = pd.to_numeric(cap_df["Return %"], errors="coerce").fillna(0.0)
                 return_labels = [
                     f"{value:+.2f}%" if np.isfinite(value)
                     else ("Insufficient history" if bool(quote_ok) else "Quote unavailable")
-                    for value, quote_ok in zip(heat_df["Return %"], heat_df["Quote available"])
+                    for value, quote_ok in zip(cap_df["Return %"], cap_df["Quote available"])
                 ]
-                price_labels = [f"₹{value:,.2f}" if np.isfinite(value) else "Unavailable" for value in heat_df["Price"]]
+                price_labels = [f"₹{value:,.2f}" if np.isfinite(value) else "Unavailable" for value in cap_df["Price"]]
+                cap_labels = [f"₹{value:,.2f} Cr" for value in cap_df["Market cap (₹ Cr)"]]
+                cap_total = float(pd.to_numeric(cap_df["Market cap"], errors="coerce").sum())
+                cap_share_labels = [
+                    f"{(value / cap_total * 100.0):.3f}% of mapped market cap" if cap_total > 0 else "—"
+                    for value in pd.to_numeric(cap_df["Market cap"], errors="coerce")
+                ]
                 customdata = np.column_stack([
-                    heat_df["Company"].astype(str), heat_df["Sector"].astype(str),
+                    cap_df["Company"].astype(str), cap_df["Sector"].astype(str),
                     np.array(return_labels, dtype=object), np.array(price_labels, dtype=object),
+                    np.array(cap_labels, dtype=object), cap_df["Market cap source"].astype(str),
+                    np.array(cap_share_labels, dtype=object),
                 ])
                 fig = go.Figure(go.Treemap(
-                    labels=heat_df["Ticker"], parents=[""] * len(heat_df),
-                    values=pd.to_numeric(heat_df["Market cap"], errors="coerce").fillna(fallback_cap).clip(lower=1),
+                    labels=cap_df["Ticker"], parents=[""] * len(cap_df),
+                    values=pd.to_numeric(cap_df["Market cap"], errors="coerce").astype(float),
                     customdata=customdata,
                     marker=dict(colors=plot_returns, colorscale=[[0,"#b83e4a"],[.5,"#323d4d"],[1,"#159b72"]], cmid=0, showscale=True, colorbar=dict(title="Return %")),
                     texttemplate="<b>%{label}</b><br>%{customdata[2]}",
-                    hovertemplate="<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}<br>Return: %{customdata[2]}<br>Price: %{customdata[3]}<extra></extra>",
+                    hovertemplate=(
+                        "<b>%{customdata[0]}</b><br>%{label}<br>Sector: %{customdata[1]}"
+                        "<br>Market cap: %{customdata[4]}<br>Mapped market-cap share: %{customdata[6]}"
+                        "<br>Cap source: %{customdata[5]}<br>Return: %{customdata[2]}"
+                        "<br>Price: %{customdata[3]}<extra></extra>"
+                    ),
                     tiling=dict(packing="squarify", pad=3),
                 ))
                 fig.update_layout(height=650, margin=dict(l=8,r=8,t=12,b=8), paper_bgcolor=C["surface"], plot_bgcolor=C["surface"], autosize=True)
                 render_chart(fig, width="stretch", config={"displayModeBar": False})
-                st.caption("Tile area reflects market cap; missing caps use equal weights. Missing quotes appear neutral.")
+                st.caption(
+                    f"Tile area is proportional to verified market capitalisation for {len(cap_df):,} companies. "
+                    f"{missing_cap_count:,} companies without a verified cap are excluded from tile sizing, not assigned a fabricated weight."
+                )
+            else:
+                st.warning(
+                    "A market-cap-proportional heatmap cannot be drawn because no verified market-cap values were returned. "
+                    "Check the fundamentals provider rather than assigning artificial tile sizes."
+                )
+            if missing_cap_count:
+                st.caption(f"Market cap unavailable for {missing_cap_count:,} of {len(heat_df):,} constituents; these remain in the constituent table.")
             if st.checkbox("Show constituent list", value=False, key="sv_heatmap_show_constituents"):
-                sv_dataframe(heat_df[["Company", "Ticker", "Sector", "Price", "Return %", "Quote available", "Return available"]], width="stretch", hide_index=True,
-                             column_config={"Price": st.column_config.NumberColumn(format="₹%.2f"), "Return %": st.column_config.NumberColumn(format="%.2f%%")})
+                sv_dataframe(
+                    heat_df[["Company", "Ticker", "Sector", "Price", "Market cap (₹ Cr)", "Market cap source", "Return %", "Quote available", "Return available"]],
+                    width="stretch", hide_index=True,
+                    column_config={
+                        "Price": st.column_config.NumberColumn(format="₹%.2f"),
+                        "Market cap (₹ Cr)": st.column_config.NumberColumn(format="₹%,.2f Cr"),
+                        "Return %": st.column_config.NumberColumn(format="%.2f%%"),
+                    },
+                )
         elif source_mode == "Selected index" and not heat_symbols:
             st.info("This index does not currently have a complete constituent list available for a heatmap. It has been excluded from the supported-index selector.")
         st.caption("Heatmaps use the full membership feed. NIFTY 500 is shown only when all 500 constituents are returned.")
