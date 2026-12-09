@@ -873,7 +873,7 @@ def history(instrument_id: Any, period: str = "1y", interval: str = "1d") -> pd.
         return frame.dropna(subset=["Open", "High", "Low", "Close"])
     # L1 tick data can produce intraday research candles, but only from ticks
     # actually ingested from the licensed feed. No synthetic bars are created.
-    if interval in {"1m", "5m", "15m", "30m", "1h"}:
+    if interval in {"1m", "5m", "15m", "30m", "1h", "1d", "1wk"}:
         with _connect() as conn:
             ticks = conn.execute(
                 "SELECT ts,ltp,total_traded_qty,open_interest FROM mcx_ticks WHERE instrument_id=? AND ts>=? ORDER BY ts",
@@ -881,17 +881,22 @@ def history(instrument_id: Any, period: str = "1y", interval: str = "1d") -> pd.
             ).fetchall()
         if ticks:
             data = pd.DataFrame([dict(x) for x in ticks]).set_index("ts")
-            data.index = pd.to_datetime(data.index, errors="coerce")
+            data.index = pd.to_datetime(data.index, errors="coerce", utc=True)
+            # MCX session dates follow India local time, not UTC midnight.
+            data.index = data.index.tz_convert("Asia/Kolkata")
             data["ltp"] = pd.to_numeric(data["ltp"], errors="coerce")
             data["total_traded_qty"] = pd.to_numeric(data["total_traded_qty"], errors="coerce")
             delta = data["total_traded_qty"].diff().clip(lower=0).fillna(0)
             data["volume_delta"] = delta
-            rule = {"1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min", "1h": "1h"}[interval]
+            rule = {
+                "1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min",
+                "1h": "1h", "1d": "1D", "1wk": "W-FRI",
+            }[interval]
             grouped = data.resample(rule).agg(
                 Open=("ltp", "first"), High=("ltp", "max"), Low=("ltp", "min"),
                 Close=("ltp", "last"), Volume=("volume_delta", "sum"),
             ).dropna(subset=["Open", "High", "Low", "Close"])
-            grouped.attrs["data_source"] = "MCX Direct Feed / aggregated L1 ticks"
+            grouped.attrs["data_source"] = "Kotak Neo quote snapshots captured by STOCKVISION / aggregated L1 ticks"
             return grouped
     return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
 
