@@ -222,7 +222,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.2"
+APP_VERSION = "4.43.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -8348,8 +8348,9 @@ def resolve_stock_industry_pe(
 ) -> tuple[float, str, str]:
     """Choose the best available industry benchmark for the stock detail card.
 
-    Exact industry aggregates take precedence. The NSE `pdSectorPe` field is a
-    sector benchmark, not an industry aggregate, and is labelled accordingly.
+    Exact industry aggregates take precedence. NSE's `pdSectorPe` field is a
+    sector benchmark rather than an industry aggregate, so it is resolved by
+    the separate sector-P/E field instead of being substituted here.
     """
     details = info if isinstance(info, dict) else {}
     nse = nse_pe_data if isinstance(nse_pe_data, dict) else {}
@@ -8373,12 +8374,80 @@ def resolve_stock_industry_pe(
     if np.isfinite(exact_yahoo):
         return float(exact_yahoo), "Industry P/E", "Yahoo Finance · provider-reported industry P/E"
 
-    sector_pe = safe_num(nse.get("sector_pe"))
-    if np.isfinite(sector_pe) and sector_pe > 0:
-        sector_index = str(nse.get("sector_index") or "NSE sector benchmark").strip()
-        return float(sector_pe), "Sector P/E (proxy)", f"NSE quote-equity · {sector_index}"
+    return np.nan, "Industry P/E", "Unavailable — no exact industry benchmark or peer-group aggregate returned"
 
-    return np.nan, "Industry P/E", "Unavailable — no industry or sector benchmark returned"
+
+def resolve_stock_sector_pe(
+    nse_pe_data: dict[str, Any] | None = None,
+    heatmap_sector_entry: dict[str, Any] | None = None,
+) -> tuple[float, str]:
+    """Resolve sector P/E from the selected heatmap universe, then NSE benchmark."""
+    nse = nse_pe_data if isinstance(nse_pe_data, dict) else {}
+    heat = heatmap_sector_entry if isinstance(heatmap_sector_entry, dict) else {}
+    heat_pe = safe_num(heat.get("pe"))
+    if np.isfinite(heat_pe) and heat_pe > 0:
+        coverage = heat.get("coverage")
+        stocks = heat.get("stocks")
+        suffix = f" · {coverage}/{stocks} stocks with P/E" if coverage is not None and stocks is not None else ""
+        return float(heat_pe), f"STOCKVISION sector aggregate · selected heatmap universe{suffix}"
+    nse_pe = safe_num(nse.get("sector_pe"))
+    if np.isfinite(nse_pe) and nse_pe > 0:
+        sector_index = str(nse.get("sector_index") or "NSE sector benchmark").strip()
+        return float(nse_pe), f"NSE quote benchmark · {sector_index}"
+    return np.nan, "Unavailable — no sector P/E benchmark returned"
+
+
+def resolve_stock_eps_values(
+    info: dict[str, Any] | None,
+    latest_price: Any = np.nan,
+    pe_ttm: Any = np.nan,
+    annual_income_statement: pd.DataFrame | None = None,
+) -> tuple[float, str, float, str]:
+    """Resolve reported FY EPS and TTM EPS without silently duplicating the metrics."""
+    details = info if isinstance(info, dict) else {}
+    eps_fy = np.nan
+    eps_fy_source = "Unavailable — latest FY EPS not supplied"
+    for key in ("basicEPS", "basicEps", "earningsPerShare", "reportedEPS", "eps"):
+        candidate = safe_num(details.get(key))
+        if np.isfinite(candidate):
+            eps_fy = float(candidate)
+            eps_fy_source = f"Provider-reported {key}"
+            break
+
+    if not np.isfinite(eps_fy) and isinstance(annual_income_statement, pd.DataFrame) and not annual_income_statement.empty:
+        eps_row = statement_row(
+            annual_income_statement,
+            ["Basic EPS", "Basic EPS from continuing operations", "Diluted EPS", "Earnings Per Share"],
+        )
+        if eps_row is not None:
+            eps_values = pd.to_numeric(eps_row, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+            if not eps_values.empty:
+                parsed_dates = pd.to_datetime(eps_values.index, errors="coerce")
+                if bool(np.asarray(~pd.isna(parsed_dates)).any()):
+                    dated = pd.Series(eps_values.to_numpy(), index=pd.DatetimeIndex(parsed_dates))
+                    dated = dated.loc[~dated.index.isna()].sort_index(ascending=False)
+                    if not dated.empty:
+                        eps_fy = safe_num(dated.iloc[0])
+                else:
+                    eps_fy = safe_num(eps_values.iloc[0])
+                if np.isfinite(eps_fy):
+                    eps_fy_source = "Latest annual income statement · reported EPS"
+
+    eps_ttm = next((
+        value for value in (
+            safe_num(details.get("trailingEps")),
+            safe_num(details.get("epsTrailingTwelveMonths")),
+            safe_num(details.get("ttmEps")),
+        ) if np.isfinite(value)
+    ), np.nan)
+    eps_ttm_source = "Provider-reported trailing EPS (TTM)" if np.isfinite(eps_ttm) else "Unavailable — TTM EPS not supplied"
+    if not np.isfinite(eps_ttm):
+        price = safe_num(latest_price)
+        pe_value = safe_num(pe_ttm)
+        if np.isfinite(price) and price > 0 and np.isfinite(pe_value) and abs(pe_value) > 1e-12:
+            eps_ttm = float(price / pe_value)
+            eps_ttm_source = "Derived as latest price ÷ TTM P/E"
+    return eps_fy, eps_fy_source, eps_ttm, eps_ttm_source
 
 
 def _nse_company_quote_equity_url(symbol: str) -> str:
@@ -10727,6 +10796,7 @@ if page == "Market Dashboard":
                     )
                     heat_rows.append({
                         "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
+                        "Exchange symbol": str(ticker).strip().upper(),
                         "Company": company_name,
                         "Macro sector": classification["macro_sector"],
                         "Sector": classification["sector"],
@@ -10774,6 +10844,36 @@ if page == "Market Dashboard":
                 for _, row in industry_pe_summary.iterrows()
                 if str(row["Sector"]).strip() and str(row["Industry"]).strip()
             }
+            # Persist the sector roll-up too, so stock detail pages can display
+            # the same sector P/E even after navigation away from the heatmap.
+            st.session_state["sv_heatmap_sector_pe_lookup"] = {
+                str(row["Sector"]).strip().casefold(): {
+                    "pe": safe_num(row["Sector P/E"]),
+                    "coverage": int(row["P/E coverage"]),
+                    "stocks": int(row["Stocks"]),
+                }
+                for _, row in sector_pe_summary.iterrows()
+                if str(row["Sector"]).strip()
+            }
+            # Keep the exact classification used when each peer group was
+            # calculated. Stock detail reuses this mapping to avoid Yahoo/NSE
+            # naming differences breaking the industry-P/E lookup.
+            _heatmap_stock_classification_lookup = {}
+            for _, _classification_row in heat_df.iterrows():
+                _classification_payload = {
+                    "macro_sector": str(_classification_row["Macro sector"]),
+                    "sector": str(_classification_row["Sector"]),
+                    "industry": str(_classification_row["Industry"]),
+                    "basic_industry": str(_classification_row["Basic industry"]),
+                    "source": str(_classification_row["Classification source"]),
+                }
+                for _symbol_key in (
+                    str(_classification_row.get("Exchange symbol") or "").strip().upper(),
+                    str(_classification_row["Ticker"]).strip().upper(),
+                ):
+                    if _symbol_key:
+                        _heatmap_stock_classification_lookup[_symbol_key] = _classification_payload
+            st.session_state["sv_heatmap_stock_classification_lookup"] = _heatmap_stock_classification_lookup
             heat_df["Sector P/E"] = heat_df["Sector"].map(sector_pe_lookup)
             heat_df["Industry P/E"] = [
                 industry_pe_lookup.get((row["Sector"], row["Industry"]), np.nan)
@@ -11412,6 +11512,22 @@ elif page == "Explore Stocks":
                     st.markdown("".join(profile_html), unsafe_allow_html=True)
                 else:
                     st.markdown("<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
+                    # Pull the same official NSE daily masters used by the heatmap.
+                    # These functions are cached for six hours, so this does not
+                    # trigger a separate download for every rerun of the stock page.
+                    _is_bse_stock = exchange_symbol.upper().endswith(".BO")
+                    _stock_ticker_base = _nse_mcap_symbol(exchange_symbol)
+                    if _is_bse_stock:
+                        _stock_nse_cap_record = {}
+                        _stock_nse_pe_record = {}
+                        _stock_mcap_status = "NSE report not applicable to BSE-only listing"
+                        _stock_pe_status = "NSE daily P/E not applicable to BSE-only listing"
+                    else:
+                        _stock_mcap_map, _stock_mcap_date, _stock_mcap_status = get_nse_market_cap_master()
+                        _stock_nse_cap_record = _stock_mcap_map.get(_stock_ticker_base, {})
+                        _stock_pe_map, _stock_pe_date, _stock_pe_status = get_nse_company_pe_master()
+                        _stock_nse_pe_record = _stock_pe_map.get(_stock_ticker_base, {})
+
                     _nse_industry_pe_data = get_nse_company_industry_pe(exchange_symbol)
                     _nse_detail_classification = _nse_industry_pe_data.get("classification", {})
                     if not _nse_detail_classification:
@@ -11420,10 +11536,35 @@ elif page == "Explore Stocks":
                         info,
                         _nse_detail_classification,
                     )
+                    # If this ticker was part of the last heatmap universe,
+                    # reuse its exact sector/industry labels from that universe.
+                    # This prevents a Yahoo-vs-NSE naming difference (for example,
+                    # a broad Yahoo industry vs NSE basic industry) from hiding
+                    # an already-calculated peer P/E in the stock detail page.
+                    _heatmap_stock_classification_lookup = st.session_state.get(
+                        "sv_heatmap_stock_classification_lookup", {}
+                    )
+                    _heatmap_stock_classification = (
+                        _heatmap_stock_classification_lookup.get(exchange_symbol.upper())
+                        or _heatmap_stock_classification_lookup.get(_stock_ticker_base, {})
+                    )
+                    if _heatmap_stock_classification:
+                        for _classification_key in ("macro_sector", "sector", "industry", "basic_industry"):
+                            _heatmap_value = str(_heatmap_stock_classification.get(_classification_key) or "").strip()
+                            if _heatmap_value:
+                                _stock_classification[_classification_key] = _heatmap_value
+                        _stock_classification["source"] = (
+                            str(_stock_classification.get("source") or "")
+                            + " · exact heatmap constituent mapping"
+                        ).strip(" ·")
+                    _sector_lookup_key = str(_stock_classification.get("sector") or "").strip().casefold()
                     _industry_lookup_key = (
-                        str(_stock_classification.get("sector") or "").strip().casefold(),
+                        _sector_lookup_key,
                         str(_stock_classification.get("industry") or "").strip().casefold(),
                     )
+                    _heatmap_sector_entry = st.session_state.get(
+                        "sv_heatmap_sector_pe_lookup", {}
+                    ).get(_sector_lookup_key, {})
                     _heatmap_industry_entry = st.session_state.get(
                         "sv_heatmap_industry_pe_lookup", {}
                     ).get(_industry_lookup_key, {})
@@ -11432,15 +11573,76 @@ elif page == "Explore Stocks":
                         _nse_industry_pe_data,
                         _heatmap_industry_entry,
                     )
-                    fields=[("Market cap",short_num(info.get("marketCap"))), ("ROE",pct(info.get("returnOnEquity"),False)),
-                            ("P/E ratio",nfmt(info.get("trailingPE"))), ("P/B ratio",nfmt(info.get("priceToBook"))),
-                            (_industry_pe_label,nfmt(_industry_pe_value)), ("Dividend yield",dividend_yield_display(info,header_price))]
-                    for i in range(0,len(fields),2):
-                        a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
+                    _sector_pe_value, _sector_pe_source = resolve_stock_sector_pe(
+                        _nse_industry_pe_data,
+                        _heatmap_sector_entry,
+                    )
+                    _company_pe_ttm, _company_pe_ttm_source = resolve_company_trailing_pe(
+                        info,
+                        header_price,
+                        nse_pe_record=_stock_nse_pe_record,
+                        nse_mcap_record=_stock_nse_cap_record,
+                    )
+                    _market_cap_info = dict(info)
+                    if np.isfinite(safe_num(header_price)) and safe_num(header_price) > 0:
+                        _market_cap_info["currentPrice"] = float(header_price)
+                        _market_cap_info["regularMarketPrice"] = float(header_price)
+                    _market_cap_value, _market_cap_source = resolve_heatmap_market_cap(
+                        _market_cap_info,
+                        header_price,
+                        nse_record=_stock_nse_cap_record,
+                    )
+
+                    # FY EPS comes from a directly-reported EPS field when present;
+                    # otherwise inspect the latest annual income statement EPS row.
+                    _eps_fy, _eps_fy_source, _eps_ttm, _eps_ttm_source = resolve_stock_eps_values(
+                        info, header_price, _company_pe_ttm
+                    )
+                    if not np.isfinite(_eps_fy):
+                        try:
+                            _annual_stock_statements = get_statements(exchange_symbol, "annual")
+                            _eps_fy, _eps_fy_source, _eps_ttm, _eps_ttm_source = resolve_stock_eps_values(
+                                info,
+                                header_price,
+                                _company_pe_ttm,
+                                _annual_stock_statements.get("Income statement", pd.DataFrame()),
+                            )
+                        except Exception:
+                            pass
+
+                    fields = [
+                        ("Market cap", short_num(_market_cap_value)),
+                        ("Sector name", _stock_classification["sector"]),
+                        ("Sector P/E", nfmt(_sector_pe_value)),
+                        (_industry_pe_label, nfmt(_industry_pe_value)),
+                        ("P/E ratio", nfmt(info.get("trailingPE"))),
+                        ("P/E TTM", nfmt(_company_pe_ttm)),
+                        ("EPS (FY)", inr(_eps_fy)),
+                        ("EPS TTM", inr(_eps_ttm)),
+                        ("ROE", pct(info.get("returnOnEquity"), False)),
+                        ("P/B ratio", nfmt(info.get("priceToBook"))),
+                        ("Dividend yield", dividend_yield_display(info, header_price)),
+                        ("Industry", _stock_classification["industry"]),
+                    ]
+                    for i in range(0, len(fields), 2):
+                        left_field = fields[i]
+                        right_field = fields[i + 1] if i + 1 < len(fields) else ("", "")
+                        a, b = st.columns(2)
+                        a.markdown(f"**{left_field[0]}**\n\n{left_field[1]}")
+                        if right_field[0]:
+                            b.markdown(f"**{right_field[0]}**\n\n{right_field[1]}")
                     st.caption(
                         f"Sector: {_stock_classification['sector']} · Industry: {_stock_classification['industry']} · "
-                        f"Classification: {_stock_classification['source']}. "
-                        f"Industry benchmark source: {_industry_pe_source}."
+                        f"Basic industry: {_stock_classification['basic_industry']} · "
+                        f"Classification: {_stock_classification['source']}."
+                    )
+                    st.caption(
+                        f"Market cap source: {_market_cap_source}. P/E TTM source: {_company_pe_ttm_source}. "
+                        f"Sector P/E source: {_sector_pe_source}. Industry P/E source: {_industry_pe_source}."
+                    )
+                    st.caption(
+                        f"EPS sources: FY {_eps_fy_source}; TTM {_eps_ttm_source}. "
+                        f"Official reference status: MCAP {_stock_mcap_status}; P/E {_stock_pe_status}."
                     )
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
