@@ -36,8 +36,7 @@ except ImportError:
 import yfinance as yf
 from plotly.subplots import make_subplots
 import ml_model
-import mcx_datafeed  # Provider-neutral SQLite store for MCX contracts, quotes and captured ticks
-import kotak_neo_mcx  # Active MCX market-data provider
+import kotak_neo_equity  # Primary read-only NSE/BSE quotes and historical candles
 from ui_compat import get_native_dataframe_api
 
 
@@ -72,7 +71,7 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 # =============================================================================
 # STOCKVISION AI | Standalone Indian Equity Research Terminal
-# Public data source: Yahoo Finance via yfinance (unofficial; may be delayed).
+# Primary market data: Kotak Neo (NSE/BSE); Yahoo Finance is a secondary fallback.
 # UI and data-adapter code lives here; forecasting, feature engineering,
 # validation and recommendation classification live in the adjacent ml_model.py.
 # =============================================================================
@@ -294,7 +293,7 @@ SORTABLE_WATCHLIST_STYLE = """
     background: rgba(120,151,184,.07) !important;
 }
 """
-DATA_SOURCE = "Yahoo Finance via yfinance (equities) · Official MCX feed gateway (when activated)"
+DATA_SOURCE = "Kotak Neo (primary NSE/BSE) · Yahoo Finance (secondary fallback)"
 
 # Self-contained browser autocomplete component. JavaScript filters immediately
 # on every keystroke; debounced query events let Python enrich suggestions with
@@ -896,7 +895,6 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:t
  const iconPaths={
   Markets:'<path d="M3 3v18h18"/><path d="M7 14V8m-2 3h4m4 3V5m-2 6h4m4 8V9m-2 5h4"/>',
   Stocks:'<path d="M3 3v18h18"/><path d="m6 15 4-4 3 2 5-7"/><path d="M15 6h3v3"/>',
-  MCX:'<path d="M4 19V5m0 14h16"/><path d="m7 15 3-4 3 2 4-7"/><path d="M14 6h3v3"/>',
   Watchlist:'<path d="M6 3.75h12a1 1 0 0 1 1 1V21l-7-4-7 4V4.75a1 1 0 0 1 1-1Z"/>'
  };
  function send(value){
@@ -1173,7 +1171,7 @@ sv_watchlist_tabs_component = components.declare_component(
 )
 
 # Dedicated filter bottom sheet matching the supplied mobile trading-app reference.
-_WATCH_FILTER_SHEET_HTML = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<style>\n:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0;width:100%;background:transparent;color:#f0f3f8;overflow:hidden}\n.sheet{width:100%;height:620px;min-height:620px;background:#0e1119;color:#f0f3f8;padding:16px 28px 18px;display:flex;flex-direction:column}\n.close-row{height:40px;display:flex;align-items:flex-start;justify-content:flex-end;flex:0 0 40px}\n.close{width:34px;height:34px;border:0;background:transparent;color:#dce2eb;font-size:31px;font-weight:300;line-height:1;cursor:pointer;padding:0;display:grid;place-items:center}\n.head{height:55px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex:0 0 55px}\n.title{font-size:19px;font-weight:760;letter-spacing:-.02em;color:#f1f4f8}\n.clear{border:0;background:transparent;color:#159fe8;font-size:17px;font-weight:650;cursor:pointer;padding:7px 0}\n.exchange-row{display:flex;align-items:center;gap:13px;flex-wrap:wrap;min-height:54px;padding:3px 0 8px}\n.pill{height:50px;min-width:108px;padding:0 18px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#cbd7e5;font-size:16px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.pill.active{border:1.5px solid #17b7f2;background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22);text-shadow:0 1px 1px rgba(0,0,0,.18)}\n.pill:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}\n.sort-head{height:74px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 74px;margin-top:6px}\n.sort-title{font-size:17px;font-weight:650;color:#f1f4f8}\n.default-pill{min-width:128px;height:54px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#d4deea;font-size:16px;font-weight:600;padding:0 18px;cursor:pointer;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.default-pill.active{background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);border:1.5px solid #17b7f2;color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22)}\n.sort-list{display:flex;flex-direction:column;flex:1;min-height:0}\n.sort-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:84px;border-bottom:1px solid rgba(145,160,180,.20)}\n.sort-label{font-size:16px;font-weight:550;color:#e6ebf2;white-space:nowrap}\n.choices{display:flex;align-items:center;justify-content:flex-end;gap:10px}\n.choice{height:51px;min-width:128px;padding:0 16px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#d4deea;font-size:15px;font-weight:600;white-space:nowrap;cursor:pointer;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.choice.active{background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);border:1.5px solid #17b7f2;color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22);text-shadow:0 1px 1px rgba(0,0,0,.18)}\n.choice:focus-visible,.default-pill:focus-visible,.clear:focus-visible,.close:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}\n@media(max-width:760px){\n .sheet{padding-left:28px;padding-right:28px}\n .sort-row{grid-template-columns:minmax(0,1fr) auto;gap:7px}\n .choices{gap:8px}\n .choice{min-width:0;padding:0 14px;font-size:14px}\n}\n@media(max-width:560px){\n .sheet{padding-left:20px;padding-right:20px}\n .exchange-row{gap:9px}\n .pill{min-width:0;height:44px;padding:0 18px;font-size:15px}\n .sort-head{height:68px;flex-basis:68px}\n .default-pill{height:46px;min-width:108px}\n .sort-row{min-height:80px}\n .sort-label{font-size:14px}\n .choice{height:44px;padding:0 10px;font-size:12px}\n .choices{gap:6px}\n}\n@media(max-width:380px){\n .sheet{padding-left:15px;padding-right:15px}\n .choice{padding:0 7px;font-size:11px}\n .choices{gap:4px}\n .pill{padding:0 14px}\n}\n</style>\n</head>\n<body>\n<div class="sheet" id="sheet">\n  <div class="close-row"><button class="close" id="close" aria-label="Close filters">×</button></div>\n  <div class="head">\n    <div class="title">Filters</div>\n    <button class="clear" id="clear">Clear</button>\n  </div>\n  <div class="exchange-row" id="exchanges"></div>\n  <div class="sort-head">\n    <div class="sort-title">Sort by</div>\n    <button class="default-pill" id="defaultSort">Default</button>\n  </div>\n  <div class="sort-list" id="sortRows"></div>\n</div>\n<script>\n(function(){\n const exchangeChoices=[\'NSE\',\'BSE\',\'MCX\'];\n const sortChoices=[\n   {key:\'% Change\',label:\'% Change\',low:\'Low to high\',high:\'High to low\'},\n   {key:\'Alphabetically\',label:\'Alphabetically\',low:\'A to Z\',high:\'Z to A\'},\n   {key:\'Last traded price\',label:\'Last Traded Price\',low:\'Low to high\',high:\'High to low\'}\n ];\n const root=document.getElementById(\'sheet\');\n const exchangesNode=document.getElementById(\'exchanges\');\n const rowsNode=document.getElementById(\'sortRows\');\n let state={exchanges:[\'NSE\',\'BSE\',\'MCX\'],sort_by:\'Default\',sort_direction:\'Saved order\'};\n let lastArgs=null,seq=0;\n\n function send(action,extra){\n   const eventId=String(Date.now())+\'-\'+(++seq);\n   window.parent.postMessage({\n     isStreamlitMessage:true,\n     type:\'streamlit:setComponentValue\',\n     value:Object.assign({action:action,event_id:eventId},extra||{}),\n     dataType:\'json\'\n   },\'*\');\n }\n function frameHeight(){\n   const h=Math.ceil(root.getBoundingClientRect().height+2);\n   window.parent.postMessage({isStreamlitMessage:true,type:\'streamlit:setFrameHeight\',height:h},\'*\');\n }\n function exchangeButton(name){\n   const button=document.createElement(\'button\');\n   button.type=\'button\';\n   button.className=\'pill\'+(state.exchanges.includes(name)?\' active\':\'\');\n   button.textContent=name;\n   button.setAttribute(\'aria-pressed\',state.exchanges.includes(name)?\'true\':\'false\');\n   button.addEventListener(\'click\',()=>{\n     const next=new Set(state.exchanges);\n     if(next.has(name))next.delete(name);else next.add(name);\n     state.exchanges=exchangeChoices.filter(x=>next.has(x));\n     render();\n     send(\'update\',state);\n   });\n   return button;\n }\n function render(){\n   exchangesNode.innerHTML=\'\';\n   exchangeChoices.forEach(name=>exchangesNode.appendChild(exchangeButton(name)));\n   const defaultButton=document.getElementById(\'defaultSort\');\n   defaultButton.classList.toggle(\'active\',state.sort_by===\'Default\');\n   defaultButton.setAttribute(\'aria-pressed\',state.sort_by===\'Default\'?\'true\':\'false\');\n   defaultButton.onclick=()=>{\n     state.sort_by=\'Default\';\n     state.sort_direction=\'Saved order\';\n     render();\n     send(\'update\',state);\n   };\n   rowsNode.innerHTML=\'\';\n   sortChoices.forEach(option=>{\n     const row=document.createElement(\'div\');row.className=\'sort-row\';\n     const label=document.createElement(\'div\');label.className=\'sort-label\';label.textContent=option.label;\n     const choices=document.createElement(\'div\');choices.className=\'choices\';\n     const low=document.createElement(\'button\');low.type=\'button\';low.className=\'choice\';\n     low.textContent=option.low;\n     const high=document.createElement(\'button\');high.type=\'button\';high.className=\'choice\';\n     high.textContent=option.high;\n     const activeForRow=state.sort_by===option.key;\n     const lowActive=activeForRow&&(state.sort_direction=== \'Low to high\'||state.sort_direction===\'A to Z\');\n     const highActive=activeForRow&&(state.sort_direction===\'High to low\'||state.sort_direction===\'Z to A\');\n     low.classList.toggle(\'active\',lowActive);high.classList.toggle(\'active\',highActive);\n     low.setAttribute(\'aria-pressed\',lowActive?\'true\':\'false\');\n     high.setAttribute(\'aria-pressed\',highActive?\'true\':\'false\');\n     low.addEventListener(\'click\',()=>{\n       state.sort_by=option.key;\n       state.sort_direction=option.low;\n       render();send(\'update\',state);\n     });\n     high.addEventListener(\'click\',()=>{\n       state.sort_by=option.key;\n       state.sort_direction=option.high;\n       render();send(\'update\',state);\n     });\n     choices.append(low,high);row.append(label,choices);rowsNode.appendChild(row);\n   });\n   requestAnimationFrame(frameHeight);\n }\n document.getElementById(\'close\').addEventListener(\'click\',()=>send(\'close\'));\n document.getElementById(\'clear\').addEventListener(\'click\',()=>{\n   state={exchanges:exchangeChoices.slice(),sort_by:\'Default\',sort_direction:\'Saved order\'};\n   render();send(\'clear\',state);\n });\n window.addEventListener(\'message\',event=>{\n   const data=event.data||{};\n   if(data.type!==\'streamlit:render\')return;\n   const args=data.args||{};\n   const incoming={\n     exchanges:Array.isArray(args.exchanges)?args.exchanges.slice():exchangeChoices.slice(),\n     sort_by:args.sort_by||\'Default\',\n     sort_direction:args.sort_direction||\'Saved order\'\n   };\n   const json=JSON.stringify(incoming);\n   if(json!==lastArgs){state=incoming;lastArgs=json;render();}\n   else requestAnimationFrame(frameHeight);\n });\n window.parent.postMessage({isStreamlitMessage:true,type:\'streamlit:componentReady\',apiVersion:1},\'*\');\n render();\n})();\n</script>\n</body>\n</html>'
+_WATCH_FILTER_SHEET_HTML = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<style>\n:root{color-scheme:dark;font-family:Manrope,Arial,sans-serif}\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0;width:100%;background:transparent;color:#f0f3f8;overflow:hidden}\n.sheet{width:100%;height:620px;min-height:620px;background:#0e1119;color:#f0f3f8;padding:16px 28px 18px;display:flex;flex-direction:column}\n.close-row{height:40px;display:flex;align-items:flex-start;justify-content:flex-end;flex:0 0 40px}\n.close{width:34px;height:34px;border:0;background:transparent;color:#dce2eb;font-size:31px;font-weight:300;line-height:1;cursor:pointer;padding:0;display:grid;place-items:center}\n.head{height:55px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex:0 0 55px}\n.title{font-size:19px;font-weight:760;letter-spacing:-.02em;color:#f1f4f8}\n.clear{border:0;background:transparent;color:#159fe8;font-size:17px;font-weight:650;cursor:pointer;padding:7px 0}\n.exchange-row{display:flex;align-items:center;gap:13px;flex-wrap:wrap;min-height:54px;padding:3px 0 8px}\n.pill{height:50px;min-width:108px;padding:0 18px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#cbd7e5;font-size:16px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.pill.active{border:1.5px solid #17b7f2;background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22);text-shadow:0 1px 1px rgba(0,0,0,.18)}\n.pill:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}\n.sort-head{height:74px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 74px;margin-top:6px}\n.sort-title{font-size:17px;font-weight:650;color:#f1f4f8}\n.default-pill{min-width:128px;height:54px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#d4deea;font-size:16px;font-weight:600;padding:0 18px;cursor:pointer;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.default-pill.active{background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);border:1.5px solid #17b7f2;color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22)}\n.sort-list{display:flex;flex-direction:column;flex:1;min-height:0}\n.sort-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:84px;border-bottom:1px solid rgba(145,160,180,.20)}\n.sort-label{font-size:16px;font-weight:550;color:#e6ebf2;white-space:nowrap}\n.choices{display:flex;align-items:center;justify-content:flex-end;gap:10px}\n.choice{height:51px;min-width:128px;padding:0 16px;border:1.5px solid #258fc4;border-radius:28px;background:transparent;color:#d4deea;font-size:15px;font-weight:600;white-space:nowrap;cursor:pointer;transition:background .14s,border-color .14s,box-shadow .14s,color .14s}\n.choice.active{background:linear-gradient(180deg,#12a9e4 0%,#087fc5 100%);border:1.5px solid #17b7f2;color:#fff;font-weight:800;box-shadow:0 0 0 2px rgba(18,169,228,.20),0 3px 12px rgba(0,145,220,.22);text-shadow:0 1px 1px rgba(0,0,0,.18)}\n.choice:focus-visible,.default-pill:focus-visible,.clear:focus-visible,.close:focus-visible{outline:2px solid #73ccf4;outline-offset:2px}\n@media(max-width:760px){\n .sheet{padding-left:28px;padding-right:28px}\n .sort-row{grid-template-columns:minmax(0,1fr) auto;gap:7px}\n .choices{gap:8px}\n .choice{min-width:0;padding:0 14px;font-size:14px}\n}\n@media(max-width:560px){\n .sheet{padding-left:20px;padding-right:20px}\n .exchange-row{gap:9px}\n .pill{min-width:0;height:44px;padding:0 18px;font-size:15px}\n .sort-head{height:68px;flex-basis:68px}\n .default-pill{height:46px;min-width:108px}\n .sort-row{min-height:80px}\n .sort-label{font-size:14px}\n .choice{height:44px;padding:0 10px;font-size:12px}\n .choices{gap:6px}\n}\n@media(max-width:380px){\n .sheet{padding-left:15px;padding-right:15px}\n .choice{padding:0 7px;font-size:11px}\n .choices{gap:4px}\n .pill{padding:0 14px}\n}\n</style>\n</head>\n<body>\n<div class="sheet" id="sheet">\n  <div class="close-row"><button class="close" id="close" aria-label="Close filters">×</button></div>\n  <div class="head">\n    <div class="title">Filters</div>\n    <button class="clear" id="clear">Clear</button>\n  </div>\n  <div class="exchange-row" id="exchanges"></div>\n  <div class="sort-head">\n    <div class="sort-title">Sort by</div>\n    <button class="default-pill" id="defaultSort">Default</button>\n  </div>\n  <div class="sort-list" id="sortRows"></div>\n</div>\n<script>\n(function(){\n const exchangeChoices=[\'NSE\',\'BSE\'];\n const sortChoices=[\n   {key:\'% Change\',label:\'% Change\',low:\'Low to high\',high:\'High to low\'},\n   {key:\'Alphabetically\',label:\'Alphabetically\',low:\'A to Z\',high:\'Z to A\'},\n   {key:\'Last traded price\',label:\'Last Traded Price\',low:\'Low to high\',high:\'High to low\'}\n ];\n const root=document.getElementById(\'sheet\');\n const exchangesNode=document.getElementById(\'exchanges\');\n const rowsNode=document.getElementById(\'sortRows\');\n let state={exchanges:[\'NSE\',\'BSE\'],sort_by:\'Default\',sort_direction:\'Saved order\'};\n let lastArgs=null,seq=0;\n\n function send(action,extra){\n   const eventId=String(Date.now())+\'-\'+(++seq);\n   window.parent.postMessage({\n     isStreamlitMessage:true,\n     type:\'streamlit:setComponentValue\',\n     value:Object.assign({action:action,event_id:eventId},extra||{}),\n     dataType:\'json\'\n   },\'*\');\n }\n function frameHeight(){\n   const h=Math.ceil(root.getBoundingClientRect().height+2);\n   window.parent.postMessage({isStreamlitMessage:true,type:\'streamlit:setFrameHeight\',height:h},\'*\');\n }\n function exchangeButton(name){\n   const button=document.createElement(\'button\');\n   button.type=\'button\';\n   button.className=\'pill\'+(state.exchanges.includes(name)?\' active\':\'\');\n   button.textContent=name;\n   button.setAttribute(\'aria-pressed\',state.exchanges.includes(name)?\'true\':\'false\');\n   button.addEventListener(\'click\',()=>{\n     const next=new Set(state.exchanges);\n     if(next.has(name))next.delete(name);else next.add(name);\n     state.exchanges=exchangeChoices.filter(x=>next.has(x));\n     render();\n     send(\'update\',state);\n   });\n   return button;\n }\n function render(){\n   exchangesNode.innerHTML=\'\';\n   exchangeChoices.forEach(name=>exchangesNode.appendChild(exchangeButton(name)));\n   const defaultButton=document.getElementById(\'defaultSort\');\n   defaultButton.classList.toggle(\'active\',state.sort_by===\'Default\');\n   defaultButton.setAttribute(\'aria-pressed\',state.sort_by===\'Default\'?\'true\':\'false\');\n   defaultButton.onclick=()=>{\n     state.sort_by=\'Default\';\n     state.sort_direction=\'Saved order\';\n     render();\n     send(\'update\',state);\n   };\n   rowsNode.innerHTML=\'\';\n   sortChoices.forEach(option=>{\n     const row=document.createElement(\'div\');row.className=\'sort-row\';\n     const label=document.createElement(\'div\');label.className=\'sort-label\';label.textContent=option.label;\n     const choices=document.createElement(\'div\');choices.className=\'choices\';\n     const low=document.createElement(\'button\');low.type=\'button\';low.className=\'choice\';\n     low.textContent=option.low;\n     const high=document.createElement(\'button\');high.type=\'button\';high.className=\'choice\';\n     high.textContent=option.high;\n     const activeForRow=state.sort_by===option.key;\n     const lowActive=activeForRow&&(state.sort_direction=== \'Low to high\'||state.sort_direction===\'A to Z\');\n     const highActive=activeForRow&&(state.sort_direction===\'High to low\'||state.sort_direction===\'Z to A\');\n     low.classList.toggle(\'active\',lowActive);high.classList.toggle(\'active\',highActive);\n     low.setAttribute(\'aria-pressed\',lowActive?\'true\':\'false\');\n     high.setAttribute(\'aria-pressed\',highActive?\'true\':\'false\');\n     low.addEventListener(\'click\',()=>{\n       state.sort_by=option.key;\n       state.sort_direction=option.low;\n       render();send(\'update\',state);\n     });\n     high.addEventListener(\'click\',()=>{\n       state.sort_by=option.key;\n       state.sort_direction=option.high;\n       render();send(\'update\',state);\n     });\n     choices.append(low,high);row.append(label,choices);rowsNode.appendChild(row);\n   });\n   requestAnimationFrame(frameHeight);\n }\n document.getElementById(\'close\').addEventListener(\'click\',()=>send(\'close\'));\n document.getElementById(\'clear\').addEventListener(\'click\',()=>{\n   state={exchanges:exchangeChoices.slice(),sort_by:\'Default\',sort_direction:\'Saved order\'};\n   render();send(\'clear\',state);\n });\n window.addEventListener(\'message\',event=>{\n   const data=event.data||{};\n   if(data.type!==\'streamlit:render\')return;\n   const args=data.args||{};\n   const incoming={\n     exchanges:Array.isArray(args.exchanges)?args.exchanges.slice():exchangeChoices.slice(),\n     sort_by:args.sort_by||\'Default\',\n     sort_direction:args.sort_direction||\'Saved order\'\n   };\n   const json=JSON.stringify(incoming);\n   if(json!==lastArgs){state=incoming;lastArgs=json;render();}\n   else requestAnimationFrame(frameHeight);\n });\n window.parent.postMessage({isStreamlitMessage:true,type:\'streamlit:componentReady\',apiVersion:1},\'*\');\n render();\n})();\n</script>\n</body>\n</html>'
 _WATCH_FILTER_SHEET_DIR = Path(os.getenv(
     "STOCKVISION_WATCH_FILTER_COMPONENT_DIR",
     str(Path(__import__("tempfile").gettempdir()) / "stockvision_watch_filter_component_v1")
@@ -1634,7 +1632,7 @@ COMPANY_DIRECTORY = {
 }
 
 PAGES = [
-    "Market Dashboard", "Explore Stocks", "MCX Markets", "Technical Analysis",
+    "Market Dashboard", "Explore Stocks", "Technical Analysis",
     "Fundamental Analysis", "Company Comparison", "AI Forecasting",
     "Risk Analysis", "Trading Planner",
     "AI Stock Scanner", "Watchlist & Alerts", "News & Sentiment", "Settings",
@@ -1647,11 +1645,13 @@ st.session_state.pop("sv_theme_radio", None)
 st.session_state.sv_theme_version = APP_VERSION
 if "sv_page" not in st.session_state:
     st.session_state.sv_page = "Market Dashboard"
+if st.session_state.get("sv_page") not in PAGES:
+    st.session_state.sv_page = "Market Dashboard"
 if "sv_global_symbol" not in st.session_state:
     st.session_state.sv_global_symbol = "RELIANCE"
-if st.session_state.get("sv_explore_exchange") not in (None, "NSE", "BSE", "MCX"):
+if st.session_state.get("sv_explore_exchange") not in (None, "NSE", "BSE"):
     st.session_state.sv_explore_exchange = "NSE"
-if st.session_state.get("sv_global_exchange") not in (None, "NSE", "BSE", "MCX"):
+if st.session_state.get("sv_global_exchange") not in (None, "NSE", "BSE"):
     st.session_state.sv_global_exchange = "NSE"
 
 DARK = st.session_state.sv_theme == "Dark"
@@ -2808,7 +2808,7 @@ def get_bulk_heatmap_closes(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pd.DataFrame:
-    """Download adjusted constituent closes for lookback or custom date ranges."""
+    """Bulk constituent fallback. Kotak is used by get_history; this bulk endpoint has no multi-scrip Kotak equivalent."""
     if not symbols:
         return pd.DataFrame()
     try:
@@ -2826,6 +2826,10 @@ def get_bulk_heatmap_closes(
         else:
             download_args["period"] = period
 
+        # Secondary-provider exception: this feature retrieves bulk historical
+        # closes for many constituents in one request. Kotak's documented
+        # historical_data API is per instrument, so this bulk-only dataset uses
+        # Yahoo rather than issuing hundreds of sequential Kotak requests.
         data = yf.download(**download_args)
         if data is None or data.empty:
             return pd.DataFrame()
@@ -2958,33 +2962,28 @@ if "sv_display_unit" not in st.session_state:
 
 # 05. DATA LAYER / MARKET PROVIDERS AND CACHING ------------------------------
 def normalize_symbol(raw: Any) -> str:
-    """Normalize NSE equity symbols and MCX instrument identifiers."""
+    """Normalize an NSE/BSE cash-equity symbol; bare symbols default to NSE."""
     value = str(raw or "").strip().upper().replace(" ", "")
     if not value:
-        raise ValueError("Enter an NSE ticker or an MCX contract identifier.")
-    if value.startswith("MCX:"):
-        instrument_id = value.split(":", 1)[1].strip()
-        if not re.fullmatch(r"[A-Z0-9&_.=-]{1,64}", instrument_id):
-            raise ValueError("Invalid MCX instrument identifier.")
-        return f"MCX:{instrument_id}"
-    if value.endswith(".MCX"):
-        contract_id = value[:-4].strip()
-        if not re.fullmatch(r"[A-Z0-9&_.=-]{1,64}", contract_id):
-            raise ValueError("Invalid MCX contract identifier.")
-        return f"MCX:{contract_id}"
-    if value.startswith("BSE:") or value.endswith(".BO"):
-        raise ValueError("Only NSE-listed equities and licensed MCX contracts are supported in this workspace.")
+        raise ValueError("Enter an NSE or BSE ticker symbol.")
+    if value.startswith("MCX:") or value.endswith(".MCX"):
+        raise ValueError("This STOCKVISION build currently supports NSE and BSE cash equities only.")
+    if value.startswith("NSE:"):
+        value = value.split(":", 1)[1]
+        return value if value.endswith(".NS") else f"{value}.NS"
+    if value.startswith("BSE:"):
+        value = value.split(":", 1)[1]
+        return value if value.endswith(".BO") else f"{value}.BO"
     if not re.fullmatch(r"[A-Z0-9&_.^=-]{1,48}", value):
         raise ValueError("Ticker contains unsupported characters.")
-    if value.startswith("NSE:"):
-        return value.split(":", 1)[1] + ".NS"
-    if value.startswith("^") or value.endswith(".NS") or "=" in value or "." in value:
+    if value.startswith("^") or value.endswith((".NS", ".BO")) or "=" in value or "." in value:
         return value
     return f"{value}.NS"
 
 
+
 def get_partner_api_key() -> str:
-    """Read the optional MFAPIS key used for supported equity datasets (not MCX)."""
+    """Read an optional MFAPIS key used for supplementary equity datasets."""
     value = str(os.getenv("MFAPIS_API_KEY", "")).strip()
     if value:
         return value
@@ -3977,36 +3976,127 @@ def _history_from_yfinance_download(symbol: str, period: str, interval: str) -> 
         return pd.DataFrame()
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def _get_equity_history_cached(symbol: str, period: str, interval: str) -> pd.DataFrame:
-    if get_partner_api_key() and interval == "1d":
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_kotak_equity_master(consumer_key: str) -> pd.DataFrame:
+    """Cache Kotak NSE/BSE cash instrument masters for search, quotes and candles."""
+    if not str(consumer_key or "").strip():
+        return pd.DataFrame()
+    frames: list[pd.DataFrame] = []
+    failures: list[str] = []
+    for segment in kotak_neo_equity.CASH_SEGMENTS:
         try:
-            partner_frame = partner_equity_history(str(symbol), period)
-            if not partner_frame.empty:
-                cleaned_partner = clean_ohlcv_frame(partner_frame)
-                if not cleaned_partner.empty:
-                    return cleaned_partner
+            frame = kotak_neo_equity.download_master_csv(consumer_key, segment)
+            if isinstance(frame, pd.DataFrame) and not frame.empty:
+                frames.append(frame)
+        except Exception as exc:
+            failures.append(f"{segment}: {exc.__class__.__name__}: {exc}")
+    master = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if not master.empty:
+        master = master.drop_duplicates(["exchange_segment", "instrument_token"], keep="last")
+        master.attrs["provider_warnings"] = failures
+        return master.reset_index(drop=True)
+    raise kotak_neo_equity.KotakNeoEquityError(
+        "Kotak Neo returned no NSE/BSE cash instrument master. " + "; ".join(failures[:2])
+    )
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _cached_kotak_equity_quote(consumer_key: str, symbol: str) -> dict[str, Any]:
+    """Read a single latest quote from Kotak Neo; never places an order."""
+    if not consumer_key:
+        return {}
+    try:
+        master = _cached_kotak_equity_master(consumer_key)
+        return kotak_neo_equity.quote_for_symbol(consumer_key, master, symbol)
+    except Exception:
+        return {}
+
+
+def get_market_quote(symbol: str) -> dict[str, Any]:
+    """Kotak live quote first, Yahoo Ticker.info as a secondary fallback."""
+    try:
+        canonical = normalize_symbol(symbol)
+    except ValueError:
+        return {}
+
+    key = get_kotak_neo_consumer_key()
+    if key:
+        try:
+            quote = _cached_kotak_equity_quote(key, canonical)
+            if quote and quote.get("ltp") is not None:
+                return quote
         except Exception:
+            # Kotak unavailable / symbol not in cash master: try the secondary provider.
             pass
+
+    try:
+        info = yf.Ticker(canonical).info
+        if isinstance(info, dict):
+            return {
+                "canonical_symbol": canonical,
+                "ltp": safe_num(info.get("currentPrice") or info.get("regularMarketPrice")),
+                "change_pct": safe_num(info.get("regularMarketChangePercent")),
+                "open": safe_num(info.get("open")),
+                "high": safe_num(info.get("dayHigh")),
+                "low": safe_num(info.get("dayLow")),
+                "close": safe_num(info.get("previousClose")),
+                "volume": safe_num(info.get("volume")),
+                "data_source": "Yahoo Finance (secondary fallback)",
+            }
+    except Exception:
+        pass
+    return {}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _get_equity_history_cached(symbol: str, period: str, interval: str, consumer_key: str = "") -> pd.DataFrame:
+    """Kotak Neo first; Yahoo Finance is only a secondary OHLCV fallback."""
+    if consumer_key:
+        try:
+            master = _cached_kotak_equity_master(consumer_key)
+            instrument = kotak_neo_equity.find_instrument(master, symbol)
+            if instrument:
+                kotak_frame = kotak_neo_equity.fetch_historical(
+                    consumer_key, instrument, period=period, interval=interval
+                )
+                cleaned_kotak = clean_ohlcv_frame(kotak_frame)
+                if not cleaned_kotak.empty:
+                    cleaned_kotak.attrs["data_source"] = "Kotak Neo"
+                    return cleaned_kotak
+        except Exception:
+            # A provider outage, unsupported index token or missing entitlement
+            # falls through to Yahoo. Diagnostics remain available in Settings.
+            pass
+
+    # Secondary fallback for symbols/data ranges Kotak does not return.
     try:
         frame = yf.Ticker(symbol).history(
             period=period, interval=interval, auto_adjust=False, actions=False,
         )
         cleaned = clean_ohlcv_frame(frame)
         if not cleaned.empty:
+            cleaned.attrs["data_source"] = "Yahoo Finance (secondary fallback)"
             return cleaned
     except Exception:
         pass
-    return _history_from_yfinance_download(symbol, period, interval)
+    fallback = _history_from_yfinance_download(symbol, period, interval)
+    if not fallback.empty:
+        fallback.attrs["data_source"] = "Yahoo Finance (secondary fallback)"
+    return fallback
+
 
 
 def get_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
-    """Route MCX contracts only to the licensed feed store; equities keep existing providers."""
+    """Fetch NSE/BSE OHLCV from Kotak Neo first, then Yahoo as fallback."""
     if not symbol or not str(symbol).strip():
         return pd.DataFrame()
-    if mcx_datafeed.is_mcx_symbol(symbol):
-        return mcx_datafeed.history(symbol, period, interval)
-    return _get_equity_history_cached(str(symbol), str(period), str(interval))
+    try:
+        canonical = normalize_symbol(symbol)
+    except ValueError:
+        return pd.DataFrame()
+    consumer_key = get_kotak_neo_consumer_key()
+    return _get_equity_history_cached(canonical, str(period), str(interval), consumer_key)
+
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -4895,20 +4985,47 @@ def partner_fundamentals(symbol: str) -> dict[str, Any]:
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def get_company_info(symbol: str) -> dict[str, Any]:
-    result: dict[str, Any] = {}
+def _get_secondary_company_fundamentals(symbol: str) -> dict[str, Any]:
+    """Yahoo Finance fundamentals are supplementary because Kotak is the price feed."""
     try:
         candidate = yf.Ticker(symbol).info
-        result = candidate if isinstance(candidate, dict) else {}
+        return candidate if isinstance(candidate, dict) else {}
     except Exception:
-        result = {}
+        return {}
+
+
+def get_company_info(symbol: str) -> dict[str, Any]:
+    result = _get_secondary_company_fundamentals(symbol)
     if get_partner_api_key():
         partner = partner_fundamentals(symbol)
-        # Yahoo values take precedence; partner fields fill gaps.
         for key, value in partner.items():
             if result.get(key) in (None, "", 0):
                 result[key] = value
+    # Kotak wins for current market-price fields whenever its quote is available.
+    try:
+        _consumer_key = get_kotak_neo_consumer_key()
+        _canonical_symbol = normalize_symbol(symbol)
+        quote = _cached_kotak_equity_quote(_consumer_key, _canonical_symbol) if _consumer_key else {}
+    except Exception:
+        quote = {}
+    if quote and quote.get("ltp") is not None:
+        result.update({
+            "regularMarketPrice": quote.get("ltp"),
+            "currentPrice": quote.get("ltp"),
+            "regularMarketChange": quote.get("change"),
+            "regularMarketChangePercent": quote.get("change_pct"),
+            "regularMarketOpen": quote.get("open"),
+            "dayHigh": quote.get("high"),
+            "dayLow": quote.get("low"),
+            "regularMarketPreviousClose": quote.get("close"),
+            "volume": quote.get("volume"),
+            "_market_data_provider": "Kotak Neo",
+        })
+    else:
+        result["_market_data_provider"] = "Yahoo Finance (secondary fallback)"
+    result["_fundamentals_provider"] = "Yahoo Finance / available supplementary sources"
     return result
+
 
 
 
@@ -6015,10 +6132,6 @@ def find_yahoo_instrument_results(query: str) -> list[dict[str, str]]:
             return []
         response = search_class(clean_query, max_results=35)
         quotes = getattr(response, "quotes", []) or []
-        commodity_terms = (
-            "GOLD", "SILVER", "CRUDE", "OIL", "NATURAL GAS",
-            "COPPER", "PLATINUM", "PALLADIUM", "ALUMINIUM", "ZINC",
-        )
         for quote in quotes:
             symbol = str(quote.get("symbol") or "").strip().upper()
             if not symbol or symbol in seen:
@@ -6027,13 +6140,7 @@ def find_yahoo_instrument_results(query: str) -> list[dict[str, str]]:
             name = str(quote.get("shortname") or quote.get("longname") or symbol).strip()
             exchange_raw = str(quote.get("exchangeDisp") or quote.get("exchDisp") or quote.get("exchange") or "").strip()
             haystack = f"{name} {symbol}".upper()
-            is_commodity = (
-                quote_type in {"COMMODITY"}
-                or (quote_type in {"FUTURE", "FUTURES"} and any(term in haystack for term in commodity_terms))
-            )
-            if is_commodity:
-                category = "Commodities"
-            elif quote_type in {"FUTURE", "FUTURES", "OPTION", "OPTIONS", "WARRANT"}:
+            if quote_type in {"FUTURE", "FUTURES", "OPTION", "OPTIONS", "WARRANT"}:
                 category = "F&O"
             elif quote_type in {"EQUITY", "ETF", "ETFS"}:
                 category = "Stocks"
@@ -6042,7 +6149,7 @@ def find_yahoo_instrument_results(query: str) -> list[dict[str, str]]:
             else:
                 continue
             seen.add(symbol)
-            exchange = "MCX" if "MCX" in exchange_raw.upper() else exchange_raw or "Yahoo Finance"
+            exchange = exchange_raw or "Yahoo Finance"
             matches.append({
                 "name": name,
                 "symbol": symbol,
@@ -6056,32 +6163,24 @@ def find_yahoo_instrument_results(query: str) -> list[dict[str, str]]:
 
 
 @st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def find_yahoo_equity_symbols(query: str) -> list[tuple[str, str]]:
-    """Search NSE-listed company equities only via Yahoo and optional symbol master."""
+    """Secondary global-search fallback when Kotak Neo has no matching cash instrument."""
     matches: list[tuple[str, str]] = []
     try:
         search_class = getattr(yf, "Search", None)
         if search_class is not None:
             response = search_class(query, max_results=30)
-            quotes = getattr(response, "quotes", []) or []
-            for quote in quotes:
+            for quote in getattr(response, "quotes", []) or []:
                 symbol = str(quote.get("symbol", "")).upper()
                 qtype = str(quote.get("quoteType", "")).upper()
-                if symbol.endswith(".NS") and qtype == "EQUITY":
+                if symbol.endswith((".NS", ".BO")) and qtype in {"EQUITY", "ETF"}:
                     name = str(quote.get("shortname") or quote.get("longname") or symbol)
                     matches.append((name, symbol))
     except Exception:
         pass
-    try:
-        for item in partner_symbol_master(query):
-            name = str(item.get("companyName") or "").strip()
-            nse_symbol = str(item.get("nseSymbol") or "").strip()
-            if name and nse_symbol:
-                symbol = nse_symbol if nse_symbol.upper().endswith(".NS") else f"{nse_symbol}.NS"
-                matches.append((f"{name} (NSE)", symbol.upper()))
-    except Exception:
-        pass
     return list(dict.fromkeys(matches))[:20]
+
 
 
 _CHART_RENDER_INDEX = 0
@@ -8556,8 +8655,6 @@ if "sv_show_home_index_editor" not in st.session_state:
 
 PAGE_TO_PRIMARY = {
     "Market Dashboard": "Markets",
-    "MCX Markets": "MCX",
-    "MCX Contract": "MCX",
     "News & Sentiment": "Stocks",
     "Explore Stocks": "Stocks",
     "Technical Analysis": "Stocks",
@@ -8574,7 +8671,6 @@ PAGE_TO_PRIMARY = {
 PRIMARY_DEFAULTS = {
     "Markets": ("Market Dashboard", "Overview"),
     "Stocks": ("Explore Stocks", None),
-    "MCX": ("MCX Markets", None),
     "Watchlist": ("Watchlist & Alerts", None),
 }
 
@@ -8661,65 +8757,44 @@ def get_kotak_neo_consumer_key() -> str:
 
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def _cached_kotak_mcx_contract_master(consumer_key: str) -> pd.DataFrame:
-    """Fetch/cache Kotak's current MCX futures master for global search and pages."""
-    if not str(consumer_key or "").strip():
-        return pd.DataFrame()
-    frame = kotak_neo_mcx.fetch_contract_master(str(consumer_key).strip())
-    return kotak_neo_mcx.contracts_for_display(frame, active_only=True)
 
 
-def _mcx_global_contract_results(query: str, limit: int = 35) -> list[dict[str, Any]]:
-    """Return searchable MCX contracts from Kotak master, even before MCX page visit."""
-    clean_query = str(query or "").strip()
-    clean_query = re.sub(r"^MCX\s*[: ]\s*", "", clean_query, flags=re.I).strip()
-    if len(clean_query) < 2:
+
+
+def find_kotak_equity_symbols(query: str, limit: int = 35) -> list[dict[str, str]]:
+    """Search the Kotak NSE/BSE cash instrument master (primary provider)."""
+    if len(str(query or "").strip()) < 2:
         return []
-    frame = pd.DataFrame()
+    key = get_kotak_neo_consumer_key()
+    if not key:
+        return []
     try:
-        consumer_key, _source = _kotak_neo_secret_lookup()
-        if consumer_key:
-            frame = _cached_kotak_mcx_contract_master(consumer_key)
-    except Exception as exc:
-        # Keep global equity/index search available if the optional MCX source
-        # is temporarily unavailable. The MCX page exposes the detailed error.
-        st.session_state["sv_global_mcx_search_error"] = f"{exc.__class__.__name__}: {exc}"
-    if frame is None or frame.empty:
-        try:
-            stored = mcx_datafeed.search_contracts(clean_query, limit=limit, active_only=True)
-            return stored if isinstance(stored, list) else []
-        except Exception:
-            return []
-    try:
-        matches = kotak_neo_mcx.search_contract_master(frame, clean_query, limit=limit, active_only=True)
+        master = _cached_kotak_equity_master(key)
+        matches = kotak_neo_equity.search_master(master, query, limit=limit)
         return matches.to_dict("records") if not matches.empty else []
     except Exception:
         return []
 
 
 def build_live_search_options(query: str) -> list[dict[str, Any]]:
+    """Global company search: local seed, Kotak primary, Yahoo secondary fallback."""
     options: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
 
     for name, symbol in COMPANY_DIRECTORY.items():
-        # The global company finder is intentionally NSE-only; do not add a
-        # duplicate .BO listing when a company also trades on BSE.
-        listing_symbol = str(symbol).upper()
-        if not listing_symbol.endswith(".NS"):
+        listing = str(symbol).upper()
+        if not listing.endswith((".NS", ".BO")):
             continue
-        key = ("company", listing_symbol)
+        exchange = "BSE" if listing.endswith(".BO") else "NSE"
+        key = ("company", listing)
         if key in seen:
             continue
         seen.add(key)
         options.append({
-            "label": f"{name} (NSE)",
-            "subtitle": f"NSE · {listing_symbol}",
-            "value": listing_symbol,
-            "symbol": listing_symbol,
-            "kind": "Company",
-            "type": "company",
-            "exchange": "NSE",
+            "label": f"{name} ({exchange})",
+            "subtitle": f"{exchange} · {listing}",
+            "value": listing, "symbol": listing, "kind": "Company",
+            "type": "company", "exchange": exchange,
         })
 
     for category, category_items in INDEX_CATALOG.items():
@@ -8731,36 +8806,71 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
             options.append({
                 "label": name.replace(" · ETF PROXY", " (ETF proxy)"),
                 "subtitle": category + (f" · {symbol}" if symbol else " · Official symbol unavailable from current provider"),
-                "value": name,
-                "symbol": symbol,
-                "kind": "Index",
-                "type": "index",
+                "value": name, "symbol": symbol, "kind": "Index", "type": "index",
             })
 
-    # Official NSE ETF universe: Yahoo often labels Indian ETF listings as EQUITY,
-    # so use the exchange's ETF master to identify and surface them distinctly.
+    # Official NSE ETF universe remains a useful local seed list.
     for etf in get_nse_etf_master():
-        symbol = str(etf.get("symbol") or "").strip().upper()
-        if not symbol:
+        base = str(etf.get("symbol") or "").strip().upper()
+        if not base:
             continue
-        listing = f"{symbol}.NS"
+        listing = f"{base}.NS"
         key = ("company", listing)
         if key in seen:
             continue
         seen.add(key)
-        name = str(etf.get("name") or "").strip()
+        name = str(etf.get("name") or "").strip() or f"{base} ETF"
         underlying = str(etf.get("underlying") or "").strip()
-        label = name if name else f"{symbol} ETF"
         options.append({
-            "label": f"{label} (ETF)",
+            "label": f"{name} (ETF)",
             "subtitle": "NSE ETF" + (f" · {underlying}" if underlying else f" · {listing}"),
-            "value": listing,
-            "symbol": listing,
-            "kind": "ETF",
-            "type": "company",
-            "exchange": "NSE",
-            "is_etf": True,
+            "value": listing, "symbol": listing, "kind": "ETF", "type": "company",
+            "exchange": "NSE", "is_etf": True,
         })
+
+    q = str(query or "").strip()
+    if len(q) >= 2:
+        kotak_matches = find_kotak_equity_symbols(q, limit=35)
+        if kotak_matches:
+            for instrument in reversed(kotak_matches):
+                symbol = str(instrument.get("canonical_symbol") or "").upper()
+                if not symbol.endswith((".NS", ".BO")):
+                    continue
+                exchange = "BSE" if symbol.endswith(".BO") else "NSE"
+                key = ("company", symbol)
+                name = str(instrument.get("company_name") or instrument.get("description") or instrument.get("trading_symbol") or symbol)
+                if key in seen:
+                    for existing in options:
+                        if existing.get("type") == "company" and str(existing.get("symbol", "")).upper() == symbol:
+                            existing["subtitle"] = f"Kotak Neo · {exchange} · {symbol}"
+                    continue
+                seen.add(key)
+                options.insert(0, {
+                    "label": f"{name} ({exchange})",
+                    "subtitle": f"Kotak Neo · {exchange} · {symbol}",
+                    "value": symbol, "symbol": symbol, "kind": "Company", "type": "company",
+                    "exchange": exchange,
+                })
+        else:
+            # Secondary provider is queried only when Kotak has no matching row.
+            try:
+                for name, symbol in reversed(find_yahoo_equity_symbols(q)):
+                    symbol = str(symbol).upper()
+                    if not symbol.endswith((".NS", ".BO")):
+                        continue
+                    exchange = "BSE" if symbol.endswith(".BO") else "NSE"
+                    key = ("company", symbol)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    options.insert(0, {
+                        "label": f"{name} ({exchange})",
+                        "subtitle": f"Yahoo Finance · secondary fallback · {exchange} · {symbol}",
+                        "value": symbol, "symbol": symbol, "kind": "Company", "type": "company",
+                        "exchange": exchange,
+                    })
+            except Exception:
+                pass
 
     topics = [
         ("Banking sector", "Sector research"), ("IT sector", "Sector research"),
@@ -8772,81 +8882,22 @@ def build_live_search_options(query: str) -> list[dict[str, Any]]:
     ]
     for label, subtitle in topics:
         options.append({"label": label, "subtitle": subtitle, "value": label, "kind": "Topic", "type": "topic"})
-
-    q = str(query or "").strip()
-    if len(q) >= 2:
-        # Enrich local instant matches with NSE-listed equity results only.
-        try:
-            for name, symbol in find_yahoo_equity_symbols(q):
-                symbol = str(symbol).upper()
-                if not symbol.endswith(".NS"):
-                    continue
-                key = ("company", symbol)
-                if key in seen:
-                    continue
-                seen.add(key)
-                options.insert(0, {
-                    "label": f"{name} (NSE)",
-                    "subtitle": f"Yahoo Finance · NSE · {symbol}",
-                    "value": symbol, "symbol": symbol, "kind": "Company", "type": "company", "exchange": "NSE",
-                })
-        except Exception:
-            pass
-
-    # Search the current Kotak Neo MCX instrument master globally. This loads
-    # the master on demand (cached for 30 minutes), so users do not have to open
-    # MCX Markets first or import a manual CSV.
-    try:
-        mcx_matches = _mcx_global_contract_results(q, limit=35) if len(q) >= 2 else []
-        for contract in mcx_matches:
-            instrument_id = str(contract.get("instrument_id") or "").strip()
-            contract_name = str(contract.get("symbol") or instrument_id).strip()
-            if not instrument_id:
-                continue
-            key = ("mcx_contract", instrument_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            expiry = str(contract.get("expiry") or "Expiry unavailable")
-            month = str(contract.get("contract_month") or "").strip()
-            commodity = str(contract.get("commodity") or "MCX")
-            product = str(contract.get("product") or "FUTCOM")
-            lot = contract.get("lot_size")
-            lot_text = f" · Lot {float(lot):g}" if lot not in (None, "") and pd.notna(lot) else ""
-            month_text = f" · {month}" if month else ""
-            options.insert(0, {
-                "label": f"{contract_name} · {expiry} (MCX)",
-                "subtitle": f"MCX · {commodity} · {product}{month_text}{lot_text}",
-                "value": f"MCX:{instrument_id}",
-                "symbol": f"MCX:{instrument_id}",
-                "instrument_id": instrument_id,
-                "broker_token": str(contract.get("broker_token") or ""),
-                "kind": "MCX Futures Contract",
-                "type": "mcx_contract",
-                "exchange": "MCX",
-            })
-    except Exception:
-        pass
     return options
 
 
+
 def route_live_search_selection(item: dict[str, Any]) -> None:
+    """Route global-search selections to index or NSE/BSE company research."""
     item_type = str(item.get("type", "")).strip().lower()
     raw_value = str(item.get("value") or item.get("symbol") or item.get("label") or "").strip()
-
-    # Resolve index names case-insensitively and accept the visible ETF-proxy label.
     resolved_index = next((name for name in INDEXES if name.casefold() == raw_value.casefold()), None)
     if resolved_index is None:
         clean_label = re.sub(r"\s*\(ETF proxy\)\s*$", "", raw_value, flags=re.I).strip()
-        resolved_index = next(
-            (name for name in INDEXES if name.replace(" · ETF PROXY", "").casefold() == clean_label.casefold()),
-            None,
-        )
+        resolved_index = next((name for name in INDEXES if name.replace(" · ETF PROXY", "").casefold() == clean_label.casefold()), None)
     if resolved_index is None:
         resolved = resolve_company_or_index(str(item.get("label") or "").strip())
         if resolved and resolved[0] == "index":
             resolved_index = resolved[1]
-
     if item_type == "index" or resolved_index:
         if resolved_index in INDEXES:
             st.session_state["sv_dashboard_index_pick"] = [resolved_index]
@@ -8857,45 +8908,23 @@ def route_live_search_selection(item: dict[str, Any]) -> None:
             st.session_state["sv_dashboard_index_search_request"] = resolved_index
             st.session_state["sv_scroll_to_searched_index"] = True
         return
-
-    if item_type == "mcx_contract" or str(item.get("exchange") or "").upper() == "MCX":
-        raw_contract = str(item.get("symbol") or item.get("value") or "").strip().upper()
-        instrument_id = str(item.get("instrument_id") or "").strip()
-        if not instrument_id and raw_contract.startswith("MCX:"):
-            instrument_id = raw_contract.split(":", 1)[1].strip()
-        if not instrument_id:
-            try:
-                normalized_contract = normalize_symbol(raw_contract)
-                instrument_id = mcx_datafeed.instrument_id_from_symbol(normalized_contract)
-            except ValueError:
-                return
-        normalized_contract = mcx_datafeed.canonical_symbol(instrument_id)
-        st.session_state["sv_global_symbol"] = normalized_contract
-        st.session_state["sv_global_exchange"] = "MCX"
-        st.session_state["sv_explore_exchange"] = "MCX"
-        st.session_state["sv_explore_last_symbol"] = normalized_contract
-        st.session_state["sv_mcx_selected_symbol"] = normalized_contract
-        st.session_state["sv_mcx_selected_id"] = instrument_id
-        st.session_state["sv_mcx_contract_detail_tab"] = "Overview"
-        st.session_state["sv_primary_tab"] = "MCX"
-        st.session_state["sv_page"] = "MCX Contract"
-        return
-
     if item_type == "company":
         symbol = str(item.get("symbol") or item.get("value") or "").upper().strip()
-        if symbol and symbol.endswith(".NS"):
+        if symbol.endswith((".NS", ".BO")):
+            exchange = "BSE" if symbol.endswith(".BO") else "NSE"
             st.session_state["sv_explore_forced_etf_symbol"] = symbol if item.get("is_etf") else ""
             st.session_state.sv_global_symbol = symbol
-            st.session_state.sv_global_exchange = "NSE"
-            st.session_state["sv_explore_exchange"] = "NSE"
+            st.session_state.sv_global_exchange = exchange
+            st.session_state["sv_explore_exchange"] = exchange
             st.session_state["sv_explore_last_symbol"] = symbol
             st.session_state.sv_page = "Explore Stocks"
+            st.session_state.sv_primary_tab = "Stocks"
         return
-
     query = str(item.get("value") or item.get("label") or "")
     st.session_state["sv_news_search_query"] = query
     st.session_state["news_query_input"] = query
     st.session_state.sv_page = "News & Sentiment"
+
 
 
 # Main-page product masthead. Keep it first in the page content, above ticker/search.
@@ -8964,7 +8993,7 @@ with control_cols[0]:
         option_symbol = str(option.get("symbol") or "").upper().strip()
         option_type = str(option.get("type") or "").lower()
         option["watchlist_bookmarkable"] = (
-            bool(option_symbol) and option_type in {"company", "index", "mcx_contract"}
+            bool(option_symbol) and option_type in {"company", "index"}
         )
         option["watchlist_saved"] = option_symbol in global_saved_symbols
 
@@ -8988,7 +9017,7 @@ with control_cols[0]:
 
             if (
                 bookmark_symbol
-                and bookmark_type in {"company", "index", "mcx_contract"}
+                and bookmark_type in {"company", "index"}
                 and not st.session_state.get("sv_watchlist_picker_pending")
                 and st.session_state.get("sv_global_search_bookmark_processed") != bookmark_event_key
             ):
@@ -9154,579 +9183,14 @@ DEFAULT_SYMBOL = st.session_state.sv_global_symbol
 # 1. MARKET DASHBOARD
 # =============================================================================
 # =============================================================================
-# KOTAK NEO MCX · READ-ONLY INSTRUMENT MASTER + QUOTE SNAPSHOTS
+# EQUITY RESEARCH ROUTES
 # =============================================================================
-def _render_kotak_neo_mcx_page() -> None:
-    """Render MCX contracts and quote snapshots using Kotak Neo market-data APIs."""
-    page_header(
-        "COMMODITY MARKETS / MCX",
-        "MCX markets",
-        "MCX futures contracts and quote snapshots from Kotak Neo. Contract discovery and quote retrieval use the read-only Consumer Key API.",
-    )
-    consumer_key, consumer_key_source = _kotak_neo_secret_lookup()
-    if not consumer_key:
-        st.error("Kotak Neo Consumer Key is not visible to the running Streamlit app.")
-        st.markdown("**Recommended: add this at the very top of Secrets, before `[auth]`:**")
-        st.code('NEO_CONSUMER_KEY = "paste_the_actual_Kotak_Consumer_Key_here"\n\n[auth]\n# keep your existing Google login settings below', language="toml")
-        st.caption(
-            "For compatibility, STOCKVISION also checks NEO_CONSUMER_KEY inside [auth], [kotak], "
-            "[kotak_neo], [broker], [api] and [api_keys]. The key value is never shown. "
-            "After saving Secrets, reboot the app."
-        )
-        return
-    st.caption(f"Kotak Neo Consumer Key detected from `{consumer_key_source}`. Secret value is hidden.")
-
-    import hashlib as _hashlib
-    key_fingerprint = _hashlib.sha256(consumer_key.encode("utf-8")).hexdigest()[:12]
-    master_state_key = f"sv_kotak_mcx_master_{key_fingerprint}"
-    quote_state_key = f"sv_kotak_mcx_quotes_{key_fingerprint}"
-    quote_time_key = f"sv_kotak_mcx_quotes_time_{key_fingerprint}"
-    quote_diag_key = f"sv_kotak_mcx_quote_diag_{key_fingerprint}"
-    error_state_key = f"sv_kotak_mcx_error_{key_fingerprint}"
-
-    top = st.columns([1, 1, 2])
-    master_refresh = top[0].button("Refresh contracts", type="secondary", key="sv_kotak_mcx_refresh_master")
-    quote_refresh = top[1].button("Refresh quotes", type="primary", key="sv_kotak_mcx_refresh_quotes")
-    top[2].caption("Read-only market data · Exchange segment: `mcx_fo` · Max 50 quote instruments per request")
-    if master_refresh:
-        try:
-            _cached_kotak_mcx_contract_master.clear()
-        except Exception:
-            pass
-        st.session_state.pop(master_state_key, None)
-        st.session_state.pop(quote_state_key, None)
-        st.session_state.pop(quote_diag_key, None)
-        st.session_state.pop(error_state_key, None)
-    if quote_refresh:
-        st.session_state.pop(quote_state_key, None)
-        st.session_state.pop(quote_diag_key, None)
-        st.session_state.pop(error_state_key, None)
-
-    contracts_frame = st.session_state.get(master_state_key)
-    if contracts_frame is None or not isinstance(contracts_frame, pd.DataFrame) or contracts_frame.empty:
-        try:
-            with st.spinner("Downloading the latest Kotak Neo MCX instrument master…"):
-                contracts_frame = _cached_kotak_mcx_contract_master(consumer_key)
-                st.session_state[master_state_key] = contracts_frame
-                st.session_state.pop(error_state_key, None)
-                kotak_neo_mcx.persist_to_stockvision(contracts_frame, [])
-        except Exception as exc:
-            st.session_state[error_state_key] = f"{exc.__class__.__name__}: {exc}"
-            contracts_frame = pd.DataFrame()
-
-    load_error = st.session_state.get(error_state_key)
-    if contracts_frame is None or contracts_frame.empty:
-        st.error("Kotak Neo MCX contract discovery failed or returned no active futures contracts.")
-        if load_error:
-            st.code(str(load_error))
-        st.info(
-            "Check that the Consumer Key is valid, the Kotak Neo Trade API is enabled, and the account has MCX market-data access. "
-            "The app downloads the MCX master automatically; no manual CSV upload is needed."
-        )
-        with st.expander("Kotak Neo integration notes"):
-            st.markdown(
-                "- `scrip_master(exchange_segment='mcx_fo')` supplies the dated contract-master CSV URL.\n"
-                "- `pSymbol` is used as the quote instrument token; `pTrdSymbol` is the readable trading symbol.\n"
-                "- Kotak's `quotes()` endpoint supports `mcx_fo` and does not require a completed TOTP/MPIN session."
-            )
-        return
-
-    contracts_frame = kotak_neo_mcx.contracts_for_display(contracts_frame, active_only=True)
-    if contracts_frame.empty:
-        st.warning("The downloaded MCX contract master has no unexpired futures contracts today.")
-        return
-
-    # A quote snapshot is refreshed on first load or by the explicit button.
-    # Avoid refetching on every Streamlit rerun (e.g. selectbox changes).
-    quotes = st.session_state.get(quote_state_key)
-    quote_diagnostics = st.session_state.get(quote_diag_key, {})
-    quote_stamp = float(st.session_state.get(quote_time_key, 0) or 0)
-    quote_is_stale = (time.time() - quote_stamp) > 20
-    if quotes is None or quote_refresh or quote_is_stale:
-        try:
-            with st.spinner("Fetching latest Kotak Neo MCX quotes…"):
-                if hasattr(kotak_neo_mcx, "fetch_quotes_with_diagnostics"):
-                    quotes, quote_diagnostics = kotak_neo_mcx.fetch_quotes_with_diagnostics(
-                        consumer_key, contracts_frame
-                    )
-                else:
-                    quotes = kotak_neo_mcx.fetch_quotes(consumer_key, contracts_frame)
-                    quote_diagnostics = {
-                        "requested_contracts": len(contracts_frame),
-                        "raw_quote_rows": len(quotes),
-                        "matched_rows": len(quotes),
-                        "normalized_quotes": len(quotes),
-                        "quotes_with_ltp": sum(1 for item in quotes if item.get("ltp") is not None),
-                        "unmatched_rows": 0,
-                        "response_shapes": ["legacy adapter"],
-                        "sample_fields": sorted(quotes[0].keys()) if quotes else [],
-                    }
-                kotak_neo_mcx.persist_to_stockvision(contracts_frame, quotes)
-                st.session_state[quote_state_key] = quotes
-                st.session_state[quote_diag_key] = quote_diagnostics
-                st.session_state[quote_time_key] = time.time()
-                st.session_state.pop(error_state_key, None)
-        except Exception as exc:
-            quotes = []
-            quote_diagnostics = {"fetch_error": f"{exc.__class__.__name__}: {exc}"}
-            st.session_state[quote_state_key] = []
-            st.session_state[quote_diag_key] = quote_diagnostics
-            st.session_state[error_state_key] = f"{exc.__class__.__name__}: {exc}"
-
-    quotes = quotes if isinstance(quotes, list) else []
-    quote_diagnostics = quote_diagnostics if isinstance(quote_diagnostics, dict) else {}
-    quote_by_id = {
-        str(row.get("instrument_id")): row
-        for row in quotes if isinstance(row, dict) and row.get("instrument_id")
-    }
-
-    def _kotak_token_key(value: Any) -> str:
-        token = str(value or "").strip()
-        if re.fullmatch(r"\d+\.0+", token):
-            token = token.split(".", 1)[0]
-        return token
-
-    quote_by_token = {
-        _kotak_token_key(row.get("broker_token")): row
-        for row in quotes if isinstance(row, dict) and row.get("broker_token")
-    }
-
-    def _quote_for_contract(contract: dict[str, Any]) -> dict[str, Any]:
-        contract_id = str(contract.get("instrument_id") or "")
-        token = _kotak_token_key(contract.get("broker_token") or contract.get("instrument_token"))
-        return quote_by_id.get(contract_id) or quote_by_token.get(token) or {}
-    counts = mcx_datafeed.data_counts()
-    last_quote_time = max((str(row.get("timestamp") or "") for row in quotes), default="") or "Not received"
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Active MCX futures", f"{len(contracts_frame):,}")
-    k2.metric("Quote snapshots", f"{len(quotes):,}")
-    k3.metric("Stored MCX quotes", f"{counts.get('quotes', 0):,}")
-    k4.metric("Provider", "Kotak Neo")
-    st.success(
-        f"Kotak Neo instrument master loaded · {len(contracts_frame):,} active futures · "
-        f"{len(quotes):,} quote snapshots received"
-    )
-    st.caption(f"Latest provider timestamp: {last_quote_time} · Quotes are REST snapshots, not a continuous WebSocket stream.")
-    if not quotes:
-        st.warning(
-            "Kotak Neo returned no usable MCX quote rows for this snapshot. "
-            "The contracts are loaded, but prices remain unavailable until the provider returns valid quote data."
-        )
-        st.caption(
-            f"Quote diagnostics · Requested: {quote_diagnostics.get('requested_contracts', len(contracts_frame))} · "
-            f"Raw rows: {quote_diagnostics.get('raw_quote_rows', '—')} · "
-            f"Matched: {quote_diagnostics.get('matched_rows', '—')} · "
-            f"Usable LTP: {quote_diagnostics.get('quotes_with_ltp', '—')}"
-        )
-    if load_error:
-        st.warning(str(load_error))
-
-    # Contract search and selector.
-    st.markdown("### Select commodity contract")
-    search_query = st.text_input(
-        "Search commodity or contract",
-        key="sv_kotak_mcx_search",
-        placeholder="Gold, Silver, Crude Oil, Natural Gas, Copper…",
-    )
-    if search_query.strip():
-        match_text = contracts_frame[["commodity", "symbol", "contract_month"]].fillna("").astype(str).agg(" ".join, axis=1)
-        visible = contracts_frame[match_text.str.contains(re.escape(search_query.strip()), case=False, na=False)].copy()
-    else:
-        visible = contracts_frame.copy()
-    if visible.empty:
-        st.warning("No active Kotak Neo MCX futures contracts match this search.")
-        return
-
-    def _contract_label(row: pd.Series) -> str:
-        expiry = row.get("expiry") or "Expiry unavailable"
-        lot = row.get("lot_size")
-        lot_text = f" · Lot {float(lot):g}" if lot is not None and pd.notna(lot) else ""
-        return f"{row.get('commodity', 'MCX')} · {row.get('symbol')} · {expiry}{lot_text}"
-
-    visible_records = visible.to_dict("records")
-    labels = {str(row["instrument_id"]): _contract_label(pd.Series(row)) for row in visible_records}
-    ids = list(labels)
-    requested = str(st.session_state.get("sv_kotak_mcx_selected_id") or "")
-    default_index = ids.index(requested) if requested in ids else 0
-    selected_id = st.selectbox(
-        "Available MCX futures",
-        ids,
-        index=default_index,
-        format_func=lambda value: labels.get(value, value),
-        key="sv_kotak_mcx_contract_picker",
-    )
-    st.session_state["sv_kotak_mcx_selected_id"] = selected_id
-    selected_contract = next((row for row in visible_records if str(row.get("instrument_id")) == str(selected_id)), {})
-    if st.button("Open contract research profile", type="primary", key="sv_kotak_mcx_open_profile"):
-        st.session_state["sv_mcx_selected_id"] = str(selected_id)
-        st.session_state["sv_mcx_selected_symbol"] = f"MCX:{selected_id}"
-        st.session_state["sv_mcx_contract_detail_tab"] = "Overview"
-        st.session_state["sv_page"] = "MCX Contract"
-        st.session_state["sv_primary_tab"] = "MCX"
-        st.rerun()
-    selected_quote = _quote_for_contract(selected_contract) or mcx_datafeed.latest_quote(selected_id) or {}
-
-    # Fetch a selected quote on demand if a large master exceeded the provider
-    # response cap, or the selected scrip had no quote in the initial batch.
-    if not selected_quote:
-        if st.button("Fetch selected contract quote", key="sv_kotak_mcx_fetch_selected"):
-            try:
-                one = kotak_neo_mcx.fetch_quotes(consumer_key, [selected_contract])
-                kotak_neo_mcx.persist_to_stockvision(contracts_frame.iloc[0:0], one)
-                if one:
-                    selected_quote = one[0]
-                    quote_by_id[str(selected_id)] = selected_quote
-                    if selected_quote.get("broker_token"):
-                        quote_by_token[_kotak_token_key(selected_quote.get("broker_token"))] = selected_quote
-                    st.session_state[quote_state_key] = list(quote_by_id.values())
-                    st.rerun()
-                else:
-                    st.warning("Kotak Neo returned no quote for this contract. It may be inactive or not entitled for the account.")
-            except Exception as exc:
-                st.error(f"Kotak Neo quote request failed: {exc}")
-
-    q1, q2, q3, q4 = st.columns(4)
-    q1.metric("Last traded price", inr(selected_quote.get("ltp")) if selected_quote.get("ltp") is not None else "—")
-    change_pct = selected_quote.get("change_pct")
-    try:
-        change_delta = f"{float(change_pct):+.2f}%" if change_pct is not None else None
-    except (TypeError, ValueError):
-        change_delta = None
-    q2.metric("Change", f"{float(selected_quote.get('change')):+,.2f}" if selected_quote.get("change") is not None else "—", change_delta)
-    q3.metric("Volume", f"{float(selected_quote.get('total_traded_qty')):,.0f}" if selected_quote.get("total_traded_qty") is not None else "—")
-    q4.metric("Open interest", f"{float(selected_quote.get('open_interest')):,.0f}" if selected_quote.get("open_interest") is not None else "—")
-    if selected_quote:
-        st.caption(f"Source: Kotak Neo · Quote time: {selected_quote.get('timestamp', 'Not supplied')} · Data type: REST snapshot")
-    else:
-        st.warning("No quote is available for the selected contract yet. Use Refresh quotes or Fetch selected contract quote.")
-
-    # Show actual stored ticks only; do not claim Kotak provides MCX historical candles.
-    history = mcx_datafeed.history(selected_id, period="5d", interval="5m")
-    if not history.empty and len(history) >= 2:
-        fig = go.Figure(data=[go.Candlestick(
-            x=history.index, open=history["Open"], high=history["High"],
-            low=history["Low"], close=history["Close"], name=str(selected_contract.get("symbol") or selected_id),
-        )])
-        fig.update_layout(
-            height=390, margin=dict(l=8, r=8, t=18, b=8),
-            paper_bgcolor=C["surface"], plot_bgcolor=C["surface"],
-            font=dict(color=C["text"]), xaxis_rangeslider_visible=False,
-        )
-        render_chart(fig, width="stretch", config={"displayModeBar": False})
-        st.caption("Chart built only from Kotak Neo quote snapshots captured by STOCKVISION on refresh; it is not broker-supplied historical candle data.")
-    else:
-        st.info(
-            "Kotak Neo's documented historical-candle API does not support the MCX (`mcx_fo`) segment. "
-            "STOCKVISION stores each quote snapshot; a chart will build from actual captured snapshots as they accumulate. "
-            "No synthetic price history is generated."
-        )
-
-    st.markdown("### MCX futures snapshot")
-    snapshot_rows = []
-    for contract in visible_records:
-        quote = _quote_for_contract(contract)
-        snapshot_rows.append({
-            "Commodity": contract.get("commodity"),
-            "Trading symbol": contract.get("symbol"),
-            "Expiry": contract.get("expiry"),
-            "LTP (₹)": quote.get("ltp"),
-            "Change %": quote.get("change_pct"),
-            "Volume": quote.get("total_traded_qty"),
-            "Open interest": quote.get("open_interest"),
-            "Lot size": contract.get("lot_size"),
-            "Tick size": contract.get("tick_size"),
-        })
-    st.dataframe(pd.DataFrame(snapshot_rows), use_container_width=True, hide_index=True)
-
-    if st.button("Add contract to watchlist", key="sv_kotak_mcx_add_watchlist"):
-        canonical = f"MCX:{selected_id}"
-        _open_watchlist_picker(canonical, str(selected_contract.get("symbol") or selected_id), source="mcx_contract")
-        st.rerun()
-
-    with st.expander("Kotak Neo MCX source and diagnostics"):
-        st.write({
-            "Provider": "Kotak Neo",
-            "Exchange segment": kotak_neo_mcx.EXCHANGE_SEGMENT,
-            "SDK requirement": "kotakneoapi==3.0.13",
-            "Instrument master URL": contracts_frame.attrs.get("master_url", "URL not retained in session state"),
-            "Master contracts": len(contracts_frame),
-            "Quote requests received": len(quotes),
-            "Quote diagnostics": quote_diagnostics,
-            "Last quote timestamp": last_quote_time,
-            "Historical candle API for mcx_fo": "Not supported by Kotak Neo documentation",
-            "Trading/order placement": "Not implemented; this integration is read-only",
-        })
-        st.caption("The Kotak Neo Consumer Key is used server-side only. No MPIN, TOTP or order-placement credential is requested by this page.")
 
 
 
 
-def _render_mcx_contract_detail_page() -> None:
-    """Render a full MCX contract profile parallel to the equity detail page."""
-    instrument_id = str(st.session_state.get("sv_mcx_selected_id") or "").strip()
-    if not instrument_id:
-        current_symbol = str(st.session_state.get("sv_mcx_selected_symbol") or st.session_state.get("sv_global_symbol") or "")
-        if mcx_datafeed.is_mcx_symbol(current_symbol):
-            instrument_id = mcx_datafeed.instrument_id_from_symbol(current_symbol)
-    if not instrument_id:
-        st.warning("Select an MCX futures contract from global search or MCX Markets.")
-        if st.button("Browse MCX markets", key="sv_mcx_profile_back_to_market"):
-            st.session_state.sv_page = "MCX Markets"
-            st.rerun()
-        return
 
-    consumer_key, key_source = _kotak_neo_secret_lookup()
-    if not consumer_key:
-        st.error("Kotak Neo Consumer Key is not configured. Contract research needs the Kotak Neo read-only market-data API.")
-        return
 
-    contract: dict[str, Any] = {}
-    try:
-        master = _cached_kotak_mcx_contract_master(consumer_key)
-        if master is not None and not master.empty and "instrument_id" in master.columns:
-            found = master.loc[master["instrument_id"].astype(str) == instrument_id]
-            if not found.empty:
-                contract = found.iloc[0].to_dict()
-    except Exception as exc:
-        st.warning(f"Kotak Neo contract master refresh unavailable: {exc.__class__.__name__}: {exc}")
-
-    if not contract:
-        try:
-            stored = mcx_datafeed.search_contracts(instrument_id, limit=5, active_only=False)
-            contract = next((row for row in stored if str(row.get("instrument_id")) == instrument_id), {})
-        except Exception:
-            contract = {}
-    if not contract:
-        st.error("This contract is not present in the latest Kotak Neo MCX instrument master.")
-        if st.button("Return to MCX markets", key="sv_mcx_profile_missing_back"):
-            st.session_state.sv_page = "MCX Markets"
-            st.rerun()
-        return
-
-    try:
-        kotak_neo_mcx.persist_to_stockvision(pd.DataFrame([contract]), [])
-    except Exception:
-        pass
-
-    # Fetch one quote for the selected contract, refreshing at most every 15s.
-    quote_state_key = f"sv_mcx_profile_quote_{instrument_id}"
-    quote_time_key = f"sv_mcx_profile_quote_time_{instrument_id}"
-    refresh_quote = st.session_state.get("sv_mcx_profile_force_refresh", False)
-    st.session_state["sv_mcx_profile_force_refresh"] = False
-    quote = st.session_state.get(quote_state_key)
-    quote_age = time.time() - float(st.session_state.get(quote_time_key, 0) or 0)
-    quote_diagnostics: dict[str, Any] = {}
-    if quote is None or quote_age > 15 or refresh_quote:
-        try:
-            rows, quote_diagnostics = kotak_neo_mcx.fetch_quotes_with_diagnostics(
-                consumer_key, pd.DataFrame([contract])
-            )
-            kotak_neo_mcx.persist_to_stockvision(pd.DataFrame(), rows)
-            quote = rows[0] if rows else (mcx_datafeed.latest_quote(instrument_id) or {})
-            st.session_state[quote_state_key] = quote
-            st.session_state[quote_time_key] = time.time()
-        except Exception as exc:
-            quote = mcx_datafeed.latest_quote(instrument_id) or {}
-            quote_diagnostics = {"error": f"{exc.__class__.__name__}: {exc}"}
-            st.session_state[quote_state_key] = quote
-            st.session_state[quote_time_key] = time.time()
-    quote = quote if isinstance(quote, dict) else {}
-
-    symbol = str(contract.get("symbol") or instrument_id)
-    commodity = str(contract.get("commodity") or "MCX")
-    commodity_display = {
-        "GOLD": "Gold", "GOLDM": "Gold Mini", "GOLDMIC": "Gold Micro",
-        "SILVER": "Silver", "SILVERM": "Silver Mini", "SILVERMIC": "Silver Micro",
-        "CRUDEOIL": "Crude Oil", "CRUDEOILM": "Crude Oil Mini",
-        "NATURALGAS": "Natural Gas", "COPPER": "Copper", "ZINC": "Zinc",
-        "LEAD": "Lead", "ALUMINIUM": "Aluminium", "NICKEL": "Nickel",
-    }.get(commodity.upper(), commodity.replace("_", " ").title())
-    product = str(contract.get("product") or "FUTCOM")
-    expiry = str(contract.get("expiry") or "Expiry unavailable")
-    month = str(contract.get("contract_month") or "")
-    title = f"{commodity_display} · {month or symbol}"
-    price = quote.get("ltp")
-    previous_close = quote.get("close")
-    change = quote.get("change")
-    change_pct = quote.get("change_pct")
-    try:
-        price_num = float(price) if price is not None else float("nan")
-    except (TypeError, ValueError):
-        price_num = float("nan")
-    try:
-        prev_num = float(previous_close) if previous_close is not None else float("nan")
-    except (TypeError, ValueError):
-        prev_num = float("nan")
-    try:
-        change_num = float(change) if change is not None else (price_num - prev_num if pd.notna(price_num) and pd.notna(prev_num) else float("nan"))
-    except (TypeError, ValueError):
-        change_num = float("nan")
-    try:
-        change_pct_num = float(change_pct) if change_pct is not None else (change_num / prev_num * 100 if pd.notna(prev_num) and prev_num else float("nan"))
-    except (TypeError, ValueError):
-        change_pct_num = float("nan")
-
-    st.markdown(
-        f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{html_escape(title)}</div>",
-        unsafe_allow_html=True,
-    )
-    price_colour = C["green"] if pd.notna(change_num) and change_num >= 0 else C["red"] if pd.notna(change_num) else C["muted"]
-    ltp_text = inr(price_num) if pd.notna(price_num) else "Quote unavailable"
-    change_text = f"{change_num:+,.2f} ({change_pct_num:+.2f}%)" if pd.notna(change_num) and pd.notna(change_pct_num) else "Change unavailable"
-    st.markdown(
-        f"<div style='display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:7px 0 14px'>"
-        f"<span style='color:{C['muted']};font-size:11px;font-weight:800'>MCX · {html_escape(symbol)}</span>"
-        f"<span style='font-size:1.55rem;font-weight:800;font-family:DM Mono,monospace'>{html_escape(ltp_text)}</span>"
-        f"<span style='color:{price_colour};font-weight:750'>{html_escape(change_text)}</span></div>",
-        unsafe_allow_html=True,
-    )
-
-    head_cols = st.columns([7, 1])
-    with head_cols[0]:
-        st.caption(f"{commodity_display} futures · {product} · Trading symbol {symbol} · Expiry {expiry}")
-    with head_cols[1]:
-        if st.button("☆", key=f"sv_mcx_contract_bookmark_{instrument_id}", help="Add this MCX contract to a watchlist"):
-            _open_watchlist_picker(f"MCX:{instrument_id}", symbol, source="mcx_contract_detail")
-            st.rerun()
-
-    tabs = ["Overview", "Chart", "Research", "Technicals", "Contract details"]
-    tab_key = "sv_mcx_contract_detail_tab"
-    active_tab = segmented_choice("Contract research sections", tabs, "Overview", tab_key)
-
-    range_map = {
-        "1D": ("1d", "5m"), "1W": ("7d", "15m"), "1M": ("1mo", "1h"),
-        "3M": ("3mo", "1d"), "6M": ("6mo", "1d"), "1Y": ("1y", "1d"),
-        "3Y": ("3y", "1wk"), "5Y": ("5y", "1wk"), "All": ("max", "1wk"),
-        "Custom Range": ("max", "1d"),
-    }
-    range_key = f"sv_mcx_contract_range_{instrument_id}"
-    selected_range = segmented_choice("Chart period", list(range_map), "5Y", range_key)
-    period, interval = range_map[selected_range]
-    custom_dates = None
-    if selected_range == "Custom Range":
-        today = datetime.now().date()
-        custom_dates = st.date_input(
-            "Custom chart range",
-            value=(today - timedelta(days=365), today),
-            key=f"sv_mcx_custom_range_{instrument_id}",
-        )
-
-    if st.button("Refresh quote", key=f"sv_mcx_contract_refresh_quote_{instrument_id}"):
-        st.session_state["sv_mcx_profile_force_refresh"] = True
-        st.rerun()
-
-    history = mcx_datafeed.history(instrument_id, period=period, interval=interval)
-    if selected_range == "Custom Range" and history is not None and not history.empty and isinstance(custom_dates, (tuple, list)) and len(custom_dates) == 2:
-        start_date, end_date = custom_dates
-        if start_date <= end_date:
-            history_index = pd.DatetimeIndex(pd.to_datetime(history.index, errors="coerce"))
-            history = history.loc[(history_index.date >= start_date) & (history_index.date <= end_date)]
-    st.markdown(
-        f"<div style='display:flex;justify-content:flex-end;margin:0 2px 5px'>"
-        f"<div style='text-align:right'><div style='font-size:9px;letter-spacing:.10em;color:{C['muted']};font-weight:800'>QUOTE SOURCE</div>"
-        f"<div style='font-size:12px;font-weight:750;color:{C['green']}'>KOTAK NEO · MCX</div></div></div>",
-        unsafe_allow_html=True,
-    )
-
-    if active_tab in {"Overview", "Chart"}:
-        if history is not None and not history.empty:
-            fig = go.Figure()
-            if len(history) >= 2 and all(col in history.columns for col in ("Open", "High", "Low", "Close")):
-                fig.add_trace(go.Candlestick(
-                    x=history.index, open=history["Open"], high=history["High"],
-                    low=history["Low"], close=history["Close"], name=symbol,
-                    increasing_line_color=C["green"], decreasing_line_color=C["red"],
-                    increasing_fillcolor=C["green"], decreasing_fillcolor=C["red"],
-                ))
-            else:
-                close_series = pd.to_numeric(history.get("Close"), errors="coerce")
-                fig.add_trace(go.Scatter(
-                    x=history.index, y=close_series, mode="lines+markers",
-                    line=dict(color=C["green"], width=2), marker=dict(size=5), name=symbol,
-                    fill="tozeroy", fillcolor="rgba(45,190,150,.12)",
-                ))
-            fig.update_layout(
-                height=390 if active_tab == "Overview" else 520,
-                margin=dict(l=8, r=8, t=12, b=8), paper_bgcolor=C["surface"],
-                plot_bgcolor=C["surface"], font=dict(color=C["text"]),
-                xaxis_rangeslider_visible=False,
-            )
-            render_chart(fig, width="stretch", config={"displayModeBar": False})
-            source_label = history.attrs.get("data_source", "Kotak Neo snapshots stored by STOCKVISION")
-            st.caption(f"History source: {source_label}. Kotak Neo's historical candle API does not currently supply MCX candles; the chart uses only snapshots captured by STOCKVISION, so its actual history begins when collection starts.")
-        else:
-            st.info(
-                "No captured MCX price history is available for this contract yet. The latest quote is shown above. "
-                "STOCKVISION will build an intraday chart as Kotak quote snapshots are captured; it does not fabricate past candles."
-            )
-
-    if active_tab in {"Overview", "Research"}:
-        st.markdown("---")
-        if active_tab == "Overview":
-            st.markdown("### Live market snapshot")
-        else:
-            st.markdown("### Contract research snapshot")
-        snap_cols = st.columns(4)
-        snap_values = [
-            ("Today's open", quote.get("open")), ("Today's high", quote.get("high")),
-            ("Today's low", quote.get("low")), ("Previous close", quote.get("close")),
-            ("Volume", quote.get("total_traded_qty")), ("Open interest", quote.get("open_interest")),
-            ("Average traded price", quote.get("atp")), ("Last traded quantity", quote.get("ltq")),
-        ]
-        for idx, (label, value) in enumerate(snap_values):
-            with snap_cols[idx % 4]:
-                st.metric(label, f"{float(value):,.2f}" if value is not None and pd.notna(pd.to_numeric(value, errors="coerce")) else "—")
-        st.markdown("### Contract specifications")
-        spec_cols = st.columns(4)
-        specs = [
-            ("Commodity", commodity), ("Trading symbol", symbol), ("Product", product),
-            ("Expiry", expiry), ("Contract month", month or "—"),
-            ("Lot size", contract.get("lot_size") or "—"),
-            ("Tick size", contract.get("tick_size") or "—"),
-            ("Quotation unit", contract.get("quotation_unit") or "—"),
-        ]
-        for idx, (label, value) in enumerate(specs):
-            with spec_cols[idx % 4]:
-                st.markdown(f"<div style='color:{C['muted']};font-size:10px;font-weight:750'>{html_escape(label.upper())}</div><div style='font-size:14px;font-weight:750;margin:3px 0 12px'>{html_escape(str(value))}</div>", unsafe_allow_html=True)
-
-    elif active_tab == "Technicals":
-        st.markdown("### Technical indicators")
-        technical_history = mcx_datafeed.history(instrument_id, period="1mo", interval="5m")
-        if technical_history is None or len(technical_history) < 20:
-            st.info("At least 20 locally captured intraday candles are needed for the initial technical snapshot. Keep STOCKVISION open during market hours so real Kotak snapshots can accumulate.")
-        else:
-            close = pd.to_numeric(technical_history["Close"], errors="coerce").dropna()
-            ret = close.pct_change()
-            delta = close.diff()
-            gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-            loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean().replace(0, np.nan)
-            rs = gain / loss
-            rsi = 100 - 100 / (1 + rs)
-            ema20 = close.ewm(span=20, adjust=False).mean().iloc[-1]
-            ema50 = close.ewm(span=50, adjust=False).mean().iloc[-1] if len(close) >= 50 else np.nan
-            macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
-            cols = st.columns(4)
-            cols[0].metric("RSI (14)", f"{rsi.iloc[-1]:.1f}" if pd.notna(rsi.iloc[-1]) else "—")
-            cols[1].metric("EMA (20)", inr(float(ema20)))
-            cols[2].metric("EMA (50)", inr(float(ema50)) if pd.notna(ema50) else "Insufficient data")
-            cols[3].metric("MACD", f"{macd.iloc[-1]:.3f}" if pd.notna(macd.iloc[-1]) else "—")
-            st.caption(f"Calculated from {len(technical_history):,} stored Kotak quote-derived candles; not from broker historical-candle API.")
-
-    elif active_tab == "Contract details":
-        st.markdown("### Exchange contract details")
-        st.json({
-            "Provider": "Kotak Neo", "Exchange segment": kotak_neo_mcx.EXCHANGE_SEGMENT,
-            "Instrument ID": instrument_id, "Broker token": contract.get("broker_token"),
-            "Trading symbol": symbol, "Commodity": commodity, "Product": product,
-            "Contract month": month, "Expiry": expiry,
-            "Lot size": contract.get("lot_size"), "Tick size": contract.get("tick_size"),
-            "Quotation unit": contract.get("quotation_unit"),
-        })
-
-    if quote_diagnostics and (quote_diagnostics.get("error") or not quote.get("ltp")):
-        with st.expander("Kotak quote diagnostics"):
-            st.write(quote_diagnostics)
 
 
 
@@ -10222,15 +9686,6 @@ if page == "Market Dashboard":
 
 
 # =============================================================================
-# MCX MARKETS · KOTAK NEO ONLY
-# =============================================================================
-elif page == "MCX Markets":
-    _render_kotak_neo_mcx_page()
-elif page == "MCX Contract":
-    _render_mcx_contract_detail_page()
-
-
-# =============================================================================
 # 2. EXPLORE STOCKS
 # =============================================================================
 elif page == "Explore Stocks":
@@ -10259,14 +9714,18 @@ elif page == "Explore Stocks":
             company_name = info.get("longName") or info.get("shortName") or base_symbol
             # No empty back-button/logo placeholder beside the company name.
             st.markdown(f"<div style='font-size:1.35rem;font-weight:850;letter-spacing:-.03em'>{company_name}</div>", unsafe_allow_html=True)
-        selected_exchange = "NSE"
-        st.session_state.sv_explore_exchange = "NSE"
-        exchange_symbol = f"{base_symbol}.NS"
+        selected_exchange = "BSE" if raw_symbol.endswith(".BO") else "NSE"
+        st.session_state.sv_explore_exchange = selected_exchange
+        exchange_symbol = raw_symbol
         info = get_company_info(exchange_symbol) or info
         ticker_obj = yf.Ticker(exchange_symbol)
         header_frame = get_history(exchange_symbol, "5d")
-        header_price = float(header_frame.Close.iloc[-1]) if not header_frame.empty else safe_num(info.get("regularMarketPrice"))
-        header_prev = float(header_frame.Close.iloc[-2]) if len(header_frame) > 1 else safe_num(info.get("regularMarketPreviousClose"))
+        _live_market_quote = get_market_quote(exchange_symbol)
+        _live_ltp = safe_num(_live_market_quote.get("ltp")) if _live_market_quote else np.nan
+        header_price = _live_ltp if np.isfinite(_live_ltp) else (float(header_frame.Close.iloc[-1]) if not header_frame.empty else safe_num(info.get("regularMarketPrice")))
+        header_prev = safe_num(_live_market_quote.get("close")) if _live_market_quote else np.nan
+        if not np.isfinite(header_prev):
+            header_prev = float(header_frame.Close.iloc[-2]) if len(header_frame) > 1 else safe_num(info.get("regularMarketPreviousClose"))
         header_change = (header_price / header_prev - 1) if np.isfinite(header_price) and np.isfinite(header_prev) and header_prev else np.nan
         header_symbol_saved = exchange_symbol.upper() in db_get_all_saved_watch_symbols()
         with header_right:
@@ -10287,6 +9746,12 @@ elif page == "Explore Stocks":
             f"<span style='color:{price_color};font-weight:750'>{pct(header_change)}</span></div>",
             unsafe_allow_html=True,
         )
+        _visible_price_source = (
+            str((_live_market_quote or {}).get("data_source") or "").strip()
+            or str((header_frame.attrs or {}).get("data_source") or "").strip()
+            or str(info.get("_market_data_provider") or "Provider unavailable").strip()
+        )
+        st.caption(f"Market data source: {_visible_price_source}")
 
         # Streamlit widget state must be changed in a callback (before the next
         # script run), never after the radio widget with this key is instantiated.
@@ -11903,25 +11368,15 @@ elif page == "Watchlist & Alerts":
             raw_symbol = str(symbol or "").strip().upper()
             if not raw_symbol:
                 return
-            if mcx_datafeed.is_mcx_symbol(raw_symbol):
-                canonical = mcx_datafeed.canonical_symbol(mcx_datafeed.instrument_id_from_symbol(raw_symbol))
-                st.session_state.sv_global_symbol = canonical
-                st.session_state.sv_global_exchange = "MCX"
-                st.session_state["sv_explore_exchange"] = "MCX"
-                st.session_state["sv_mcx_selected_symbol"] = canonical
-                st.session_state["sv_mcx_selected_id"] = mcx_datafeed.instrument_id_from_symbol(canonical)
-                st.session_state["sv_mcx_contract_detail_tab"] = "Overview"
-                st.session_state.sv_page = "MCX Contract"
-                st.session_state.sv_primary_tab = "MCX"
-                st.rerun()
+            try:
+                canonical_symbol = normalize_symbol(raw_symbol)
+            except ValueError:
                 return
-            # Preserve the canonical NSE suffix for the existing equity research route.
-            canonical_symbol = raw_symbol if raw_symbol.endswith(".NS") else raw_symbol
-            base_symbol = canonical_symbol[:-3] if canonical_symbol.endswith(".NS") else canonical_symbol
-            st.session_state.sv_global_symbol = base_symbol
-            st.session_state.sv_global_exchange = "NSE"
-            st.session_state["sv_explore_exchange"] = "NSE"
-            st.session_state["sv_explore_last_symbol"] = f"{base_symbol}.NS"
+            exchange = "BSE" if canonical_symbol.endswith(".BO") else "NSE"
+            st.session_state.sv_global_symbol = canonical_symbol
+            st.session_state.sv_global_exchange = exchange
+            st.session_state["sv_explore_exchange"] = exchange
+            st.session_state["sv_explore_last_symbol"] = canonical_symbol
             st.session_state["sv_explore_forced_etf_symbol"] = ""
             st.session_state["sv_stock_detail_tab"] = "Overview"
             st.session_state.sv_page = "Explore Stocks"
@@ -11956,7 +11411,7 @@ elif page == "Watchlist & Alerts":
             )
             clean = re.sub(r"\s+", " ", clean).strip(" -|")
             if not clean:
-                clean = re.sub(r"\.(NS|BO|MCX)$", "", symbol, flags=re.I)
+                clean = re.sub(r"\.(NS|BO)$", "", symbol, flags=re.I)
             return clean or symbol, badges
 
         def _watch_quote_rows(rows: list[dict[str, Any]]) -> None:
@@ -12133,7 +11588,7 @@ elif page == "Watchlist & Alerts":
                 symbol = str(item.symbol)
                 instrument, badges = _watch_contract_parts(str(item.label or symbol), symbol)
                 contract = "   ".join(badges)
-                exchange = "MCX" if mcx_datafeed.is_mcx_symbol(symbol) or "FUT" in badges else ("BSE" if symbol.upper().endswith(".BO") else "NSE")
+                exchange = "BSE" if symbol.upper().endswith(".BO") else "NSE"
                 display = f"{instrument}   {contract}\n{exchange}".strip()
                 if any(existing["display"] == display for existing in edit_items):
                     display = f"{display} · {symbol}"
@@ -12263,7 +11718,7 @@ elif page == "Watchlist & Alerts":
                 for option in watch_search_options:
                     option_symbol = str(option.get("symbol") or "").upper().strip()
                     option_type = str(option.get("type") or "").lower()
-                    option["watchlist_bookmarkable"] = bool(option_symbol) and option_type in {"company", "index", "mcx_contract"}
+                    option["watchlist_bookmarkable"] = bool(option_symbol) and option_type in {"company", "index"}
                     option["watchlist_saved"] = option_symbol in saved_symbols_for_search
 
                 watch_search_event = sv_live_search_component(
@@ -12292,7 +11747,7 @@ elif page == "Watchlist & Alerts":
                         event_key = (event_id, bookmark_symbol)
                         if (
                             bookmark_symbol
-                            and bookmark_type in {"company", "index", "mcx_contract"}
+                            and bookmark_type in {"company", "index"}
                             and not st.session_state.get("sv_watchlist_picker_pending")
                             and st.session_state.get("sv_watch_live_search_processed") != event_key
                         ):
@@ -12381,7 +11836,7 @@ elif page == "Watchlist & Alerts":
                 @st.dialog(" ", width="large")
                 def _watchlist_filters_dialog():
                     current_exchanges = st.session_state.get(
-                        "sv_watch_exchange_filter", ["NSE", "BSE", "MCX"]
+                        "sv_watch_exchange_filter", ["NSE", "BSE"]
                     )
                     current_sort = st.session_state.get("sv_watch_sort_by", "Default")
                     current_direction = st.session_state.get(
@@ -12409,16 +11864,16 @@ elif page == "Watchlist & Alerts":
                                 st.rerun()
                             elif action == "clear":
                                 st.session_state["sv_watch_exchange_filter"] = [
-                                    "NSE", "BSE", "MCX"
+                                    "NSE", "BSE"
                                 ]
                                 st.session_state["sv_watch_sort_by"] = "Default"
                                 st.session_state["sv_watch_sort_direction"] = "Saved order"
                                 st.rerun()
                             elif action == "update":
-                                allowed_exchanges = {"NSE", "BSE", "MCX"}
+                                allowed_exchanges = {"NSE", "BSE"}
                                 incoming_exchanges = filter_event.get("exchanges", [])
                                 st.session_state["sv_watch_exchange_filter"] = [
-                                    name for name in ["NSE", "BSE", "MCX"]
+                                    name for name in ["NSE", "BSE"]
                                     if name in incoming_exchanges and name in allowed_exchanges
                                 ]
 
@@ -12449,33 +11904,23 @@ elif page == "Watchlist & Alerts":
             watch = db_get_watchlist(selected_name)
             stock_rows: list[dict[str, Any]] = []
             progress = st.progress(0.0) if not watch.empty else None
-            selected_exchanges = st.session_state.get("sv_watch_exchange_filter", ["NSE", "BSE", "MCX"])
+            selected_exchanges = st.session_state.get("sv_watch_exchange_filter", ["NSE", "BSE"])
             for idx, item in watch.iterrows():
                 symbol = str(item.symbol)
                 label = str(item.label or symbol)
                 instrument, badges = _watch_contract_parts(label, symbol)
+                try:
+                    symbol = normalize_symbol(symbol)
+                except ValueError:
+                    # Ignore legacy unsupported watchlist entries.
+                    continue
                 upper_symbol = symbol.upper()
-                is_mcx = (
-                    upper_symbol.startswith("MCX:")
-                    or upper_symbol.endswith(".MCX")
-                    or upper_symbol.endswith("=F")
-                    or ".MCX." in upper_symbol
-                    or "FUT" in upper_symbol
-                    or "FUT" in label.upper()
-                )
-                exchange = "MCX" if is_mcx else "BSE" if upper_symbol.endswith(".BO") else "NSE"
+                exchange = "BSE" if upper_symbol.endswith(".BO") else "NSE"
                 if exchange not in selected_exchanges:
                     continue
-
-                if is_mcx:
-                    instrument_id = mcx_datafeed.instrument_id_from_symbol(symbol)
-                    mcx_quote = mcx_datafeed.latest_quote(instrument_id) or {}
-                    last = float(mcx_quote.get("ltp")) if mcx_quote.get("ltp") is not None else np.nan
-                    previous = float(mcx_quote.get("close")) if mcx_quote.get("close") is not None else np.nan
-                else:
-                    history = get_history(symbol, "5d")
-                    last = float(history.Close.iloc[-1]) if not history.empty else np.nan
-                    previous = float(history.Close.iloc[-2]) if len(history) > 1 else np.nan
+                history = get_history(symbol, "5d")
+                last = float(history.Close.iloc[-1]) if not history.empty else np.nan
+                previous = float(history.Close.iloc[-2]) if len(history) > 1 else np.nan
                 delta = last - previous if np.isfinite(last) and np.isfinite(previous) else np.nan
                 change = last / previous - 1 if np.isfinite(last) and np.isfinite(previous) and previous else np.nan
                 stock_rows.append({
@@ -12641,21 +12086,26 @@ elif page == "Settings":
     st.markdown("---")
     st.markdown("### Market data providers")
     st.write(
-        "Yahoo Finance through yfinance is an unofficial access route. Quotes and fundamentals may be delayed, incomplete, rate-limited or unavailable. It is not represented as a guaranteed live NSE/BSE feed. Intraday history may be limited."
+        "Kotak Neo is the primary read-only NSE/BSE market-data source for quotes and supported historical candles. Yahoo Finance is a secondary fallback when Kotak has no matching instrument or data range, and a supplemental source for company fundamentals / bulk historical heatmaps. Yahoo fallback data may be delayed or incomplete."
     )
-    st.markdown("#### MCX market data provider")
-    mcx_store_counts = mcx_datafeed.data_counts()
-    if get_kotak_neo_consumer_key():
-        st.success("Kotak Neo Consumer Key is configured. Kotak Neo is the only active MCX market-data provider.")
-        st.caption("The MCX page downloads the Kotak mcx_fo instrument master and requests read-only quote snapshots. Kotak's documented MCX historical-candle endpoint is unavailable; STOCKVISION stores the actual quote snapshots it captures.")
+    st.markdown("#### Market-data provider priority")
+    _kotak_key_for_status, _kotak_key_source = _kotak_neo_secret_lookup()
+    if _kotak_key_for_status:
+        st.success(f"Kotak Neo is configured as the primary NSE/BSE market-data provider ({_kotak_key_source}).")
+        try:
+            _provider_master = _cached_kotak_equity_master(_kotak_key_for_status)
+            _provider_summary = kotak_neo_equity.status_summary(_provider_master, True)
+            st.caption(
+                f"Kotak instrument master · {_provider_summary.get('nse_instruments', 0):,} NSE instruments · "
+                f"{_provider_summary.get('bse_instruments', 0):,} BSE instruments."
+            )
+            for _provider_warning in _provider_master.attrs.get("provider_warnings", []):
+                st.warning(_provider_warning)
+        except Exception as _provider_error:
+            st.warning(f"Kotak Neo primary provider is configured, but its instrument master could not be loaded: {_provider_error}")
     else:
-        st.warning("Kotak Neo Consumer Key is not configured. Add NEO_CONSUMER_KEY at the root level of Streamlit Secrets to enable MCX contract discovery and quote snapshots.")
-    st.caption(
-        f"Provider-neutral local MCX store · {mcx_store_counts.get('contracts', 0):,} contracts · "
-        f"{mcx_store_counts.get('quotes', 0):,} quote snapshots · {mcx_store_counts.get('candles', 0):,} stored candles. "
-        "The storage module is not a separate market-data provider."
-    )
-    st.caption("MCX data is separate from Yahoo equity data. The app uses read-only Kotak market-data requests; broker order placement is not enabled.")
+        st.warning("Kotak Neo Consumer Key is not configured. Add NEO_CONSUMER_KEY to Streamlit Secrets to enable primary market data.")
+    st.caption("Yahoo Finance is retained only as a secondary fallback for unsupported symbols, unavailable Kotak history, and supplemental company fundamentals. Broker order placement is disabled.")
     if get_partner_api_key():
         st.success("Authenticated India-market data integration is connected. Provider-backed datasets are shown only where verified records are returned.")
     else:
@@ -12674,10 +12124,10 @@ elif page == "Settings":
                 "observations": int(len(frame)),
                 "latest_observation": str(frame.index[-1]) if not frame.empty else None,
             }
-        diagnostics["Kotak Neo MCX"] = {
+        diagnostics["Kotak Neo primary provider"] = {
             "consumer_key_configured": bool(get_kotak_neo_consumer_key()),
-            **mcx_datafeed.data_counts(),
-            "provider": "Kotak Neo read-only quote snapshots",
+            "primary_segments": list(kotak_neo_equity.CASH_SEGMENTS),
+            "fallback_provider": "Yahoo Finance",
         }
         st.json(diagnostics)
 
@@ -12690,7 +12140,7 @@ elif page == "Settings":
     st.markdown("---")
     st.markdown("### Broker integration and credentials")
     st.write(
-        "Kotak Neo is currently connected for read-only MCX instrument discovery and quote snapshots. Order placement is not enabled. Never commit API keys, MPINs, TOTP seeds or other private brokerage credentials to GitHub or expose them in the browser."
+        "Kotak Neo is the primary read-only NSE/BSE market-data provider. Yahoo Finance is a secondary fallback and supplemental fundamentals source. Order placement is not enabled. Never commit API keys, MPINs, TOTP seeds or other private brokerage credentials to GitHub or expose them in the browser."
     )
 
     st.markdown("---")
@@ -12722,7 +12172,6 @@ _active_bottom_name = str(st.session_state.get("sv_primary_tab", "Markets"))
 _bottom_options = [
     {"value": "Markets", "label": "Markets"},
     {"value": "Stocks", "label": "Stocks"},
-    {"value": "MCX", "label": "MCX"},
     {"value": "Watchlist", "label": "Watchlist"},
 ]
 with st.container(key="sv_bottom_navigation"):
@@ -12737,7 +12186,7 @@ if isinstance(_bottom_result, dict):
     if _bottom_event_id and st.session_state.get("sv_bottom_nav_last_event") != _bottom_event_id:
         st.session_state["sv_bottom_nav_last_event"] = _bottom_event_id
         _bottom_requested = str(_bottom_result.get("selected") or "")
-        if _bottom_requested in {"Markets", "Stocks", "MCX", "Watchlist"} and _bottom_requested != _active_bottom_name:
+        if _bottom_requested in {"Markets", "Stocks", "Watchlist"} and _bottom_requested != _active_bottom_name:
             _set_primary_tab(_bottom_requested)
             st.rerun()
 
