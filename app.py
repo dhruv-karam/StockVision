@@ -2309,8 +2309,8 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
 .sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
 
-/* Fair-entry card: fixed desktop footprint, left-aligned below the research stack. */
-.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:340px!important;max-width:calc(100vw - 40px)!important;min-width:0!important;margin:14px 0 16px!important;padding:0!important;}}
+/* Fair-entry card: fixed desktop footprint in the right column, aligned to its left edge. */
+.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:340px!important;max-width:100%!important;min-width:0!important;margin:28px 0 16px!important;padding:0!important;}}
 .sv-fair-entry-card {{position:relative!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:flex-start!important;gap:0!important;box-sizing:border-box!important;width:340px!important;max-width:100%!important;min-width:0!important;height:158px!important;min-height:158px!important;padding:14px 16px!important;border:1px solid rgba(137,164,188,.24)!important;border-left:3px solid #d7b86b!important;border-radius:13px!important;background:radial-gradient(circle at 100% 0%,rgba(215,184,107,.10),transparent 42%),linear-gradient(150deg,#1a2d3e 0%,#112331 100%)!important;box-shadow:0 8px 24px rgba(0,0,0,.18)!important;overflow:hidden!important;}}
 .sv-fair-entry-eyebrow {{display:flex!important;align-items:center!important;gap:7px!important;color:#d9c58f!important;font-size:9px!important;font-weight:900!important;letter-spacing:1.15px!important;line-height:1.2!important;}}
 .sv-fair-entry-eyebrow:before {{content:''!important;display:inline-block!important;width:6px!important;height:6px!important;border-radius:50%!important;background:#d7b86b!important;box-shadow:0 0 9px rgba(215,184,107,.6)!important;}}
@@ -8557,7 +8557,7 @@ def calculate_fair_entry_details(recommendation: dict[str, Any]) -> dict[str, An
 
 
 def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
-    """Render a fixed-size 12-month-max fair-entry card below the research/risk stack."""
+    """Render a fixed-size fair-entry card in the right-hand recommendation column."""
     details = calculate_fair_entry_details(recommendation)
     fair_entry = safe_num(details.get("fair_entry_price"))
     spot = safe_num(recommendation.get("spot")) if isinstance(recommendation, dict) else np.nan
@@ -13833,12 +13833,18 @@ elif page == "Explore Stocks":
             # Research combines the recommendation, forecasting and risk modules inline.
             research_history = get_history(exchange_symbol, "5y")
             if not research_history.empty:
-                # Keep the recommendation and risk cards in one left-aligned stack.
-                # The fixed-size valuation card follows underneath, not in a side column.
-                research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
-                render_research_risk_card(exchange_symbol)
-                render_recommendation_price_details(research_rec)
-                render_fair_entry_price_card(research_rec)
+                # Keep Research + Risk stacked in the left column and place the
+                # fixed-size valuation card to their right, aligned to the left edge
+                # of its own column. The columns collapse naturally on narrow screens.
+                recommendation_col, valuation_col = st.columns([560, 340], gap="large")
+                with recommendation_col:
+                    research_rec = show_recommendation_panel(
+                        research_history, "Our recommendation", exchange_symbol
+                    )
+                    render_research_risk_card(exchange_symbol)
+                    render_recommendation_price_details(research_rec)
+                with valuation_col:
+                    render_fair_entry_price_card(research_rec)
 
                 # A compact downloadable summary report complements the layout's
                 # Summary report link without adding another dashboard/card section.
