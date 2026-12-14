@@ -974,10 +974,14 @@ def select_best_recommendation_forecast(
 # All risk scores are oriented in the same direction: 0 = lower risk, 100 =
 # higher risk. The 0-10 card displays one decimal; the companion 0-100 score
 # is rounded to the nearest 10 points.
-RISK_MODEL_VERSION = "1.1.0"
+RISK_MODEL_VERSION = "1.2.0"
 RISK_MIN_COVERAGE = 0.70
 
-RISK_METRIC_WEIGHTS: dict[str, float] = {
+# Auditor & Governance has been removed from the risk model. The remaining
+# original weights total 95 points; rescale them proportionally to 100 so the
+# displayed weights remain intuitive. Uniform scaling does not change the
+# weighted risk score or coverage ratio.
+_RISK_METRIC_BASE_WEIGHTS: dict[str, float] = {
     "debt_to_equity": 8.0,
     "interest_coverage": 7.0,
     "current_ratio": 5.0,
@@ -992,7 +996,11 @@ RISK_METRIC_WEIGHTS: dict[str, float] = {
     "beta": 7.5,
     "max_drawdown": 7.5,
     "promoter_pledging_pct": 10.0,
-    "auditor_governance": 5.0,
+}
+_RISK_WEIGHT_SCALE = 100.0 / sum(_RISK_METRIC_BASE_WEIGHTS.values())
+RISK_METRIC_WEIGHTS: dict[str, float] = {
+    metric: weight * _RISK_WEIGHT_SCALE
+    for metric, weight in _RISK_METRIC_BASE_WEIGHTS.items()
 }
 
 RISK_METRIC_CATEGORIES: dict[str, str] = {
@@ -1010,7 +1018,6 @@ RISK_METRIC_CATEGORIES: dict[str, str] = {
     "beta": "Market risk",
     "max_drawdown": "Market risk",
     "promoter_pledging_pct": "Ownership risk",
-    "auditor_governance": "Governance",
 }
 
 RISK_METRIC_LABELS: dict[str, str] = {
@@ -1028,7 +1035,6 @@ RISK_METRIC_LABELS: dict[str, str] = {
     "beta": "Beta",
     "max_drawdown": "Maximum Drawdown",
     "promoter_pledging_pct": "Promoter Pledging",
-    "auditor_governance": "Auditor & Governance",
 }
 
 _FINANCIAL_SECTOR_TERMS = (
@@ -1126,42 +1132,6 @@ def _derive_beta(
     return beta if np.isfinite(beta) else np.nan
 
 
-def _governance_risk(data: Mapping[str, Any]) -> float:
-    direct = _lookup_risk_value(
-        data,
-        ("auditor_governance_risk_0_100", "auditor_governance_risk", "governance_risk_0_100"),
-    )
-    if direct is not None:
-        number = safe_num(direct)
-        if np.isfinite(number) and 0 <= number <= 100:
-            return float(number)
-        return np.nan
-
-    review_completed = _lookup_risk_value(
-        data, ("governance_review_completed", "auditor_review_completed")
-    )
-    review_completed = str(review_completed).strip().lower() in {"true", "1", "yes", "y"}
-    if not review_completed:
-        return np.nan
-
-    flags = [
-        (("auditor_resigned", "auditor_resignation"), 30.0),
-        (("qualified_audit_opinion", "auditor_qualified_opinion"), 35.0),
-        (("internal_control_weakness", "material_weakness_in_controls"), 25.0),
-        (("related_party_red_flags", "related_party_concerns"), 20.0),
-        (("regulatory_or_fraud_action", "regulatory_action", "fraud_investigation"), 35.0),
-    ]
-    score = 5.0  # baseline review risk; absence of flags is not zero risk
-    for aliases, penalty in flags:
-        value = _lookup_risk_value(data, aliases)
-        if str(value).strip().lower() in {"true", "1", "yes", "y"}:
-            score += penalty
-    count = safe_num(_lookup_risk_value(data, ("governance_red_flags_count",)))
-    if np.isfinite(count) and count > 0:
-        score += min(count, 5.0) * 10.0
-    return float(min(100.0, score))
-
-
 def _metric_risk_score(metric: str, value: Any, data: Mapping[str, Any]) -> float:
     number = safe_num(value)
     if not np.isfinite(number):
@@ -1230,9 +1200,6 @@ def _metric_risk_score(metric: str, value: Any, data: Mapping[str, Any]) -> floa
             return np.nan
         return _risk_interpolate(fraction, [(0, 5), (0.01, 15), (0.05, 30), (0.1, 45), (0.2, 65), (0.3, 80), (0.5, 95), (0.75, 100), (1, 100)])
 
-    if metric == "auditor_governance":
-        return number if 0 <= number <= 100 else np.nan
-
     return np.nan
 
 
@@ -1262,7 +1229,7 @@ def calculate_stock_risk(
     Parameters
     ----------
     fundamentals:
-        Mapping containing the 15 risk inputs. Growth, ROE, ROCE, EBITDA margin,
+        Mapping containing the 14 risk inputs. Growth, ROE, ROCE, EBITDA margin,
         drawdown and promoter pledge accept either decimal fractions (0.12 =
         12%) or percentage numbers (12 = 12%). Operating/free cash flow should
         be absolute amounts; optional *_margin values make those two scores
@@ -1334,8 +1301,6 @@ def calculate_stock_risk(
         metric_values["beta"] = derived_beta
     elif not np.isfinite(safe_num(metric_values["beta"])):
         metric_values["beta"] = None
-    governance_score = _governance_risk(data)
-    metric_values["auditor_governance"] = governance_score if np.isfinite(governance_score) else None
 
     metric_scores: dict[str, dict[str, Any]] = {}
     available_weight = 0.0
