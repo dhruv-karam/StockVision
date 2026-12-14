@@ -478,7 +478,7 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.44.1"
+APP_VERSION = "4.44.2"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 
@@ -5820,7 +5820,6 @@ def partner_fundamentals(symbol: str) -> dict[str, Any]:
         "ebitdaMargins": ("ebitdaMargins", "ebitdaMargin", "ebitda_margin"),
         "earningsGrowth": ("earningsGrowth", "epsGrowth", "eps_growth"),
         "promoterPledgingPct": ("promoterPledgingPct", "promoter_pledging_pct", "promoterPledgedHoldingPercent", "pledgedPromoterHoldingPercent"),
-        "auditorGovernanceRisk": ("auditorGovernanceRisk", "auditor_governance_risk_0_100", "governanceRisk"),
     }
     for target, candidates in risk_field_map.items():
         for candidate in candidates:
@@ -10192,11 +10191,11 @@ def build_stock_risk_fundamentals(
     statements: dict[str, pd.DataFrame],
     market_price: float | None = None,
 ) -> dict[str, Any]:
-    """Map Yahoo/partner company information and annual statements to the 15 risk inputs.
+    """Map free-source company information and annual statements to the 14 risk inputs.
 
     Financial statement ratios are preferred where the underlying line items are
     available. Missing provider data remains missing; this function never treats
-    an unavailable value as zero or as a positive governance finding.
+    an unavailable value as zero.
     """
     info = info if isinstance(info, dict) else {}
     statements = statements if isinstance(statements, dict) else {}
@@ -10376,10 +10375,6 @@ def build_stock_risk_fundamentals(
             result["operating_cash_flow_margin"] = operating_cash_flow / revenue
         if np.isfinite(free_cash_flow):
             result["free_cash_flow_margin"] = free_cash_flow / revenue
-    # Carry a provider-supplied direct governance score only when explicitly present.
-    governance_direct = _risk_first_info_value(info, "auditorGovernanceRisk", "auditor_governance_risk_0_100")
-    if np.isfinite(governance_direct) and 0 <= governance_direct <= 100:
-        result["auditor_governance_risk_0_100"] = governance_direct
     return result
 
 
@@ -10422,73 +10417,6 @@ def _risk_price_as_of(frame: pd.DataFrame | None, period_end: pd.Timestamp) -> p
         return data
     except Exception:
         return pd.DataFrame()
-
-
-def _risk_governance_signals(symbol: str) -> tuple[float | None, dict[str, Any]]:
-    """Score only explicit adverse NSE announcements; silence is not a clean audit."""
-    raw = str(symbol or "").strip().upper()
-    nse_symbol = raw.removesuffix(".NS").removesuffix(".BO")
-    if raw.endswith(".BO"):
-        identity = _get_secondary_company_fundamentals(raw) or {}
-        crosswalk = resolve_nse_security_for_stock(raw, identity)
-        nse_symbol = str(crosswalk.get("symbol") or "").strip().upper()
-    if not nse_symbol:
-        return None, {"status": "unavailable", "reason": "No verified NSE symbol cross-reference."}
-    try:
-        rows, status = fetch_nse_company_announcements(nse_symbol, years=2)
-    except Exception as exc:
-        return None, {"status": "unavailable", "reason": type(exc).__name__}
-    flags = {
-        "auditor_resigned": False,
-        "qualified_audit_opinion": False,
-        "internal_control_weakness": False,
-        "related_party_red_flags": False,
-        "regulatory_or_fraud_action": False,
-    }
-    evidence: list[dict[str, str]] = []
-    patterns = {
-        "auditor_resigned": re.compile(r"(resignation|resigned).{0,80}(statutory )?auditor|auditor.{0,80}(resignation|resigned)", re.I),
-        "qualified_audit_opinion": re.compile(r"qualified opinion|adverse opinion|disclaimer of opinion|modified audit opinion", re.I),
-        "internal_control_weakness": re.compile(r"material weakness.{0,80}internal financial control|adverse opinion.{0,80}internal financial control", re.I),
-        "related_party_red_flags": re.compile(r"non.?compliance.{0,80}related party|related party.{0,80}(violation|non.?compliance|not at arm.?s length)", re.I),
-        "regulatory_or_fraud_action": re.compile(r"fraud investigation|forensic audit|fraud detected|sebi.{0,80}(penalty|order|adjudication)|regulatory penalty", re.I),
-    }
-    for row in rows:
-        text_value = f"{row.get('subject', '')} {row.get('details', '')}"
-        matched = [name for name, pattern in patterns.items() if pattern.search(text_value)]
-        if not matched:
-            continue
-        for name in matched:
-            flags[name] = True
-        evidence.append({
-            "subject": str(row.get("subject", ""))[:240],
-            "details": str(row.get("details", ""))[:500],
-            "broadcast_date": str(row.get("broadcast_date", "")),
-            "source_url": str(row.get("attachment_url", "")),
-            "matched_flags": ",".join(matched),
-        })
-    if not any(flags.values()):
-        return None, {
-            "status": "not_scored",
-            "reason": "No explicit adverse governance announcement was detected. Absence of an announcement is not treated as evidence of clean governance.",
-            "provider_status": status,
-            "source": "NSE company announcements",
-        }
-    penalties = {
-        "auditor_resigned": 30.0,
-        "qualified_audit_opinion": 35.0,
-        "internal_control_weakness": 25.0,
-        "related_party_red_flags": 20.0,
-        "regulatory_or_fraud_action": 35.0,
-    }
-    score = min(100.0, 5.0 + sum(penalties[name] for name, active in flags.items() if active))
-    return score, {
-        "status": "scored_from_adverse_filing_signal",
-        "source": "NSE company announcements",
-        "provider_status": status,
-        "flags": flags,
-        "evidence": evidence,
-    }
 
 
 def _persist_risk_history(
@@ -10577,8 +10505,7 @@ def _persist_risk_history(
                 },
             ))
 
-        # The latest card also contains current provider quote fallbacks and any
-        # explicit adverse NSE governance signal. Upsert it last for the latest
+        # The latest card also contains current provider quote fallbacks. Upsert it last for the latest
         # reporting period; historical periods above remain strictly point-in-time.
         current_period = str(metadata.get("period_end") or "").strip()
         if current_period:
@@ -10721,7 +10648,7 @@ def render_fundamental_risk_assessment(
     show_details: bool = True,
     include_manual_verification: bool = True,
 ) -> dict[str, Any] | None:
-    """Render the risk card and/or its detailed 15-parameter evidence."""
+    """Render the risk card and/or its detailed 14-parameter evidence."""
     if not symbol:
         return None
     # The risk pipeline is free-source only: use Yahoo's public info fields as
@@ -10761,13 +10688,6 @@ def render_fundamental_risk_assessment(
     except Exception:
         pass
 
-    # Automatic governance scan only scores explicit adverse NSE filing signals.
-    # No announcement is never interpreted as proof of zero governance risk.
-    governance_score, governance_metadata = _risk_governance_signals(symbol)
-    if governance_score is not None:
-        fundamentals["auditor_governance_risk_0_100"] = governance_score
-        fundamentals["_governance_signal_source"] = governance_metadata.get("source", "NSE")
-    risk_data_metadata["governance"] = governance_metadata
     fundamentals["_risk_data_metadata"] = risk_data_metadata
     benchmark = benchmark_prices if isinstance(benchmark_prices, pd.DataFrame) else pd.DataFrame()
     try:
@@ -10829,7 +10749,7 @@ def render_fundamental_risk_assessment(
             )
 
     if show_details:
-        with st.expander("15-parameter risk breakdown", expanded=True):
+        with st.expander("14-parameter risk breakdown", expanded=True):
             metric_rows = []
             for metric, details in result.get("metric_scores", {}).items():
                 state = details.get("status", "missing_or_invalid")
@@ -11530,7 +11450,7 @@ def render_research_risk(symbol: str) -> None:
         # when the user selects a shorter historical-statistics lookback.
         risk_history = get_history(symbol, "5y")
         benchmark_history = get_history("^NSEI", "5y")
-        section("Fundamental + market risk score", "15 financial, valuation, market and governance inputs.")
+        section("Fundamental + market risk score", "14 financial, valuation, market and ownership inputs.")
         render_fundamental_risk_assessment(
             symbol,
             risk_history if not risk_history.empty else frame,
@@ -14516,7 +14436,7 @@ elif page == "Risk Analysis":
         benchmark = get_history(INDEXES[benchmark_name], period)
         risk_history = get_history(symbol, "5y")
         benchmark_risk_history = get_history(INDEXES[benchmark_name], "5y")
-        section("Fundamental + market risk score", "15 parameters · higher scores indicate higher risk.")
+        section("Fundamental + market risk score", "14 parameters · higher scores indicate higher risk.")
         render_fundamental_risk_assessment(
             symbol,
             risk_history if not risk_history.empty else frame,
