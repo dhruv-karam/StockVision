@@ -2317,12 +2317,11 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-fair-entry-eyebrow:before {{content:''!important;display:inline-block!important;width:6px!important;height:6px!important;flex:0 0 6px!important;border-radius:50%!important;background:#d7b86b!important;box-shadow:0 0 9px rgba(215,184,107,.6)!important;}}
 .sv-fair-entry-title {{color:#aebdca!important;font-size:8px!important;font-weight:800!important;letter-spacing:.075em!important;line-height:1.25!important;margin-top:10px!important;text-transform:uppercase!important;}}
 .sv-fair-entry-value {{color:#fff!important;font:900 20px/1.08 'DM Mono',monospace!important;letter-spacing:-.055em!important;white-space:nowrap!important;overflow:visible!important;margin-top:5px!important;font-variant-numeric:tabular-nums!important;}}
-.sv-fair-entry-status {{display:inline-flex!important;align-items:center!important;max-width:100%!important;box-sizing:border-box!important;padding:5px 6px!important;border-radius:8px!important;font-size:7px!important;font-weight:900!important;letter-spacing:.01em!important;line-height:1.2!important;margin-top:10px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}}
+.sv-fair-entry-status {{display:inline-flex!important;align-items:center!important;max-width:100%!important;box-sizing:border-box!important;padding:5px 7px!important;border-radius:8px!important;font-size:10px!important;font-weight:900!important;letter-spacing:.01em!important;line-height:1.2!important;margin-top:10px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}}
 .sv-fair-entry-status.good {{color:#73dfbf!important;background:rgba(51,190,150,.12)!important;border:1px solid rgba(51,190,150,.3)!important;}}
 .sv-fair-entry-status.wait {{color:#f2ca79!important;background:rgba(223,174,76,.12)!important;border:1px solid rgba(223,174,76,.3)!important;}}
 .sv-fair-entry-status.muted {{color:#bdc8d4!important;background:rgba(145,160,180,.12)!important;border:1px solid rgba(145,160,180,.22)!important;}}
-.sv-fair-entry-method {{color:#98aaba!important;font-size:8px!important;line-height:1.25!important;margin-top:auto!important;padding-top:7px!important;overflow-wrap:anywhere!important;}}
-@media (max-width:760px) {{.sv-fair-entry-shell {{width:100%!important;max-width:100%!important;min-width:0!important;margin:12px 0 14px 0!important;flex:1 1 auto!important;}}.sv-fair-entry-card {{width:100%!important;max-width:100%!important;min-width:0!important;height:158px!important;min-height:158px!important;max-height:158px!important;padding:13px 14px!important;}}.sv-fair-entry-value {{font-size:23px!important;}}.sv-fair-entry-status {{font-size:8px!important;}}}}
+@media (max-width:760px) {{.sv-fair-entry-shell {{width:100%!important;max-width:100%!important;min-width:0!important;margin:12px 0 14px 0!important;flex:1 1 auto!important;}}.sv-fair-entry-card {{width:100%!important;max-width:100%!important;min-width:0!important;height:158px!important;min-height:158px!important;max-height:158px!important;padding:13px 14px!important;}}.sv-fair-entry-value {{font-size:23px!important;}}.sv-fair-entry-status {{font-size:10px!important;}}}}
 
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
 .sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
@@ -8562,8 +8561,6 @@ def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
     details = calculate_fair_entry_details(recommendation)
     fair_entry = safe_num(details.get("fair_entry_price"))
     spot = safe_num(recommendation.get("spot")) if isinstance(recommendation, dict) else np.nan
-    months = details.get("fair_entry_horizon_months")
-
     fair_value_text = inr(fair_entry) if np.isfinite(fair_entry) else "Not available"
     status_class = "muted"
     status_text = "UNAVAILABLE"
@@ -8579,10 +8576,6 @@ def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
             status_class = "good"
             status_text = "AT FAIR ENTRY"
 
-    required_return = safe_num(details.get("fair_entry_required_return"))
-    hurdle_text = f"{required_return * 100:.0f}% hurdle" if np.isfinite(required_return) else "Hurdle unavailable"
-    horizon_text = f"{int(months)}M target · {hurdle_text}" if months else f"12M max · {hurdle_text}"
-
     st.markdown(
         "<div class='sv-fair-entry-shell'>"
         "<div class='sv-fair-entry-card'>"
@@ -8590,7 +8583,6 @@ def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
         "<div class='sv-fair-entry-title'>FAIR ENTRY PRICE</div>"
         f"<div class='sv-fair-entry-value'>{html_escape(fair_value_text, quote=True)}</div>"
         f"<div class='sv-fair-entry-status {status_class}'>{html_escape(status_text, quote=True)}</div>"
-        f"<div class='sv-fair-entry-method'>{html_escape(horizon_text, quote=True)}</div>"
         "</div></div>",
         unsafe_allow_html=True,
     )
@@ -10898,14 +10890,6 @@ def render_fundamental_risk_assessment(
         # avoids iframe clipping / oversized background hosts.
         risk_card = ml_model.render_risk_card_markup(result, stock_name=company_name, ticker=symbol)
         st.markdown(risk_card, unsafe_allow_html=True)
-        st.caption(
-            f"Risk v{result.get('model_version', '—')} · "
-            f"{result.get('metrics_available', 0)}/{result.get('metrics_expected', 0)} inputs · "
-            f"{result.get('coverage_pct', 0):.1f}% coverage · Higher score = higher risk."
-        )
-        statement_completeness = risk_data_metadata.get("statement_completeness", {})
-        if statement_completeness and not statement_completeness.get("cash_flow", True):
-            st.caption("Cash-flow metrics not scored: incomplete four-quarter statement data.")
         if result.get("assessment_status") != "ASSESSED":
             missing_inputs = result.get("missing_metrics", [])
             missing_note = (
@@ -10920,7 +10904,7 @@ def render_fundamental_risk_assessment(
             )
 
     if show_details:
-        with st.expander("14-parameter risk breakdown", expanded=True):
+        with st.expander("14-parameter risk breakdown", expanded=False):
             metric_rows = []
             for metric, details in result.get("metric_scores", {}).items():
                 state = details.get("status", "missing_or_invalid")
