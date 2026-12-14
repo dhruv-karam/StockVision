@@ -74,37 +74,66 @@ def latest_statement_period(statements: Mapping[str, pd.DataFrame] | None) -> pd
 
 
 def latest_risk_statement_period(statements: Mapping[str, pd.DataFrame] | None) -> pd.Timestamp | None:
-    """Latest usable period for risk metrics; income is required, cash flow is optional.
+    """Return the latest income period used to measure statement freshness.
 
-    A balance sheet, when supplied, must share the period with the income statement.
-    Cash-flow statements are not a hard prerequisite for interest coverage, ROCE,
-    EPS growth or P/E, so their absence must not discard otherwise usable evidence.
+    Income is the minimum requirement for risk fundamentals. Balance sheets are
+    point-in-time statements and providers often return only the newest balance
+    period; they are aligned independently when building the TTM bundle. Requiring
+    four balance-sheet dates (or any exact overlap) incorrectly rejects valid
+    quarterly income history and suppresses EPS growth, P/E and interest coverage.
     """
     if not isinstance(statements, Mapping):
         return None
-    income_periods = set(_period_columns(statements.get("Income statement")))
-    if not income_periods:
-        return None
-    balance_periods = set(_period_columns(statements.get("Balance sheet")))
-    if balance_periods:
-        common = income_periods & balance_periods
-        return max(common) if common else None
-    return max(income_periods)
+    income_periods = _period_columns(statements.get("Income statement"))
+    return max(income_periods) if income_periods else None
 
 
 def statement_bundle_risk_usable(statements: Mapping[str, pd.DataFrame] | None) -> bool:
     """A risk-usable bundle needs dated income data; balance/cash-flow add coverage.
 
-    The selected bundle still comes from one accounting basis. This deliberately
-    avoids throwing away income-statement evidence merely because an exchange XBRL
-    filing omits cash-flow facts or a cash-flow context for that quarter.
+    Statements are still selected as one accounting basis. A balance sheet is
+    used only when its latest column matches the latest income period; an unmatched
+    balance sheet is omitted rather than using stale values or discarding valid
+    income data. Cash flow remains optional.
     """
     if not isinstance(statements, Mapping):
         return False
     income = statements.get("Income statement")
-    if not isinstance(income, pd.DataFrame) or income.empty or not _period_columns(income):
-        return False
-    return latest_risk_statement_period(statements) is not None
+    return bool(
+        isinstance(income, pd.DataFrame)
+        and not income.empty
+        and _period_columns(income)
+    )
+
+
+def align_balance_sheet_to_income_period(
+    statements: Mapping[str, pd.DataFrame] | None,
+) -> dict[str, pd.DataFrame]:
+    """Keep only a balance sheet reported for the latest income period.
+
+    This is deliberately strict about the date but not about availability: if no
+    matching balance exists, preserve income/cash-flow evidence and leave the
+    balance-sheet metrics unscored instead of rejecting the whole bundle.
+    """
+    result = dict(statements or {})
+    income_periods = _period_columns(result.get("Income statement"))
+    balance = result.get("Balance sheet")
+    if not income_periods or not isinstance(balance, pd.DataFrame) or balance.empty:
+        result["Balance sheet"] = pd.DataFrame()
+        return result
+    latest_income = max(income_periods)
+    matched_column = next((
+        column for column in balance.columns
+        if not pd.isna(pd.to_datetime(column, errors="coerce"))
+        and pd.Timestamp(pd.to_datetime(column)).normalize() == latest_income
+    ), None)
+    if matched_column is None:
+        result["Balance sheet"] = pd.DataFrame()
+    else:
+        aligned = balance.loc[:, [matched_column]].copy()
+        aligned.attrs.update(dict(balance.attrs))
+        result["Balance sheet"] = aligned
+    return result
 
 
 def statement_bundle_complete(statements: Mapping[str, pd.DataFrame] | None) -> bool:
@@ -237,13 +266,14 @@ def build_ttm_statement_bundle(
     if not statement_bundle_risk_usable(data):
         return {}, {"complete": False, "reason": "No dated income statement (and aligned balance sheet when available)."}
 
-    income_periods = set(_period_columns(data.get("Income statement")))
-    balance_periods = set(_period_columns(data.get("Balance sheet")))
-    common = sorted(income_periods & balance_periods) if balance_periods else sorted(income_periods)
-    if len(common) < 4 or not _consecutive_quarters(common[-4:]):
-        return {}, {"complete": False, "reason": "Four consecutive income periods and matching balances are not available."}
+    # TTM is calculated from four consecutive income-statement quarters.
+    # Balance sheets are point-in-time facts: only the latest balance sheet is
+    # needed, and it must match the latest income quarter (not all four quarters).
+    income_periods = sorted(_period_columns(data.get("Income statement")))
+    if len(income_periods) < 4 or not _consecutive_quarters(income_periods[-4:]):
+        return {}, {"complete": False, "reason": "Four consecutive income-statement quarters are not available."}
 
-    latest_four = common[-4:]
+    latest_four = income_periods[-4:]
     income = _sum_columns(data["Income statement"], latest_four)
     balance_frame = data.get("Balance sheet")
     balance = pd.DataFrame()
@@ -256,6 +286,8 @@ def build_ttm_statement_bundle(
         if latest_four[-1] in balance_lookup:
             balance = balance_frame.loc[:, [balance_lookup[latest_four[-1]]]].copy()
             balance.columns = [latest_four[-1]]
+        # No matching latest-quarter balance? Keep the TTM income statement and
+        # mark balance-derived ratios unavailable rather than rejecting the TTM.
 
     cash_flow_frame = data.get("Cash flow")
     cash_periods = set(_period_columns(cash_flow_frame))
@@ -478,9 +510,15 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.44.2"
+APP_VERSION = "4.44.3"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
+EXPECTED_RISK_MODEL_VERSION = "1.3.0"
+if RISK_MODEL_VERSION != EXPECTED_RISK_MODEL_VERSION:
+    st.warning(
+        f"Risk engine module mismatch: STOCKVISION expects ml_model.py v{EXPECTED_RISK_MODEL_VERSION}, "
+        f"but v{RISK_MODEL_VERSION} is loaded. Replace app.py and ml_model.py together, then redeploy."
+    )
 
 SORTABLE_WATCHLIST_STYLE = """
 .sortable-component {
@@ -4707,6 +4745,7 @@ def get_risk_statement_bundle(symbol: str) -> tuple[dict[str, pd.DataFrame], dic
 
     annual_meta = basis_meta.get("annual", {})
     if statement_bundle_risk_usable(selected_annual) and not annual_meta.get("stale", True):
+        selected_annual = align_balance_sheet_to_income_period(selected_annual)
         return selected_annual, {
             "source": next((str(frame.attrs.get("source")) for frame in selected_annual.values() if frame.attrs.get("source")), "NSE/Yahoo source"),
             "frequency": "annual fallback",
@@ -4729,13 +4768,40 @@ def get_risk_statement_bundle(symbol: str) -> tuple[dict[str, pd.DataFrame], dic
 
     quarterly_end = latest_risk_statement_period(selected_quarterly)
     annual_end = latest_risk_statement_period(selected_annual)
+    diagnostic_candidates = []
+    for label, end, meta in (
+        ("quarterly", quarterly_end, quarterly_status),
+        ("annual", annual_end, annual_meta),
+    ):
+        if end is not None:
+            diagnostic_candidates.append((end, label, meta))
+    if diagnostic_candidates:
+        diagnostic_end, diagnostic_frequency, diagnostic_meta = max(diagnostic_candidates, key=lambda row: row[0])
+        diagnostic_period_end = str(diagnostic_end.date())
+        diagnostic_age = period_age_days(diagnostic_end, today)
+        diagnostic_basis = str(diagnostic_meta.get("reporting_basis", "unavailable"))
+    else:
+        diagnostic_frequency = "unavailable"
+        diagnostic_period_end = None
+        diagnostic_age = None
+        diagnostic_basis = "unavailable"
+    if quarterly_status.get("risk_usable") and not quarterly_status.get("stale") and not ttm_meta.get("complete"):
+        unavailable_reason = (
+            "Fresh quarterly income data exists, but four consecutive quarters are not available for strict TTM. "
+            "The annual fallback is not fresh enough to use within the 120-day reporting-period limit."
+        )
+    else:
+        unavailable_reason = (
+            "No fresh dated income-statement set was available within 120 days from NSE or free Yahoo fallback. "
+            "Unmatched balance sheets are omitted; cash-flow statements are optional."
+        )
     return {label: pd.DataFrame() for label in STATEMENT_LABELS}, {
         "source": "No fresh risk-usable statement set",
-        "frequency": "unavailable",
-        "reporting_basis": "unavailable",
-        "period_end": None,
+        "frequency": diagnostic_frequency if diagnostic_frequency != "unavailable" else "unavailable",
+        "reporting_basis": diagnostic_basis,
+        "period_end": diagnostic_period_end,
         "filing_date": None,
-        "freshness_days": annual_meta.get("age_days", quarterly_status.get("age_days")),
+        "freshness_days": diagnostic_age,
         "stale": True,
         "ttm": ttm_meta,
         "basis_selection": basis_meta,
@@ -4746,7 +4812,7 @@ def get_risk_statement_bundle(symbol: str) -> tuple[dict[str, pd.DataFrame], dic
             "quarterly_basis_reason": quarterly_status.get("reason"),
             "annual_basis_reason": annual_meta.get("reason"),
         },
-        "warning": "No fresh income-statement bundle with a matching balance-sheet period was available within 120 days from NSE or free Yahoo fallback. Cash-flow statements are optional; stale income data is still excluded.",
+        "warning": unavailable_reason,
     }, selected_quarterly
 
 
@@ -10720,18 +10786,6 @@ def render_fundamental_risk_assessment(
             f"{result.get('coverage_pct', 0):.1f}% weighted coverage · "
             "Higher scores mean higher risk."
         )
-        basis_text = str(risk_data_metadata.get("reporting_basis", "unavailable")).replace("-", " ").title()
-        period_text = str(risk_data_metadata.get("period_end") or "unavailable")
-        filing_text = str(risk_data_metadata.get("filing_date") or "not exposed by provider")
-        freshness_text = risk_data_metadata.get("freshness_days")
-        freshness_label = f"{freshness_text} days since period end" if freshness_text is not None else "age unavailable"
-        st.caption(
-            f"Risk fundamentals: {risk_data_metadata.get('source', 'source unavailable')} · "
-            f"{risk_data_metadata.get('frequency', 'frequency unavailable')} · "
-            f"{basis_text} · Period ended {period_text} · Filed {filing_text} · {freshness_label}"
-        )
-        if risk_data_metadata.get("warning"):
-            st.warning(str(risk_data_metadata["warning"]))
         statement_completeness = risk_data_metadata.get("statement_completeness", {})
         if statement_completeness and not statement_completeness.get("cash_flow", True):
             st.caption("Cash-flow statement data is incomplete for the full four-quarter window. Operating and free cash-flow metrics are left unscored; available income and balance-sheet metrics are retained.")
