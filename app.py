@@ -9332,8 +9332,17 @@ def _risk_latest_and_previous(frame: pd.DataFrame, candidates: list[str]) -> tup
 
 
 def _risk_first_info_value(info: dict[str, Any], *keys: str) -> float:
+    """Read numeric fundamentals despite provider casing/spacing conventions."""
+    if not isinstance(info, dict):
+        return np.nan
+    normalised = {
+        re.sub(r"[^a-z0-9]", "", str(name).casefold()): value
+        for name, value in info.items()
+    }
     for key in keys:
         value = safe_num(info.get(key))
+        if not np.isfinite(value):
+            value = safe_num(normalised.get(re.sub(r"[^a-z0-9]", "", str(key).casefold())))
         if np.isfinite(value):
             return value
     return np.nan
@@ -9358,11 +9367,19 @@ def build_stock_risk_fundamentals(
     revenue, revenue_prior = _risk_latest_and_previous(
         income, ["Total Revenue", "Operating Revenue", "Revenue"]
     )
+    if not np.isfinite(revenue):
+        revenue = _risk_first_info_value(info, "totalRevenue", "revenueTTM", "total_revenue")
     ebit = _risk_latest_value(income, ["EBIT", "Operating Income", "Operating Profit"])
+    if not np.isfinite(ebit):
+        ebit = _risk_first_info_value(info, "ebit", "operatingIncome", "operating_income")
     ebitda = _risk_latest_value(income, ["EBITDA", "Normalized EBITDA"])
+    if not np.isfinite(ebitda):
+        ebitda = _risk_first_info_value(info, "ebitda", "normalizedEbitda")
     net_income = _risk_latest_value(
         income, ["Net Income", "Net Income Common Stockholders", "Net Income From Continuing Operations"]
     )
+    if not np.isfinite(net_income):
+        net_income = _risk_first_info_value(info, "netIncomeToCommon", "netIncome", "net_income")
     eps, eps_prior = _risk_latest_and_previous(
         income, ["Diluted EPS", "Basic EPS", "EPS", "Diluted Earnings Per Share", "Basic Earnings Per Share"]
     )
@@ -9390,9 +9407,26 @@ def build_stock_risk_fundamentals(
     cash = _risk_latest_value(balance, ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents", "Cash"])
 
     operating_cash_flow = _risk_latest_value(
-        cash_flow, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities", "Total Cash From Operating Activities", "Net Cash Provided By Operating Activities"]
+        cash_flow, [
+            "Operating Cash Flow", "Cash Flow From Continuing Operating Activities",
+            "Cash Flow From Operating Activities", "Cash From Operating Activities",
+            "Total Cash From Operating Activities", "Net Cash Provided By Operating Activities",
+            "Net Cash From Operating Activities", "Net Cash Generated From Operating Activities",
+        ]
     )
+    # Yahoo's quote fundamentals expose these two cash-flow fields even when
+    # the annual cash-flow statement is not supplied. They are valid fallbacks
+    # for coverage; the value is used by sign unless a revenue margin is known.
+    if not np.isfinite(operating_cash_flow):
+        operating_cash_flow = _risk_first_info_value(
+            info, "operatingCashflow", "operatingCashFlow", "operating_cash_flow",
+            "netCashProvidedByOperatingActivities", "totalCashFromOperatingActivities",
+        )
     direct_free_cash_flow = _risk_latest_value(cash_flow, ["Free Cash Flow", "Free Cash Flow From Continuing Operations"])
+    if not np.isfinite(direct_free_cash_flow):
+        direct_free_cash_flow = _risk_first_info_value(
+            info, "freeCashflow", "freeCashFlow", "free_cash_flow",
+        )
     capex = _risk_latest_value(
         cash_flow, ["Capital Expenditure", "Capital Expenditures", "Purchase Of Property Plant And Equipment", "Capital Expenditure Reported"]
     )
@@ -9609,10 +9643,16 @@ def render_fundamental_risk_assessment(
                 "the companion 0–100 score is rounded to 10-point increments."
             )
         if result.get("assessment_status") != "ASSESSED":
+            missing_inputs = result.get("missing_metrics", [])
+            missing_note = (
+                " Missing or unverified inputs: " + ", ".join(missing_inputs) + "."
+                if missing_inputs else ""
+            )
             st.warning(
                 f"Official risk classification withheld: data coverage is below the "
                 f"{result.get('minimum_coverage_pct', 70):.0f}% minimum. "
-                "Review missing inputs rather than interpreting a provisional score as a confirmed assessment."
+                "Review the inputs below rather than interpreting a provisional score as a confirmed assessment."
+                + missing_note
             )
 
     if show_details:
