@@ -13,14 +13,14 @@ from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor, RandomForestRegressor
+from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor, RandomForestRegressor, VotingRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.3.0"
+MODEL_VERSION = "1.4.0"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -105,15 +105,38 @@ def add_model_indicators(frame: pd.DataFrame) -> pd.DataFrame:
     return data
 
 def build_features(frame: pd.DataFrame) -> pd.DataFrame:
-    """Build price/technical ML features without importing the Streamlit app."""
+    """Build causal price/technical features using information available at each bar."""
     data = add_model_indicators(frame)
-    close = data.Close
-    for lag in [1, 2, 3, 5, 10, 20]:
+    close = pd.to_numeric(data["Close"], errors="coerce")
+    open_price = pd.to_numeric(data["Open"], errors="coerce")
+    high = pd.to_numeric(data["High"], errors="coerce")
+    low = pd.to_numeric(data["Low"], errors="coerce")
+    volume = pd.to_numeric(data["Volume"], errors="coerce")
+
+    for lag in [1, 2, 3, 5, 10, 20, 60, 120, 252]:
         data[f"ret_{lag}"] = close.pct_change(lag)
-    data["volatility_20"] = data.Return.rolling(20).std()
-    data["volume_change"] = data.Volume.pct_change().replace([np.inf, -np.inf], np.nan)
-    data["sma20_gap"] = close / data.SMA20 - 1
-    data["sma50_gap"] = close / data.SMA50 - 1
+
+    returns = close.pct_change()
+    for window in [5, 20, 60]:
+        data[f"volatility_{window}"] = returns.rolling(window, min_periods=window).std()
+
+    for window in [20, 50, 100, 200]:
+        average = close.rolling(window, min_periods=window).mean()
+        data[f"sma{window}_gap"] = close / average - 1
+
+    data["drawdown_63"] = close / close.rolling(63, min_periods=63).max() - 1
+    data["drawdown_252"] = close / close.rolling(252, min_periods=252).max() - 1
+    data["volume_change"] = volume.pct_change().replace([np.inf, -np.inf], np.nan)
+    data["volume_ratio_20"] = volume / data.VolumeSMA20.replace(0, np.nan) - 1
+    data["volume_volatility_20"] = data["volume_change"].rolling(20, min_periods=20).std()
+
+    previous_close = close.shift(1)
+    data["overnight_gap"] = open_price / previous_close.replace(0, np.nan) - 1
+    data["intraday_return"] = close / open_price.replace(0, np.nan) - 1
+    intraday_range = (high - low).replace(0, np.nan)
+    data["close_location"] = ((close - low) / intraday_range).clip(0, 1)
+    data["range_pct"] = (high - low) / previous_close.replace(0, np.nan)
+
     data["rsi_scaled"] = data.RSI / 100
     data["macd_scaled"] = data.MACD / close.replace(0, np.nan)
     data["atr_scaled"] = data.ATR / close.replace(0, np.nan)
@@ -122,9 +145,79 @@ def build_features(frame: pd.DataFrame) -> pd.DataFrame:
 
 PRICE_FEATURES = [
     "ret_1", "ret_2", "ret_3", "ret_5", "ret_10", "ret_20",
-    "volatility_20", "volume_change", "sma20_gap", "sma50_gap",
+    "ret_60", "ret_120", "ret_252",
+    "volatility_5", "volatility_20", "volatility_60",
+    "sma20_gap", "sma50_gap", "sma100_gap", "sma200_gap",
+    "drawdown_63", "drawdown_252",
+    "volume_change", "volume_ratio_20", "volume_volatility_20",
+    "overnight_gap", "intraday_return", "close_location", "range_pct",
     "rsi_scaled", "macd_scaled", "atr_scaled",
 ]
+
+BENCHMARK_FEATURES = [
+    "market_ret_5", "market_ret_20", "market_ret_60",
+    "market_volatility_20", "market_volatility_60", "market_trend_50",
+    "relative_ret_20", "relative_ret_60",
+]
+
+
+def _daily_index_without_timezone(index: pd.Index) -> pd.DatetimeIndex:
+    """Normalise daily index labels without shifting their local calendar date."""
+    converted = pd.DatetimeIndex(pd.to_datetime(index, errors="coerce"))
+    if converted.tz is not None:
+        converted = converted.tz_localize(None)
+    return converted.normalize()
+
+
+def _add_benchmark_features(
+    data: pd.DataFrame,
+    benchmark_frame: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Add lagged NIFTY features; gracefully fall back when benchmark data is weak."""
+    if benchmark_frame is None or benchmark_frame.empty or "Close" not in benchmark_frame:
+        return data, []
+    try:
+        market_close = pd.to_numeric(benchmark_frame["Close"], errors="coerce")
+        market_index = _daily_index_without_timezone(benchmark_frame.index)
+        market = pd.Series(market_close.to_numpy(), index=market_index).dropna()
+        market = market[~market.index.duplicated(keep="last")].sort_index()
+        stock_index = _daily_index_without_timezone(data.index)
+    except (TypeError, ValueError, KeyError):
+        return data, []
+
+    if len(market) < 252 or len(stock_index) != len(data):
+        return data, []
+    try:
+        market_returns = market.pct_change()
+        market_features = pd.DataFrame(index=market.index)
+        for window in (5, 20, 60):
+            market_features[f"market_ret_{window}"] = market.pct_change(window)
+        market_features["market_volatility_20"] = market_returns.rolling(20).std()
+        market_features["market_volatility_60"] = market_returns.rolling(60).std()
+        market_features["market_trend_50"] = market / market.rolling(50).mean() - 1
+
+        aligned = market_features.reindex(stock_index).ffill()
+        aligned.index = data.index
+        stock_close = pd.to_numeric(data["Close"], errors="coerce")
+        aligned["relative_ret_20"] = stock_close.pct_change(20) - aligned["market_ret_20"]
+        aligned["relative_ret_60"] = stock_close.pct_change(60) - aligned["market_ret_60"]
+
+        latest_market_date = market.index.max()
+        latest_stock_date = stock_index.max()
+        if pd.isna(latest_market_date) or pd.isna(latest_stock_date):
+            return data, []
+        if (latest_stock_date - latest_market_date).days > 7:
+            return data, []
+
+        valid_rows = aligned[BENCHMARK_FEATURES].notna().all(axis=1)
+        if int(valid_rows.sum()) < max(200, int(len(data) * 0.60)) or not bool(valid_rows.iloc[-1]):
+            return data, []
+        for column in BENCHMARK_FEATURES:
+            data[column] = aligned[column].to_numpy()
+        return data, list(BENCHMARK_FEATURES)
+    except (TypeError, ValueError, KeyError, ZeroDivisionError):
+        return data, []
+
 
 
 def _prepare_forecast_data(
@@ -132,20 +225,37 @@ def _prepare_forecast_data(
     horizon: int,
     news_features: pd.DataFrame | None = None,
     include_news: bool = False,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, list[str], pd.DataFrame]:
-    """Prepare features and forward labels while retaining original bar positions."""
+    """Prepare causal features and forward labels while retaining original bar positions."""
     if frame is None or frame.empty:
         raise ValueError("No market observations are available.")
+    required = ["Open", "High", "Low", "Close", "Volume"]
+    missing = [column for column in required if column not in frame.columns]
+    if missing:
+        raise ValueError("Market history is missing required columns: " + ", ".join(missing))
 
-    data = build_features(frame)
+    source = frame.copy()
+    source = source.sort_index()
+    source = source.loc[~source.index.duplicated(keep="last")].copy()
+    for column in required:
+        source[column] = pd.to_numeric(source[column], errors="coerce")
+    source = source.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
+    source = source.loc[(source["Close"] > 0) & (source["Open"] > 0)]
+    if source.empty:
+        raise ValueError("No valid OHLCV observations are available.")
+
+    data = build_features(source)
     if data.empty:
         raise ValueError("Unable to build model features from the supplied history.")
 
-    # Retain original bar positions so purging remains correct when timestamped
-    # news coverage filters out intermediate sessions.
+    # Keep original bar positions for purging even if news coverage filters rows.
     data["_original_position"] = np.arange(len(data), dtype=int)
     data["target"] = data.Close.shift(-horizon) / data.Close - 1
     features = list(PRICE_FEATURES)
+
+    data, benchmark_columns = _add_benchmark_features(data, benchmark_frame)
+    features.extend(benchmark_columns)
 
     if news_features is not None:
         news_aligned = news_features.reindex(data.index)
@@ -182,6 +292,79 @@ def _prepare_forecast_data(
     return data, features, clean
 
 
+def _build_forecast_model(model_name: str):
+    """Create a conservatively regularised estimator with reproducible settings."""
+    extra_trees = ExtraTreesRegressor(
+        n_estimators=120,
+        max_depth=6,
+        min_samples_leaf=8,
+        max_features=0.80,
+        n_jobs=-1,
+        random_state=37,
+    )
+    gradient = HistGradientBoostingRegressor(
+        max_iter=120,
+        learning_rate=0.045,
+        max_leaf_nodes=12,
+        min_samples_leaf=30,
+        l2_regularization=4.0,
+        early_stopping=True,
+        validation_fraction=0.15,
+        n_iter_no_change=20,
+        random_state=37,
+    )
+    ridge = make_pipeline(
+        SimpleImputer(strategy="median"),
+        StandardScaler(),
+        Ridge(alpha=12.0),
+    )
+    if model_name == "Random Forest":
+        return RandomForestRegressor(
+            n_estimators=120, max_depth=6, min_samples_leaf=8,
+            max_features=0.80, max_samples=0.85, n_jobs=-1,
+            random_state=37,
+        )
+    if model_name == "Extra Trees":
+        return extra_trees
+    if model_name == "Gradient Boosting":
+        return gradient
+    if model_name == "Ridge Regression":
+        return ridge
+    if model_name == "Robust Ensemble":
+        return VotingRegressor(
+            estimators=[
+                ("extra_trees", extra_trees),
+                ("gradient", gradient),
+                ("ridge", ridge),
+            ],
+            weights=[1.0, 1.0, 1.0],
+            n_jobs=1,
+        )
+    raise ValueError("Unknown model selection.")
+
+
+def _forecast_importance(model: Any, model_name: str) -> Any:
+    importance = getattr(model, "feature_importances_", None)
+    if importance is not None:
+        return importance
+    if model_name == "Ridge Regression":
+        try:
+            return np.abs(model[-1].coef_)
+        except Exception:
+            return None
+    if model_name == "Robust Ensemble":
+        try:
+            tree_importances = [
+                np.asarray(estimator.feature_importances_, dtype=float)
+                for estimator in model.estimators_
+                if hasattr(estimator, "feature_importances_")
+            ]
+            return np.mean(tree_importances, axis=0) if tree_importances else None
+        except Exception:
+            return None
+    return None
+
+
 def run_forecast(
     frame: pd.DataFrame,
     horizon: int,
@@ -189,20 +372,22 @@ def run_forecast(
     news_features: pd.DataFrame | None = None,
     include_news: bool = False,
     target_end_before_position: int | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Fit a model and report a purged chronological holdout evaluation.
+    """Fit and evaluate a forecast with purged walk-forward model selection.
 
-    target_end_before_position is an internal selection boundary. When provided,
-    only labelled observations whose forward target ends strictly before that
-    original bar position are eligible for model selection.
+    When target_end_before_position is supplied, development scoring uses up
+    to three expanding chronological folds. Otherwise, a separate final
+    chronological holdout is retained for one-time evaluation. After metrics
+    are recorded, the estimator is refit on every labelled row available as of
+    the current date before it predicts the latest feature row.
     """
     if horizon <= 0:
         raise ValueError("Forecast horizon must be positive.")
 
     data, features, clean = _prepare_forecast_data(
-        frame, horizon, news_features, include_news
+        frame, horizon, news_features, include_news, benchmark_frame
     )
-
     if target_end_before_position is not None:
         boundary = int(target_end_before_position)
         clean = clean.loc[
@@ -215,107 +400,134 @@ def run_forecast(
             "Select a longer history window or a shorter horizon."
         )
 
-    split = int(len(clean) * 0.8)
-    if split >= len(clean):
-        raise ValueError("Not enough observations for a chronological holdout.")
-    test_start_position = int(clean["_original_position"].iloc[split])
+    fold_metrics: list[dict[str, float | int]] = []
+    fold_actual: list[np.ndarray] = []
+    fold_predictions: list[np.ndarray] = []
+    fold_indices: list[pd.Index] = []
 
-    # Purge training rows whose forward target windows could overlap the first
-    # holdout date. The gap is measured in original trading bars even when
-    # news archive coverage has missing sessions.
-    train = clean.loc[
-        clean["_original_position"] < (test_start_position - horizon)
-    ]
-    test = clean.iloc[split:]
-    if len(train) < 120 or len(test) < 25:
-        raise ValueError(
-            "Not enough observations after the chronological purge gap."
-        )
+    if target_end_before_position is not None:
+        # Three non-overlapping validation blocks. Training labels are purged
+        # by the forecast horizon measured in original trading bars.
+        n_rows = len(clean)
+        block_size = max(25, int(n_rows * 0.10))
+        for start_fraction in (0.58, 0.76):
+            start_idx = int(n_rows * start_fraction)
+            end_idx = min(n_rows, start_idx + block_size)
+            if end_idx - start_idx < 25:
+                continue
+            test = clean.iloc[start_idx:end_idx]
+            test_start_position = int(test["_original_position"].iloc[0])
+            train = clean.loc[
+                clean["_original_position"] < (test_start_position - horizon)
+            ]
+            if len(train) < 120 or len(test) < 25:
+                continue
+            fold_model = _build_forecast_model(model_name)
+            fold_model.fit(train[features], train["target"])
+            fold_prediction = np.asarray(fold_model.predict(test[features]), dtype=float)
+            fold_target = test["target"].to_numpy(dtype=float)
+            fold_actual.append(fold_target)
+            fold_predictions.append(fold_prediction)
+            fold_indices.append(test.index)
+            fold_metrics.append({
+                "train_count": int(len(train)),
+                "test_count": int(len(test)),
+                "mae": float(mean_absolute_error(fold_target, fold_prediction)),
+                "baseline_mae": float(mean_absolute_error(fold_target, np.zeros(len(fold_target)))),
+                "directional_accuracy": float(np.mean(np.sign(fold_target) == np.sign(fold_prediction))),
+            })
 
-    x_train = train[features]
-    y_train = train.target
-    x_test = test[features]
-    y_test = test.target
+    if not fold_actual:
+        # Final independent holdout (or a conservative fallback when history
+        # is too short to support multiple development folds).
+        split = int(len(clean) * 0.80)
+        if split >= len(clean):
+            raise ValueError("Not enough observations for a chronological holdout.")
+        test_start_position = int(clean["_original_position"].iloc[split])
+        train = clean.loc[
+            clean["_original_position"] < (test_start_position - horizon)
+        ]
+        test = clean.iloc[split:]
+        if len(train) < 120 or len(test) < 25:
+            raise ValueError("Not enough observations after the chronological purge gap.")
+        validation_model = _build_forecast_model(model_name)
+        validation_model.fit(train[features], train["target"])
+        prediction = np.asarray(validation_model.predict(test[features]), dtype=float)
+        actual = test["target"].to_numpy(dtype=float)
+        fold_actual = [actual]
+        fold_predictions = [prediction]
+        fold_indices = [test.index]
+        fold_metrics = [{
+            "train_count": int(len(train)),
+            "test_count": int(len(test)),
+            "mae": float(mean_absolute_error(actual, prediction)),
+            "baseline_mae": float(mean_absolute_error(actual, np.zeros(len(actual)))),
+            "directional_accuracy": float(np.mean(np.sign(actual) == np.sign(prediction))),
+        }]
+        evaluation_start = str(test.index.min())
+        evaluation_end = str(test.index.max())
+        validation_folds = 1
+    else:
+        actual = np.concatenate(fold_actual)
+        prediction = np.concatenate(fold_predictions)
+        flattened_index = fold_indices[0]
+        for index in fold_indices[1:]:
+            flattened_index = flattened_index.append(index)
+        evaluation_start = str(flattened_index.min()) if len(flattened_index) else str(clean.index.min())
+        evaluation_end = str(flattened_index.max()) if len(flattened_index) else str(clean.index.max())
+        validation_folds = len(fold_metrics)
 
-    models = {
-        "Random Forest": RandomForestRegressor(
-            n_estimators=240, max_depth=6, min_samples_leaf=4,
-            n_jobs=-1, random_state=17,
-        ),
-        "Extra Trees": ExtraTreesRegressor(
-            n_estimators=240, max_depth=6, min_samples_leaf=4,
-            n_jobs=-1, random_state=17,
-        ),
-        "Gradient Boosting": HistGradientBoostingRegressor(
-            max_iter=160, max_leaf_nodes=15, l2_regularization=2.0,
-            random_state=17,
-        ),
-        "Ridge Regression": make_pipeline(
-            SimpleImputer(), StandardScaler(), Ridge(alpha=8.0),
-        ),
-    }
-    if model_name not in models:
-        raise ValueError("Unknown model selection.")
+    residual = actual - prediction
+    low_residual, high_residual = np.quantile(residual, [0.10, 0.90]) if len(residual) >= 10 else (np.nan, np.nan)
+    close_series = pd.to_numeric(data["Close"], errors="coerce").dropna()
+    if close_series.empty:
+        raise ValueError("No valid closing prices are available.")
+    spot = float(close_series.iloc[-1])
 
-    model = models[model_name]
-    model.fit(x_train, y_train)
-    prediction = model.predict(x_test)
-
+    # Refit for the current prediction using all labels that are observable
+    # as of the latest bar. Holdout predictions above remain untouched.
+    model = _build_forecast_model(model_name)
+    model.fit(clean[features], clean["target"])
     latest_rows = data.dropna(subset=features)
     if latest_rows.empty:
         raise ValueError("Latest feature row is incomplete.")
     latest_features = latest_rows[features].iloc[[-1]]
     estimated_return = float(model.predict(latest_features)[0])
+    importance = _forecast_importance(model, model_name)
 
-    residual = y_test.to_numpy() - prediction
-    low_residual, high_residual = (
-        np.quantile(residual, [0.10, 0.90])
-        if len(residual) >= 10 else (np.nan, np.nan)
-    )
-    close_series = pd.to_numeric(frame["Close"], errors="coerce").dropna()
-    if close_series.empty:
-        raise ValueError("No valid closing prices are available.")
-    spot = float(close_series.iloc[-1])
-
-    importance = getattr(model, "feature_importances_", None)
-    if importance is None and model_name == "Ridge Regression":
-        try:
-            importance = np.abs(model[-1].coef_)
-        except Exception:
-            importance = None
-
+    mae = float(mean_absolute_error(actual, prediction))
+    baseline_mae = float(mean_absolute_error(actual, np.zeros(len(actual))))
+    directional_accuracy = float(np.mean(np.sign(actual) == np.sign(prediction)))
+    fold_gains = [
+        (float(metric["baseline_mae"]) - float(metric["mae"])) / max(float(metric["baseline_mae"]), 1e-12)
+        for metric in fold_metrics
+    ]
     return {
         "spot": spot,
         "estimate": spot * (1 + estimated_return),
         "return": estimated_return,
-        "empirical_low": (
-            spot * (1 + estimated_return + low_residual)
-            if np.isfinite(low_residual) else np.nan
-        ),
-        "empirical_high": (
-            spot * (1 + estimated_return + high_residual)
-            if np.isfinite(high_residual) else np.nan
-        ),
-        "mae": float(mean_absolute_error(y_test, prediction)),
-        "rmse": float(np.sqrt(mean_squared_error(y_test, prediction))),
-        "baseline_mae": float(
-            mean_absolute_error(y_test, np.zeros(len(y_test)))
-        ),
-        "directional_accuracy": float(
-            np.mean(np.sign(y_test) == np.sign(prediction))
-        ),
-        "test_index": y_test.index,
-        "evaluation_start": str(y_test.index.min()),
-        "evaluation_end": str(y_test.index.max()),
-        "actual": y_test.to_numpy(),
+        "empirical_low": spot * (1 + estimated_return + low_residual) if np.isfinite(low_residual) else np.nan,
+        "empirical_high": spot * (1 + estimated_return + high_residual) if np.isfinite(high_residual) else np.nan,
+        "mae": mae,
+        "rmse": float(np.sqrt(mean_squared_error(actual, prediction))),
+        "baseline_mae": baseline_mae,
+        "directional_accuracy": directional_accuracy,
+        "test_index": flattened_index if "flattened_index" in locals() else fold_indices[0],
+        "evaluation_start": evaluation_start,
+        "evaluation_end": evaluation_end,
+        "actual": actual,
         "predicted": prediction,
-        "test_count": int(len(y_test)),
+        "test_count": int(len(actual)),
         "importance": importance,
         "features": features,
         "news_used": bool(include_news),
-        "news_coverage_sessions": (
-            int(len(clean)) if news_features is not None else 0
-        ),
+        "news_coverage_sessions": int(len(clean)) if news_features is not None else 0,
+        "validation_folds": int(validation_folds),
+        "fold_metrics": fold_metrics,
+        "fold_relative_mae_gain_std": float(np.std(fold_gains)) if len(fold_gains) > 1 else 0.0,
+        "final_training_observations": int(len(clean)),
+        "evaluation_scheme": "Purged expanding walk-forward folds" if target_end_before_position is not None else "Purged chronological final holdout",
+        "benchmark_features_used": bool(any(feature in features for feature in BENCHMARK_FEATURES)),
     }
 
 
@@ -324,10 +536,11 @@ def _holdout_start_position(
     horizon: int,
     news_features: pd.DataFrame | None = None,
     include_news: bool = False,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> int:
     """Return the first original bar in a given final holdout sample."""
     _, _, clean = _prepare_forecast_data(
-        frame, horizon, news_features, include_news
+        frame, horizon, news_features, include_news, benchmark_frame
     )
     if len(clean) < max(200, horizon + 180):
         raise ValueError("Not enough observations to establish a final holdout.")
@@ -349,6 +562,7 @@ def _selection_boundary(
     frame: pd.DataFrame,
     horizon: int,
     news_features: pd.DataFrame | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> int:
     """Find a conservative bar boundary before each possible final test sample."""
     boundaries: list[int] = []
@@ -363,7 +577,7 @@ def _selection_boundary(
         try:
             boundaries.append(
                 _holdout_start_position(
-                    frame, horizon, aligned_news, include_news
+                    frame, horizon, aligned_news, include_news, benchmark_frame
                 )
             )
         except (KeyError, TypeError, ValueError):
@@ -522,9 +736,13 @@ def _choose_best_forecast_in_sample(
     horizon: int,
     news_features: pd.DataFrame | None = None,
     target_end_before_position: int | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Choose a model using only a pre-final-holdout development sample."""
-    candidates = ["Random Forest", "Extra Trees", "Gradient Boosting", "Ridge Regression"]
+    """Choose a model using only pre-final-holdout walk-forward development folds."""
+    candidates = [
+        "Extra Trees", "Gradient Boosting",
+        "Ridge Regression", "Robust Ensemble",
+    ]
 
     def select_candidate(
         aligned_news: pd.DataFrame | None = None,
@@ -539,6 +757,7 @@ def _choose_best_forecast_in_sample(
                     news_features=aligned_news,
                     include_news=use_news,
                     target_end_before_position=target_end_before_position,
+                    benchmark_frame=benchmark_frame,
                 )
                 result["selected_model"] = name
                 tested.append(result)
@@ -546,6 +765,7 @@ def _choose_best_forecast_in_sample(
                 errors.append(f"{name}: {exc}")
         if not tested:
             raise ValueError("No forecasting model could be validated. " + "; ".join(errors[:2]))
+
         def candidate_rank(result: dict[str, Any]) -> tuple[float, ...]:
             mae = safe_num(result.get("mae"))
             baseline_mae = safe_num(result.get("baseline_mae"))
@@ -557,18 +777,22 @@ def _choose_best_forecast_in_sample(
                 (baseline_mae - mae) / max(abs(baseline_mae), 1e-12)
                 if np.isfinite(mae) and np.isfinite(baseline_mae) else -np.inf
             )
-            # A validated candidate always outranks an unvalidated one. When
-            # none passes, retain the best-balanced model for diagnostics.
-            return (0.0 if validated else 1.0, 0.0 if beats_baseline else 1.0,
-                    -relative_improvement, -directional if np.isfinite(directional) else 1.0,
-                    mae if np.isfinite(mae) else np.inf)
+            stability = safe_num(result.get("fold_relative_mae_gain_std"))
+            stability = stability if np.isfinite(stability) else np.inf
+            return (
+                0.0 if validated else 1.0,
+                0.0 if beats_baseline else 1.0,
+                -relative_improvement,
+                stability,
+                -directional if np.isfinite(directional) else 1.0,
+                mae if np.isfinite(mae) else np.inf,
+            )
 
         return min(tested, key=candidate_rank)
 
-    # Price/technical model remains the dependable fallback.
     baseline = select_candidate()
     baseline["news_used"] = False
-    baseline["news_model_status"] = "News archive is not yet sufficient; this forecast uses price and technical features only."
+    baseline["news_model_status"] = "News archive is not yet sufficient; this forecast uses price, technical and available market-regime features."
     if news_features is None or news_features.empty:
         return baseline
 
@@ -580,8 +804,7 @@ def _choose_best_forecast_in_sample(
     ) if "news_volume_7d" in aligned else 0
     latest_is_covered = bool(coverage.iloc[-1]) if len(coverage) else False
     minimum_sessions = max(
-        200,
-        int(horizon) + 180,
+        200, int(horizon) + 180,
         int(math.ceil((120 + int(horizon)) / 0.8)),
     )
     minimum_active_sessions = 20
@@ -591,25 +814,23 @@ def _choose_best_forecast_in_sample(
         baseline["news_model_status"] = (
             f"News model learning phase: {covered_sessions}/{minimum_sessions} timestamp-covered sessions "
             f"and {active_sessions}/{minimum_active_sessions} sessions with news. "
-            "Forecast remains price/technical-only until sufficient point-in-time history is available."
+            "Forecast remains price/technical/market-regime-only until sufficient point-in-time history is available."
         )
         return baseline
 
-    # Compare price-only and price+news versions of the already-selected
-    # estimator on the exact same chronological, news-covered sample. Keeping
-    # the estimator fixed avoids selecting whichever of many models happens
-    # to win on one holdout by chance.
     selected_name = baseline["selected_model"]
     try:
         matched_price = run_forecast(
             frame, horizon, selected_name,
             news_features=aligned, include_news=False,
             target_end_before_position=target_end_before_position,
+            benchmark_frame=benchmark_frame,
         )
         news_candidate = run_forecast(
             frame, horizon, selected_name,
             news_features=aligned, include_news=True,
             target_end_before_position=target_end_before_position,
+            benchmark_frame=benchmark_frame,
         )
     except Exception as exc:
         baseline["news_model_status"] = f"News features are archived, but the matched news comparison could not be completed: {exc}"
@@ -623,7 +844,7 @@ def _choose_best_forecast_in_sample(
         news_candidate["news_coverage_sessions"] = covered_sessions
         news_candidate["news_active_sessions"] = active_sessions
         news_candidate["news_model_status"] = (
-            "Timestamped news features improved matched holdout MAE by "
+            "Timestamped news features improved matched walk-forward MAE by "
             f"{(matched_price['mae'] - news_candidate['mae']) / max(matched_price['mae'], 1e-12):.1%}; "
             "directional accuracy did not materially deteriorate."
         )
@@ -632,23 +853,26 @@ def _choose_best_forecast_in_sample(
     baseline["news_coverage_sessions"] = covered_sessions
     baseline["news_active_sessions"] = active_sessions
     baseline["news_model_status"] = (
-        "News history was sufficient to test, but it did not improve matched holdout performance. "
-        "The price/technical model was retained."
+        "News history was sufficient to test, but it did not improve matched walk-forward performance. "
+        "The price/technical/market-regime model was retained."
     )
     return baseline
+
 
 def choose_best_forecast(
     frame: pd.DataFrame,
     horizon: int,
     news_features: pd.DataFrame | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Select on development history, then evaluate once on an untouched holdout."""
-    boundary = _selection_boundary(frame, horizon, news_features)
+    """Select on multi-fold development history, then evaluate once on a final holdout."""
+    boundary = _selection_boundary(frame, horizon, news_features, benchmark_frame)
     selected = _choose_best_forecast_in_sample(
         frame,
         horizon,
         news_features=news_features,
         target_end_before_position=boundary,
+        benchmark_frame=benchmark_frame,
     )
     selected_model = str(selected["selected_model"])
     selected_news = bool(selected.get("news_used", False))
@@ -660,15 +884,16 @@ def choose_best_forecast(
             selected_model,
             news_features=news_features if selected_news else None,
             include_news=selected_news,
+            benchmark_frame=benchmark_frame,
         )
     except Exception as exc:
         if not selected_news:
             raise
-        evaluated = run_forecast(frame, horizon, selected_model)
+        evaluated = run_forecast(frame, horizon, selected_model, benchmark_frame=benchmark_frame)
         selected_news = False
         evaluated["news_model_status"] = (
             "News was selected during development, but the final holdout did not "
-            f"support the news sample ({exc}). The price-only model was evaluated instead."
+            f"support the news sample ({exc}). The price/market-regime version was evaluated instead."
         )
 
     evaluated["selected_model"] = selected_model
@@ -676,16 +901,18 @@ def choose_best_forecast(
     evaluated["selection_validation_passed"] = bool(
         forecast_verdict(selected, 0.0).get("validation_passed", False)
     )
+    evaluated["selection_validation_folds"] = int(selected.get("validation_folds", 0))
+    evaluated["selection_fold_metrics"] = selected.get("fold_metrics", [])
     evaluated["selection_period_end"] = str(frame.index[boundary - 1])
     evaluated["news_used"] = selected_news
     evaluated["evaluation_scheme"] = (
-        "Nested chronological holdout: model selection used only labels ending "
-        "before the final test window; the final holdout was evaluated once."
+        "Nested validation: multi-period purged walk-forward model selection, "
+        "followed by one untouched chronological final holdout."
     )
     if selected_news and not evaluated.get("news_model_status"):
         evaluated["news_model_status"] = (
-            "News features were selected on development history and evaluated "
-            "on a separate final chronological holdout."
+            "Timestamped news features were selected on development walk-forward folds "
+            "and evaluated on a separate final chronological holdout."
         )
     return evaluated
 
@@ -748,9 +975,21 @@ def select_best_recommendation_forecast(
             benchmark_signature = f"{len(benchmark_close)}:{benchmark_hash}"
         except (KeyError, TypeError, ValueError):
             benchmark_signature = f"invalid:{len(benchmark_frame)}"
+    price_signature = "no-price-hash"
+    try:
+        price_columns = [column for column in ("Open", "High", "Low", "Close", "Volume") if column in frame]
+        price_signature = str(int(pd.util.hash_pandas_object(frame[price_columns], index=True).sum()))
+    except (TypeError, ValueError, KeyError):
+        price_signature = f"fallback:{len(frame)}:{stamp}:{close:.4f}"
+    news_signature = "no-news"
+    if news_features is not None and not news_features.empty:
+        try:
+            news_signature = str(int(pd.util.hash_pandas_object(news_features, index=True).sum()))
+        except (TypeError, ValueError):
+            news_signature = f"news:{len(news_features)}"
     cache_key = (
         f"ml-rec-v{MODEL_VERSION}|{symbol}|{stamp}|{close:.4f}|"
-        f"{len(frame)}|{bool(news_features is not None)}|"
+        f"{len(frame)}|prices:{price_signature}|news:{news_signature}|"
         f"risk:{risk_signature}|benchmark:{benchmark_signature}"
     )
     if cache_key in cache:
@@ -760,15 +999,17 @@ def select_best_recommendation_forecast(
     for horizon_months in range(
         RECOMMENDATION_MIN_MONTHS,
         RECOMMENDATION_MAX_MONTHS + 1,
+        3,
     ):
         horizon_bars = horizon_months * 21
         try:
-            boundary = _selection_boundary(frame, horizon_bars, news_features)
+            boundary = _selection_boundary(frame, horizon_bars, news_features, benchmark_frame)
             selection_result = _choose_best_forecast_in_sample(
                 frame,
                 horizon_bars,
                 news_features=news_features,
                 target_end_before_position=boundary,
+                benchmark_frame=benchmark_frame,
             )
             forecast_return = safe_num(selection_result.get("return"))
             mae = safe_num(selection_result.get("mae"))
@@ -784,9 +1025,13 @@ def select_best_recommendation_forecast(
 
             relative_mae_gain = (baseline_mae - mae) / baseline_mae
             directional_edge = directional - 0.50
+            fold_instability = safe_num(selection_result.get("fold_relative_mae_gain_std"))
+            if not np.isfinite(fold_instability):
+                fold_instability = 0.0
             quality_score = (
                 0.65 * relative_mae_gain
                 + 0.35 * (2.0 * directional_edge)
+                - 0.10 * min(fold_instability, 0.50)
             )
             selection_verdict = forecast_verdict(selection_result, 0.0)
             candidates.append({
@@ -811,6 +1056,8 @@ def select_best_recommendation_forecast(
                 "selection_test_count": int(
                     selection_result.get("test_count", 0)
                 ),
+                "selection_validation_folds": int(selection_result.get("validation_folds", 0)),
+                "fold_relative_mae_gain_std": float(selection_result.get("fold_relative_mae_gain_std", 0.0)),
                 "selection_period_end": str(frame.index[boundary - 1]),
                 "news_model_status": str(
                     selection_result.get("news_model_status", "")
@@ -856,6 +1103,7 @@ def select_best_recommendation_forecast(
             selected_model,
             news_features=news_features if selected_news else None,
             include_news=selected_news,
+            benchmark_frame=benchmark_frame,
         )
     except Exception as exc:
         if not selected_news:
@@ -865,7 +1113,7 @@ def select_best_recommendation_forecast(
         # the final test window. Fall back to an independently evaluated
         # price-only version of the same estimator, never reuse the dev metrics.
         try:
-            final_result = run_forecast(frame, selected_horizon, selected_model)
+            final_result = run_forecast(frame, selected_horizon, selected_model, benchmark_frame=benchmark_frame)
             selected_news = False
             selected["news_model_status"] = (
                 "News was selected on development history, but the final holdout "
@@ -905,6 +1153,7 @@ def select_best_recommendation_forecast(
     final_quality_score = (
         0.65 * final_relative_gain
         + 0.35 * (2.0 * (final_directional - 0.50))
+        - 0.10 * min(safe_num(selected.get("fold_relative_mae_gain_std")) if np.isfinite(safe_num(selected.get("fold_relative_mae_gain_std"))) else 0.0, 0.50)
     )
     final_verdict = forecast_verdict(final_result, 0.0)
     final_passed = bool(final_verdict.get("validation_passed", False))
@@ -925,10 +1174,18 @@ def select_best_recommendation_forecast(
         "evaluation_test_count": int(final_result.get("test_count", 0)),
         "evaluation_start": str(final_result.get("evaluation_start", "")),
         "evaluation_end": str(final_result.get("evaluation_end", "")),
+        "features": list(final_result.get("features", [])),
+        "benchmark_features_used": bool(final_result.get("benchmark_features_used", False)),
+        "validation_folds": int(final_result.get("validation_folds", 1)),
+        "fold_metrics": final_result.get("fold_metrics", []),
+        "final_training_observations": int(final_result.get("final_training_observations", 0)),
+        "model_version": MODEL_VERSION,
         "evaluation_scheme": (
-            "Nested chronological holdout: model and horizon were selected using "
-            "pre-holdout history; this final holdout was evaluated once."
+            "Nested validation: the model and horizon were selected using purged "
+            "walk-forward development folds; the independent final holdout was evaluated once."
         ),
+        "selection_validation_folds": int(selected.get("selection_validation_folds", 0)),
+        "selection_fold_gain_std": float(selected.get("fold_relative_mae_gain_std", 0.0)),
         "candidate_horizons_tested": len(candidates),
         "selection_passed_horizons": len(selection_passed),
         "validated_horizons": 1 if final_passed else 0,
