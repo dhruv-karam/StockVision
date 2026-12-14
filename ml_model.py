@@ -20,7 +20,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.2.0"
+MODEL_VERSION = "1.3.0"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -376,6 +376,105 @@ def _selection_boundary(
     # If a news-covered sample is available, reserve its earliest possible
     # holdout too, so model selection cannot consume those final test labels.
     return min(boundaries)
+
+def intraday_signal_decision(
+    forecast_result: Mapping[str, Any] | None,
+    verdict: Mapping[str, Any] | None,
+    entry_price: float,
+    atr: float,
+    neutral_band: float = 0.0015,
+    atr_multiple: float = 1.5,
+) -> dict[str, Any]:
+    """Classify an intraday forecast without bypassing the holdout gate.
+
+    A failed validation is reported as a directional WATCH when the forecast
+    is directional and the projected move clears the risk-distance filter.
+    It is never promoted to BUY/SELL. Neutral, conflicting or too-small moves
+    remain NO TRADE, with a stock-specific reason.
+    """
+    result = forecast_result or {}
+    view = verdict or {}
+    entry = safe_num(entry_price)
+    volatility = safe_num(atr)
+    estimate = safe_num(result.get("estimate"))
+    expected_return = safe_num(result.get("return"))
+
+    if not all(np.isfinite(value) and value > 0 for value in (entry, volatility, estimate)):
+        return {
+            "action": "UNAVAILABLE",
+            "direction": 0,
+            "is_tradeable": False,
+            "projected_move": np.nan,
+            "minimum_move": np.nan,
+            "reason": "Entry, forecast estimate or ATR is unavailable.",
+            "validation_passed": False,
+            "validation_detail": "Validation metrics unavailable.",
+        }
+
+    if not np.isfinite(expected_return):
+        expected_return = estimate / entry - 1.0
+    projected_move = estimate / entry - 1.0
+    raw_tilt = str(view.get("raw_tilt", "UNAVAILABLE")).upper()
+    direction = 1 if raw_tilt == "BULLISH" else -1 if raw_tilt == "BEARISH" else 0
+    validation_passed = bool(view.get("validation_passed", False))
+    risk_distance = atr_multiple * volatility
+    minimum_move = max(neutral_band * entry, risk_distance)
+
+    mae = safe_num(result.get("mae"))
+    baseline_mae = safe_num(result.get("baseline_mae"))
+    directional_accuracy = safe_num(result.get("directional_accuracy"))
+    test_count = int(safe_num(result.get("test_count")) or 0)
+    metric_parts: list[str] = []
+    if np.isfinite(directional_accuracy):
+        metric_parts.append(f"direction accuracy {directional_accuracy:.1%}")
+    if np.isfinite(mae) and np.isfinite(baseline_mae):
+        metric_parts.append(f"MAE {mae:.3%} vs zero-return baseline {baseline_mae:.3%}")
+    if test_count > 0:
+        metric_parts.append(f"{test_count} holdout bars")
+    validation_detail = " · ".join(metric_parts) or str(
+        view.get("validation_note") or "Validation metrics unavailable."
+    )
+
+    if direction == 0:
+        action = "NO TRADE"
+        reason = (
+            f"Forecast is neutral ({expected_return:+.2%}); the directional band is "
+            f"±{neutral_band:.2%}."
+        )
+    elif direction * (estimate - entry) <= 0:
+        action = "NO TRADE"
+        side = "bullish" if direction > 0 else "bearish"
+        reason = f"The {side} model direction conflicts with the projected price relative to entry."
+    elif abs(estimate - entry) < minimum_move:
+        action = "NO TRADE"
+        reason = (
+            f"Projected move {abs(projected_move):.2%} is below the required "
+            f"risk-distance threshold {minimum_move / entry:.2%}."
+        )
+    elif not validation_passed:
+        action = "BULLISH WATCH" if direction > 0 else "BEARISH WATCH"
+        validation_note = str(
+            view.get("validation_note") or "The independent holdout checks were not passed."
+        )
+        reason = (
+            f"Directional setup detected, but not validated: {validation_note} "
+            "Watch only; no trade levels are issued."
+        )
+    else:
+        action = "BUY" if direction > 0 else "SELL"
+        reason = "Holdout validation passed and the projected move clears the risk-distance threshold."
+
+    return {
+        "action": action,
+        "direction": direction,
+        "is_tradeable": action in {"BUY", "SELL"},
+        "projected_move": float(projected_move),
+        "minimum_move": float(minimum_move),
+        "reason": reason,
+        "validation_passed": validation_passed,
+        "validation_detail": validation_detail,
+    }
+
 
 def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, Any]:
     """Turn a model return estimate into a cautious, validation-aware verdict."""
@@ -873,8 +972,9 @@ def select_best_recommendation_forecast(
 # Fundamental + market risk scoring
 # ---------------------------------------------------------------------------
 # All risk scores are oriented in the same direction: 0 = lower risk, 100 =
-# higher risk. Display scores are rounded to the nearest 10 points.
-RISK_MODEL_VERSION = "1.0.0"
+# higher risk. The 0-10 card displays one decimal; the companion 0-100 score
+# is rounded to the nearest 10 points.
+RISK_MODEL_VERSION = "1.1.0"
 RISK_MIN_COVERAGE = 0.70
 
 RISK_METRIC_WEIGHTS: dict[str, float] = {
@@ -1181,10 +1281,11 @@ def calculate_stock_risk(
 
     Returns
     -------
-    A JSON-serialisable dictionary. Scores are 0-100 (higher = more risk), and
-    also supplied as a 0-10 score. The displayed 0-100 score is rounded to a
-    multiple of 10. Low coverage returns a provisional score but no official
-    score or risk label.
+    A JSON-serialisable dictionary. The raw weighted score is retained to two
+    decimals internally; the card displays it to one decimal on a 0-10 scale.
+    The companion 0-100 headline score is rounded to a multiple of 10. Low
+    coverage returns a
+    provisional score but no official score or risk label.
     """
     if not isinstance(fundamentals, Mapping):
         raise TypeError("fundamentals must be a mapping of metric names to values.")
@@ -1220,12 +1321,19 @@ def calculate_stock_risk(
         metric: _lookup_risk_value(data, names)
         for metric, names in aliases.items()
     }
-    if metric_values["max_drawdown"] is None:
+    # Provider payloads often include a key with NaN/None rather than omitting
+    # the key. Derive from price history whenever the supplied value is not a
+    # finite number; testing only `is None` silently blocked both fallbacks.
+    if not np.isfinite(safe_num(metric_values["max_drawdown"])):
         derived_drawdown = _derive_max_drawdown(historical_prices)
         metric_values["max_drawdown"] = derived_drawdown if np.isfinite(derived_drawdown) else None
-    if metric_values["beta"] is None:
-        derived_beta = _derive_beta(historical_prices, benchmark_prices)
-        metric_values["beta"] = derived_beta if np.isfinite(derived_beta) else None
+    # Prefer a beta computed from aligned stock/benchmark closes. A vendor beta
+    # is only the fallback when there are not enough paired observations.
+    derived_beta = _derive_beta(historical_prices, benchmark_prices)
+    if np.isfinite(derived_beta):
+        metric_values["beta"] = derived_beta
+    elif not np.isfinite(safe_num(metric_values["beta"])):
+        metric_values["beta"] = None
     governance_score = _governance_risk(data)
     metric_values["auditor_governance"] = governance_score if np.isfinite(governance_score) else None
 
@@ -1277,6 +1385,11 @@ def calculate_stock_risk(
 
     provisional_rounded = round_to_ten(provisional_raw) if np.isfinite(provisional_raw) else None
     official_rounded = provisional_rounded if enough_data else None
+    # Preserve fine-grained differences on the 0-10 card. The separate 0-100
+    # headline score remains rounded to the user's requested 10-point bands.
+    provisional_score_10 = round(float(provisional_raw) / 10.0, 2) if np.isfinite(provisional_raw) else None
+    official_score_10 = provisional_score_10 if enough_data else None
+    official_risk_level = _risk_level(provisional_raw) if enough_data else _risk_level(None)
     category_scores = {
         category: round(numerator / category_denominators[category], 2)
         for category, numerator in category_numerators.items()
@@ -1309,10 +1422,12 @@ def calculate_stock_risk(
         "model_version": RISK_MODEL_VERSION,
         "risk_score_raw_100": round(float(provisional_raw), 2) if np.isfinite(provisional_raw) else None,
         "risk_score_100": official_rounded,
-        "risk_score_10": round(official_rounded / 10.0, 1) if official_rounded is not None else None,
+        "risk_score_10": official_score_10,
+        "risk_score_rounded_10": round(official_rounded / 10.0, 1) if official_rounded is not None else None,
         "provisional_score_100": provisional_rounded,
-        "provisional_score_10": round(provisional_rounded / 10.0, 1) if provisional_rounded is not None else None,
-        "risk_level": _risk_level(official_rounded),
+        "provisional_score_10": provisional_score_10,
+        "provisional_score_rounded_10": round(provisional_rounded / 10.0, 1) if provisional_rounded is not None else None,
+        "risk_level": official_risk_level,
         "assessment_status": "ASSESSED" if enough_data else "INSUFFICIENT_DATA",
         "coverage_pct": round(coverage * 100.0, 1),
         "minimum_coverage_pct": round(float(min_coverage) * 100.0, 1),
@@ -1326,11 +1441,141 @@ def calculate_stock_risk(
         "missing_metrics": missing_metrics,
         "sector_excluded_metrics": excluded_metrics,
         "scoring_note": (
-            "Higher scores indicate higher risk. The displayed score is rounded to the nearest 10. "
-            "Missing data is excluded and remaining weights are renormalised; coverage is shown separately. "
+            "Higher scores indicate higher risk. The 0-10 card shows the weighted raw score to one decimal; "
+            "the companion 0-100 score is rounded to the nearest 10. Missing data is excluded and "
+            "remaining weights are renormalised; coverage is shown separately. "
             "A provisional score is not presented as an official score when coverage is below the threshold."
         ),
     }
+
+
+def _risk_card_palette(score_100: float | None, assessed: bool) -> dict[str, str]:
+    """Return a severity-matched colour palette for the complete risk card.
+
+    The same score bands as ``_risk_level`` drive the accent, left border and
+    background. This keeps the card's colour semantics consistent with its
+    displayed risk classification.
+    """
+    if not assessed or score_100 is None or not np.isfinite(score_100):
+        return {
+            "accent": "#94A3B8",
+            "border": "#94A3B8",
+            "background_start": "#1B2A39",
+            "background_end": "#172432",
+        }
+
+    score = min(100.0, max(0.0, float(score_100)))
+    if score <= 20:
+        return {
+            "accent": "#34D399",
+            "border": "#34D399",
+            "background_start": "#10352E",
+            "background_end": "#102D37",
+        }
+    if score <= 40:
+        return {
+            "accent": "#2DD4BF",
+            "border": "#2DD4BF",
+            "background_start": "#0F343A",
+            "background_end": "#102C3B",
+        }
+    if score <= 60:
+        return {
+            "accent": "#FBBF24",
+            "border": "#FBBF24",
+            "background_start": "#382D16",
+            "background_end": "#292B2B",
+        }
+    if score <= 80:
+        return {
+            "accent": "#FB923C",
+            "border": "#FB923C",
+            "background_start": "#3A261A",
+            "background_end": "#2C2730",
+        }
+    return {
+        "accent": "#FB7185",
+        "border": "#FB7185",
+        "background_start": "#3B1F2A",
+        "background_end": "#292330",
+    }
+
+
+def _risk_card_display_fields(
+    risk_result: Mapping[str, Any],
+    stock_name: str,
+    ticker: str,
+) -> dict[str, str]:
+    """Build escaped display fields and severity colours for the risk card."""
+    status = str(risk_result.get("assessment_status", "INSUFFICIENT_DATA"))
+    score = risk_result.get("risk_score_10")
+    provisional = risk_result.get("provisional_score_10")
+    coverage = safe_num(risk_result.get("coverage_pct", 0))
+    coverage = coverage if np.isfinite(coverage) else 0.0
+    label = str(risk_result.get("risk_level", "INSUFFICIENT DATA"))
+
+    score_label = "RISK SCORE"
+    if status == "ASSESSED" and score is not None:
+        score_value = safe_num(score)
+        score_text = f"{score_value:.1f}/10" if np.isfinite(score_value) else "--/10"
+        raw_score = safe_num(risk_result.get("risk_score_raw_100"))
+        if not np.isfinite(raw_score) and np.isfinite(score_value):
+            raw_score = score_value * 10.0
+        palette = _risk_card_palette(raw_score, assessed=True)
+        headline = label
+        subline = (
+            f"{int(risk_result.get('metrics_available', 0))}/"
+            f"{int(risk_result.get('metrics_expected', 0))} inputs scored · "
+            f"{coverage:.0f}% weighted data coverage"
+        )
+    else:
+        provisional_value = safe_num(provisional)
+        has_provisional_score = np.isfinite(provisional_value)
+        # Keep the provisional number visible, but label it explicitly. The
+        # assessment remains incomplete and uses the neutral palette until the
+        # minimum evidence threshold is met; this is not an official rating.
+        score_label = "PROVISIONAL SCORE" if has_provisional_score else "RISK SCORE"
+        score_text = f"{provisional_value:.1f}/10" if has_provisional_score else "--/10"
+        palette = _risk_card_palette(None, assessed=False)
+        headline = "ASSESSMENT INCOMPLETE"
+        subline = (
+            f"{int(risk_result.get('metrics_available', 0))}/"
+            f"{int(risk_result.get('metrics_expected', 0))} inputs scored · "
+            f"{coverage:.0f}% weighted data coverage"
+        )
+
+    return {
+        "stock_name": html_escape(str(stock_name), quote=True),
+        "ticker": html_escape(str(ticker), quote=True),
+        "headline": html_escape(headline, quote=True),
+        "subline": html_escape(subline, quote=True),
+        "score_label": html_escape(score_label, quote=True),
+        "score": html_escape(score_text, quote=True),
+        **palette,
+    }
+
+
+def render_risk_card_markup(
+    risk_result: Mapping[str, Any],
+    stock_name: str = "Stock",
+    ticker: str = "",
+) -> str:
+    """Return a compact in-page risk card fragment (no iframe/document wrapper)."""
+    fields = _risk_card_display_fields(risk_result, stock_name, ticker)
+    return f"""<div class=\"sv-risk-summary-shell\">
+  <section class=\"sv-risk-summary-card\" aria-label=\"Stock risk score\" style=\"--sv-risk-summary-accent:{fields['accent']};--sv-risk-summary-border:{fields['border']};--sv-risk-summary-bg-start:{fields['background_start']};--sv-risk-summary-bg-end:{fields['background_end']}\">
+    <div class=\"sv-risk-summary-left\">
+      <div class=\"sv-risk-summary-eyebrow\">RISK VIEW</div>
+      <div class=\"sv-risk-summary-headline\">{fields['headline']}</div>
+      <div class=\"sv-risk-summary-subline\">{fields['stock_name']} · {fields['subline']}</div>
+    </div>
+    <div class=\"sv-risk-summary-right\">
+      <div class=\"sv-risk-summary-label\">{fields['score_label']}</div>
+      <div class=\"sv-risk-summary-score\">{fields['score']}</div>
+      <div class=\"sv-risk-summary-ticker\">{fields['ticker']}</div>
+    </div>
+  </section>
+</div>"""
 
 
 def render_risk_card_html(
@@ -1338,62 +1583,38 @@ def render_risk_card_html(
     stock_name: str = "Stock",
     ticker: str = "",
 ) -> str:
-    """Render a compact dark/cyan HTML risk card inspired by the supplied UI."""
-    status = str(risk_result.get("assessment_status", "INSUFFICIENT_DATA"))
-    score = risk_result.get("risk_score_10")
-    provisional = risk_result.get("provisional_score_10")
-    coverage = risk_result.get("coverage_pct", 0)
-    label = str(risk_result.get("risk_level", "INSUFFICIENT DATA"))
-
-    if status == "ASSESSED" and score is not None:
-        score_text = f"{float(score):.1f}/10"
-        accent = "#2dd4bf" if float(score) <= 4 else "#fbbf24" if float(score) <= 6 else "#fb7185"
-        headline = label
-        subline = f"{int(risk_result.get('metrics_available', 0))} parameters assessed · {float(coverage):.0f}% data coverage"
-    else:
-        score_text = "--/10"
-        accent = "#fbbf24"
-        headline = "ASSESSMENT INCOMPLETE"
-        provisional_text = f" · Provisional {float(provisional):.1f}/10" if provisional is not None else ""
-        subline = f"{float(coverage):.0f}% data coverage{provisional_text}"
-
-    safe_name = html_escape(str(stock_name))
-    safe_ticker = html_escape(str(ticker))
-    safe_headline = html_escape(headline)
-    safe_subline = html_escape(subline)
-    safe_score = html_escape(score_text)
+    """Render the compact risk card as a standalone HTML document."""
+    markup = render_risk_card_markup(risk_result, stock_name=stock_name, ticker=ticker)
     return f"""<!doctype html>
-<html lang="en">
+<html lang=\"en\">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{safe_name} · AI Risk View</title>
+<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+<title>{html_escape(str(stock_name), quote=True)} · Risk View</title>
 <style>
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; padding: 18px; background: #071923; font-family: Inter, Arial, sans-serif; color: #f6fbff; }}
-  .risk-card {{ width: 100%; max-width: 760px; min-height: 112px; margin: 0 auto; padding: 18px 22px; display: flex; align-items: center; justify-content: space-between; gap: 18px; border-left: 4px solid #27b9e6; border-radius: 13px; background: linear-gradient(110deg, #102e3d 0%, #102a39 100%); box-shadow: 0 12px 28px rgba(0,0,0,.22); }}
-  .left {{ min-width: 0; }} .eyebrow {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.5px; font-weight: 800; margin-bottom: 7px; }}
-  .headline {{ color: {accent}; font-size: clamp(17px, 3vw, 23px); line-height: 1.1; font-weight: 900; }}
-  .subline {{ color: #c0d1dc; font-size: 11px; margin-top: 9px; }}
-  .right {{ text-align: right; flex: 0 0 auto; }} .score-label {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.2px; font-weight: 800; margin-bottom: 4px; }}
-  .score {{ color: #fff; font-size: clamp(29px, 5vw, 42px); font-weight: 900; letter-spacing: -1.6px; white-space: nowrap; }}
-  .ticker {{ color: #91aebb; font-size: 10px; margin-top: 5px; }}
-  @media (max-width: 430px) {{ body {{ padding: 8px; }} .risk-card {{ padding: 15px; }} .subline {{ max-width: 180px; line-height: 1.4; }} }}
+  html, body {{ width: 100%; min-height: 0; margin: 0; padding: 0; background: transparent; overflow: hidden; }}
+  body {{ font-family: Inter, Arial, sans-serif; color: #f6fbff; }}
+  .sv-risk-summary-shell {{ width: 560px; max-width: 100%; margin: 0; }}
+  .sv-risk-summary-card {{ width: 100%; min-height: 92px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-left: 4px solid var(--sv-risk-summary-border, #27b9e6); border-radius: 11px; background: linear-gradient(110deg, var(--sv-risk-summary-bg-start, #102e3d) 0%, var(--sv-risk-summary-bg-end, #102a39) 100%); box-shadow: 0 7px 18px rgba(0,0,0,.16); }}
+  .sv-risk-summary-left {{ min-width: 0; }}
+  .sv-risk-summary-eyebrow, .sv-risk-summary-label {{ color: #a9c0ce; font-size: 10px; letter-spacing: 1.3px; font-weight: 800; }}
+  .sv-risk-summary-eyebrow {{ margin-bottom: 6px; }}
+  .sv-risk-summary-headline {{ color: var(--sv-risk-summary-accent); font-size: 23px; line-height: 1.08; font-weight: 900; }}
+  .sv-risk-summary-subline {{ color: #c0d1dc; font-size: 11px; line-height: 1.35; margin-top: 7px; }}
+  .sv-risk-summary-right {{ text-align: right; flex: 0 0 auto; }}
+  .sv-risk-summary-label {{ margin-bottom: 3px; }}
+  .sv-risk-summary-score {{ color: #fff; font-size: 38px; line-height: 1.05; font-weight: 900; letter-spacing: -1.5px; white-space: nowrap; }}
+  .sv-risk-summary-ticker {{ color: #91aebb; font-size: 9px; margin-top: 3px; }}
+  @media (max-width: 560px) {{
+    .sv-risk-summary-card {{ min-height: 86px; padding: 11px 12px; gap: 9px; }}
+    .sv-risk-summary-eyebrow, .sv-risk-summary-label {{ font-size: 9px; }}
+    .sv-risk-summary-headline {{ font-size: 18px; }}
+    .sv-risk-summary-subline {{ font-size: 9px; line-height: 1.3; }}
+    .sv-risk-summary-score {{ font-size: clamp(25px, 7vw, 32px); }}
+  }}
 </style>
 </head>
-<body>
-  <section class="risk-card" aria-label="AI stock risk score">
-    <div class="left">
-      <div class="eyebrow">AI RISK VIEW</div>
-      <div class="headline">{safe_headline}</div>
-      <div class="subline">{safe_name} · {safe_subline}</div>
-    </div>
-    <div class="right">
-      <div class="score-label">RISK SCORE</div>
-      <div class="score">{safe_score}</div>
-      <div class="ticker">{safe_ticker}</div>
-    </div>
-  </section>
-</body>
+<body>{markup}</body>
 </html>"""
 
 
