@@ -2310,9 +2310,9 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
 .sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
 
-/* Fair-entry card: constrained to the narrow marked slot in the right column. */
-.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:160px!important;max-width:160px!important;min-width:160px!important;margin:56px 0 16px 4px!important;padding:0!important;align-self:flex-start!important;flex:0 0 160px!important;}}
-.sv-fair-entry-card {{position:relative!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:flex-start!important;gap:0!important;box-sizing:border-box!important;width:160px!important;max-width:160px!important;min-width:160px!important;height:244px!important;min-height:244px!important;max-height:244px!important;padding:14px 11px!important;border:1px solid rgba(137,164,188,.24)!important;border-left:3px solid #d7b86b!important;border-radius:13px!important;background:radial-gradient(circle at 100% 0%,rgba(215,184,107,.10),transparent 42%),linear-gradient(150deg,#1a2d3e 0%,#112331 100%)!important;box-shadow:0 8px 24px rgba(0,0,0,.18)!important;overflow:hidden!important;}}
+/* Fair-entry card: aligned to the top recommendation card and sized to the full two-card stack. */
+.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:160px!important;max-width:100%!important;min-width:0!important;margin:39px 0 10px 4px!important;padding:0!important;align-self:flex-start!important;flex:0 1 160px!important;}}
+.sv-fair-entry-card {{position:relative!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:flex-start!important;gap:0!important;box-sizing:border-box!important;width:100%!important;max-width:160px!important;min-width:0!important;height:208px!important;min-height:208px!important;max-height:208px!important;padding:14px 11px!important;border:1px solid rgba(137,164,188,.24)!important;border-left:3px solid #d7b86b!important;border-radius:13px!important;background:radial-gradient(circle at 100% 0%,rgba(215,184,107,.10),transparent 42%),linear-gradient(150deg,#1a2d3e 0%,#112331 100%)!important;box-shadow:0 8px 24px rgba(0,0,0,.18)!important;overflow:hidden!important;}}
 .sv-fair-entry-eyebrow {{display:flex!important;align-items:center!important;gap:6px!important;color:#d9c58f!important;font-size:8px!important;font-weight:900!important;letter-spacing:1px!important;line-height:1.2!important;}}
 .sv-fair-entry-eyebrow:before {{content:''!important;display:inline-block!important;width:6px!important;height:6px!important;flex:0 0 6px!important;border-radius:50%!important;background:#d7b86b!important;box-shadow:0 0 9px rgba(215,184,107,.6)!important;}}
 .sv-fair-entry-title {{color:#aebdca!important;font-size:8px!important;font-weight:800!important;letter-spacing:.075em!important;line-height:1.25!important;margin-top:10px!important;text-transform:uppercase!important;}}
@@ -8558,7 +8558,7 @@ def calculate_fair_entry_details(recommendation: dict[str, Any]) -> dict[str, An
 
 
 def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
-    """Render a fixed-size fair-entry card in the right-hand recommendation column."""
+    """Render a compact fair-entry card aligned with the two-card recommendation stack."""
     details = calculate_fair_entry_details(recommendation)
     fair_entry = safe_num(details.get("fair_entry_price"))
     spot = safe_num(recommendation.get("spot")) if isinstance(recommendation, dict) else np.nan
