@@ -2291,13 +2291,14 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-return {{font-family:'DM Mono',monospace;font-size:clamp(1.75rem,3vw,2.35rem);font-weight:950;letter-spacing:-.055em;line-height:1;color:#fff;text-align:right;white-space:nowrap;}}
 .sv-rec-return-label {{font-size:.62rem;color:#aebdca;font-weight:850;letter-spacing:.11em;text-transform:uppercase;text-align:right;margin-bottom:6px;}}
 .sv-rec-meta {{font-size:.72rem;color:#b5c7d6;font-weight:650;margin-top:6px;}}
-.sv-rec-panel-shell,.sv-intraday-panel-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:0 0 14px 0!important;}}
-.sv-rec-details-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:7px 0 14px 0!important;}}
+.sv-rec-panel-shell {{display:block!important;width:560px!important;max-width:100%!important;box-sizing:border-box;margin:0 0 14px 0!important;}}
+.sv-intraday-panel-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:0 0 14px 0!important;}}
+.sv-rec-details-shell {{display:block!important;width:560px!important;max-width:100%!important;box-sizing:border-box;margin:7px 0 14px 0!important;}}
 .sv-rec-panel-title {{color:#39a9e8;font-weight:800;font-size:.95rem;margin:5px 0 10px;}}
 .sv-rec-main-card {{box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:88px;padding:14px 16px;border-radius:11px;border-left:4px solid var(--sv-rec-accent);background:var(--sv-rec-bg);box-shadow:0 7px 18px rgba(0,0,0,.16);}}
 
 /* Compact Risk View: same 560px footprint as the recommendation card. */
-.sv-risk-summary-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;min-width:0!important;box-sizing:border-box!important;margin:0 0 7px 0!important;padding:0!important;background:transparent!important;border:0!important;}}
+.sv-risk-summary-shell {{display:block!important;width:560px!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;margin:0 0 7px 0!important;padding:0!important;background:transparent!important;border:0!important;}}
 .sv-risk-summary-card {{display:flex!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;min-height:92px!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;padding:12px 16px!important;border:0!important;border-left:4px solid var(--sv-risk-summary-border,#27b9e6)!important;border-radius:11px!important;background:linear-gradient(110deg,var(--sv-risk-summary-bg-start,#102e3d) 0%,var(--sv-risk-summary-bg-end,#102a39) 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;}}
 .sv-risk-summary-left {{min-width:0!important;flex:1 1 auto!important;}}
 .sv-risk-summary-eyebrow,.sv-risk-summary-label {{color:#a9c0ce!important;font-size:10px!important;letter-spacing:1.3px!important;font-weight:800!important;line-height:1.25!important;}}
@@ -13833,10 +13834,11 @@ elif page == "Explore Stocks":
             # Research combines the recommendation, forecasting and risk modules inline.
             research_history = get_history(exchange_symbol, "5y")
             if not research_history.empty:
-                # Keep Research + Risk stacked in the left column and place the
-                # fixed-size valuation card to their right, aligned to the left edge
-                # of its own column. The columns collapse naturally on narrow screens.
-                recommendation_col, valuation_col = st.columns([560, 340], gap="large")
+                # Give the 560px recommendation/risk stack enough column width to
+                # avoid spilling underneath the valuation card. Both left and right
+                # shells cap at their column width, and the valuation card starts at
+                # the left edge of the right column with a small consistent gutter.
+                recommendation_col, valuation_col = st.columns([68, 32], gap="small")
                 with recommendation_col:
                     research_rec = show_recommendation_panel(
                         research_history, "Our recommendation", exchange_symbol
