@@ -2309,20 +2309,19 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
 .sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
 
-/* Clean valuation panel: aligned to the recommendation stack, with no dead space. */
-.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;margin:41px 0 10px!important;}}
-.sv-fair-entry-card {{position:relative!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:flex-start!important;gap:0!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;min-height:220px!important;height:220px!important;padding:19px 18px!important;border:1px solid rgba(137,164,188,.24)!important;border-left:3px solid #d7b86b!important;border-radius:14px!important;background:radial-gradient(circle at 100% 0%,rgba(215,184,107,.10),transparent 42%),linear-gradient(150deg,#1a2d3e 0%,#112331 100%)!important;box-shadow:0 8px 24px rgba(0,0,0,.18)!important;overflow:hidden!important;}}
-.sv-fair-entry-eyebrow {{display:flex!important;align-items:center!important;gap:7px!important;color:#d9c58f!important;font-size:9px!important;font-weight:900!important;letter-spacing:1.25px!important;line-height:1.25!important;}}
+/* Fair-entry card: fixed desktop footprint, left-aligned below the research stack. */
+.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:340px!important;max-width:calc(100vw - 40px)!important;min-width:0!important;margin:14px 0 16px!important;padding:0!important;}}
+.sv-fair-entry-card {{position:relative!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:flex-start!important;gap:0!important;box-sizing:border-box!important;width:340px!important;max-width:100%!important;min-width:0!important;height:158px!important;min-height:158px!important;padding:14px 16px!important;border:1px solid rgba(137,164,188,.24)!important;border-left:3px solid #d7b86b!important;border-radius:13px!important;background:radial-gradient(circle at 100% 0%,rgba(215,184,107,.10),transparent 42%),linear-gradient(150deg,#1a2d3e 0%,#112331 100%)!important;box-shadow:0 8px 24px rgba(0,0,0,.18)!important;overflow:hidden!important;}}
+.sv-fair-entry-eyebrow {{display:flex!important;align-items:center!important;gap:7px!important;color:#d9c58f!important;font-size:9px!important;font-weight:900!important;letter-spacing:1.15px!important;line-height:1.2!important;}}
 .sv-fair-entry-eyebrow:before {{content:''!important;display:inline-block!important;width:6px!important;height:6px!important;border-radius:50%!important;background:#d7b86b!important;box-shadow:0 0 9px rgba(215,184,107,.6)!important;}}
-.sv-fair-entry-title {{color:#aebdca!important;font-size:10px!important;font-weight:800!important;letter-spacing:.09em!important;line-height:1.3!important;margin-top:17px!important;text-transform:uppercase!important;}}
-.sv-fair-entry-value {{color:#fff!important;font:900 clamp(1.35rem,2.2vw,1.8rem)/1.12 'DM Mono',monospace!important;letter-spacing:-.05em!important;overflow-wrap:anywhere!important;margin-top:6px!important;font-variant-numeric:tabular-nums!important;}}
-.sv-fair-entry-status {{display:inline-flex!important;align-items:center!important;max-width:100%!important;box-sizing:border-box!important;padding:6px 9px!important;border-radius:8px!important;font-size:9px!important;font-weight:900!important;letter-spacing:.025em!important;line-height:1.25!important;margin-top:14px!important;white-space:normal!important;overflow-wrap:anywhere!important;}}
+.sv-fair-entry-title {{color:#aebdca!important;font-size:9px!important;font-weight:800!important;letter-spacing:.09em!important;line-height:1.25!important;margin-top:10px!important;text-transform:uppercase!important;}}
+.sv-fair-entry-value {{color:#fff!important;font:900 25px/1.08 'DM Mono',monospace!important;letter-spacing:-.05em!important;overflow-wrap:anywhere!important;margin-top:4px!important;font-variant-numeric:tabular-nums!important;}}
+.sv-fair-entry-status {{display:inline-flex!important;align-items:center!important;max-width:100%!important;box-sizing:border-box!important;padding:5px 8px!important;border-radius:8px!important;font-size:8px!important;font-weight:900!important;letter-spacing:.025em!important;line-height:1.2!important;margin-top:9px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}}
 .sv-fair-entry-status.good {{color:#73dfbf!important;background:rgba(51,190,150,.12)!important;border:1px solid rgba(51,190,150,.3)!important;}}
 .sv-fair-entry-status.wait {{color:#f2ca79!important;background:rgba(223,174,76,.12)!important;border:1px solid rgba(223,174,76,.3)!important;}}
 .sv-fair-entry-status.muted {{color:#bdc8d4!important;background:rgba(145,160,180,.12)!important;border:1px solid rgba(145,160,180,.22)!important;}}
-.sv-fair-entry-method {{color:#98aaba!important;font-size:10px!important;line-height:1.35!important;margin-top:auto!important;padding-top:14px!important;overflow-wrap:anywhere!important;}}
-@media (max-width:900px) {{.sv-fair-entry-card {{height:auto!important;min-height:0!important;padding:16px!important;}}.sv-fair-entry-method {{margin-top:12px!important;padding-top:0!important;}}}}
-@media (max-width:760px) {{.sv-fair-entry-shell {{margin:8px 0 12px!important;}}}}
+.sv-fair-entry-method {{color:#98aaba!important;font-size:9px!important;line-height:1.25!important;margin-top:auto!important;padding-top:7px!important;overflow-wrap:anywhere!important;}}
+@media (max-width:760px) {{.sv-fair-entry-shell {{width:340px!important;max-width:calc(100vw - 32px)!important;margin:12px 0 14px!important;}}.sv-fair-entry-card {{width:100%!important;height:158px!important;min-height:158px!important;padding:13px 14px!important;}}}}
 
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
 .sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
@@ -8558,7 +8557,7 @@ def calculate_fair_entry_details(recommendation: dict[str, Any]) -> dict[str, An
 
 
 def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
-    """Render a compact 12-month-max fair-entry card beside research/risk views."""
+    """Render a fixed-size 12-month-max fair-entry card below the research/risk stack."""
     details = calculate_fair_entry_details(recommendation)
     fair_entry = safe_num(details.get("fair_entry_price"))
     spot = safe_num(recommendation.get("spot")) if isinstance(recommendation, dict) else np.nan
@@ -13834,13 +13833,12 @@ elif page == "Explore Stocks":
             # Research combines the recommendation, forecasting and risk modules inline.
             research_history = get_history(exchange_symbol, "5y")
             if not research_history.empty:
-                recommendation_column, fair_entry_column = st.columns([3, 1], gap="medium")
-                with recommendation_column:
-                    research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
-                    render_research_risk_card(exchange_symbol)
-                    render_recommendation_price_details(research_rec)
-                with fair_entry_column:
-                    render_fair_entry_price_card(research_rec)
+                # Keep the recommendation and risk cards in one left-aligned stack.
+                # The fixed-size valuation card follows underneath, not in a side column.
+                research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
+                render_research_risk_card(exchange_symbol)
+                render_recommendation_price_details(research_rec)
+                render_fair_entry_price_card(research_rec)
 
                 # A compact downloadable summary report complements the layout's
                 # Summary report link without adding another dashboard/card section.
