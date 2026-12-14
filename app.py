@@ -14,13 +14,13 @@ import zipfile
 from PIL import Image as PILImage
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from html import escape as html_escape, unescape as html_unescape
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.request import Request, urlopen, build_opener, HTTPCookieProcessor
 from urllib.parse import urlencode, urljoin, urlparse
 
@@ -45,7 +45,191 @@ from plotly.subplots import make_subplots
 import ml_model
 import kotak_neo_equity  # Primary read-only NSE/BSE quotes and historical candles
 from ui_compat import get_native_dataframe_api
-from stockvision_risk_pipeline import choose_reporting_basis, build_ttm_statement_bundle, statement_bundle_complete, latest_statement_period
+
+
+# ---------------------------------------------------------------------------
+# Inline risk statement helpers. Kept in app.py to avoid a deploy-time local
+# module import failure on Streamlit Community Cloud.
+# ---------------------------------------------------------------------------
+STATEMENT_LABELS = ("Income statement", "Balance sheet", "Cash flow")
+
+DEFAULT_FRESHNESS_DAYS = 120
+
+def _period_columns(frame: pd.DataFrame | None) -> list[pd.Timestamp]:
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return []
+    dates = pd.to_datetime(list(frame.columns), errors="coerce")
+    result = sorted({pd.Timestamp(x).normalize() for x in dates if not pd.isna(x)})
+    return result
+
+def latest_statement_period(statements: Mapping[str, pd.DataFrame] | None) -> pd.Timestamp | None:
+    """Latest period common to all three statements, not the latest isolated row."""
+    if not isinstance(statements, Mapping):
+        return None
+    sets = [set(_period_columns(statements.get(label))) for label in STATEMENT_LABELS]
+    if any(not item for item in sets):
+        return None
+    common = set.intersection(*sets)
+    return max(common) if common else None
+
+def statement_bundle_complete(statements: Mapping[str, pd.DataFrame] | None) -> bool:
+    """Require all three statements to contain at least one usable period."""
+    if not isinstance(statements, Mapping):
+        return False
+    return all(
+        isinstance(statements.get(label), pd.DataFrame)
+        and not statements[label].empty
+        and bool(_period_columns(statements[label]))
+        for label in STATEMENT_LABELS
+    )
+
+def period_age_days(period_end: Any, today: date | datetime | None = None) -> float:
+    stamp = pd.to_datetime(period_end, errors="coerce")
+    if pd.isna(stamp):
+        return float("inf")
+    current = pd.Timestamp(today or datetime.now(timezone.utc)).tz_localize(None).normalize() if pd.Timestamp(today or datetime.now(timezone.utc)).tzinfo else pd.Timestamp(today or datetime.now(timezone.utc)).normalize()
+    stamp = pd.Timestamp(stamp).tz_localize(None).normalize() if pd.Timestamp(stamp).tzinfo else pd.Timestamp(stamp).normalize()
+    return float((current - stamp).days)
+
+def choose_reporting_basis(
+    standalone: Mapping[str, pd.DataFrame] | None,
+    consolidated: Mapping[str, pd.DataFrame] | None,
+    *,
+    max_age_days: int = DEFAULT_FRESHNESS_DAYS,
+    materially_newer_days: int = 30,
+    today: date | datetime | None = None,
+) -> tuple[dict[str, pd.DataFrame], str, dict[str, Any]]:
+    """Choose one complete accounting basis; never mix statements across bases.
+
+    Standalone wins when complete and fresh unless a complete consolidated set
+    has a reporting period materially newer. Consolidated is the fallback when
+    standalone is incomplete or stale. If neither is fresh, the newest complete
+    set is returned with `stale=True` so callers can reject its fundamentals.
+    """
+    standalone_dict = dict(standalone or {})
+    consolidated_dict = dict(consolidated or {})
+    s_complete = statement_bundle_complete(standalone_dict)
+    c_complete = statement_bundle_complete(consolidated_dict)
+    s_end = latest_statement_period(standalone_dict) if s_complete else None
+    c_end = latest_statement_period(consolidated_dict) if c_complete else None
+    s_age = period_age_days(s_end, today) if s_end is not None else float("inf")
+    c_age = period_age_days(c_end, today) if c_end is not None else float("inf")
+    s_fresh = s_complete and s_age <= max_age_days
+    c_fresh = c_complete and c_age <= max_age_days
+
+    choose_consolidated = False
+    reason = ""
+    if s_fresh:
+        if c_fresh and c_end is not None and s_end is not None and (c_end - s_end).days >= materially_newer_days:
+            choose_consolidated = True
+            reason = "Consolidated statements are materially newer than standalone statements."
+        else:
+            reason = "Complete, fresh standalone statements preferred."
+    elif c_fresh:
+        choose_consolidated = True
+        reason = "Standalone statements are incomplete or stale; complete, fresh consolidated set selected."
+    elif s_complete and c_complete:
+        choose_consolidated = c_end is not None and (s_end is None or c_end > s_end)
+        reason = "No complete basis is within the freshness window; newest complete set retained but marked stale."
+    elif c_complete:
+        choose_consolidated = True
+        reason = "Only the consolidated statement set is complete; freshness must be reviewed."
+    elif s_complete:
+        reason = "Only the standalone statement set is complete; freshness must be reviewed."
+    else:
+        return {}, "unavailable", {
+            "complete": False, "stale": True, "period_end": None,
+            "standalone_period_end": str(s_end.date()) if s_end is not None else None,
+            "consolidated_period_end": str(c_end.date()) if c_end is not None else None,
+            "reason": "Neither standalone nor consolidated contains all three statements.",
+        }
+
+    selected = consolidated_dict if choose_consolidated else standalone_dict
+    selected_end = c_end if choose_consolidated else s_end
+    selected_age = c_age if choose_consolidated else s_age
+    basis = "consolidated" if choose_consolidated else "standalone"
+    return selected, basis, {
+        "complete": True,
+        "stale": selected_age > max_age_days,
+        "period_end": str(selected_end.date()) if selected_end is not None else None,
+        "age_days": selected_age,
+        "standalone_period_end": str(s_end.date()) if s_end is not None else None,
+        "consolidated_period_end": str(c_end.date()) if c_end is not None else None,
+        "reason": reason,
+    }
+
+def _consecutive_quarters(periods: list[pd.Timestamp]) -> bool:
+    if len(periods) < 4:
+        return False
+    gaps = [(periods[i] - periods[i - 1]).days for i in range(1, len(periods))]
+    return all(60 <= gap <= 120 for gap in gaps)
+
+def _sum_columns(frame: pd.DataFrame, periods: list[pd.Timestamp]) -> pd.DataFrame:
+    lookup = {pd.Timestamp(c).normalize(): c for c in frame.columns if not pd.isna(pd.to_datetime(c, errors="coerce"))}
+    cols = [lookup[p] for p in periods if p in lookup]
+    selected = frame.loc[:, cols].apply(pd.to_numeric, errors="coerce")
+    return selected.sum(axis=1, min_count=len(periods)).to_frame(periods[-1])
+
+def build_ttm_statement_bundle(
+    quarterly: Mapping[str, pd.DataFrame] | None,
+) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
+    """Aggregate exactly four consecutive quarters; balance sheet is point-in-time.
+
+    Income and cash-flow rows are summed across four consecutive quarters.
+    When eight consecutive quarters exist, a second (prior-year) TTM column is
+    included for year-over-year growth calculations. Balance-sheet metrics use
+    the latest quarter only. No annualisation or partial-quarter estimation is
+    performed.
+    """
+    data = dict(quarterly or {})
+    if not statement_bundle_complete(data):
+        return {}, {"complete": False, "reason": "One or more quarterly statements are missing."}
+
+    period_sets = [set(_period_columns(data[label])) for label in STATEMENT_LABELS]
+    common = sorted(set.intersection(*period_sets))
+    if len(common) < 4 or not _consecutive_quarters(common[-4:]):
+        return {}, {"complete": False, "reason": "Four consecutive common quarter-ends are not available."}
+
+    latest_four = common[-4:]
+    income = _sum_columns(data["Income statement"], latest_four)
+    cash_flow = _sum_columns(data["Cash flow"], latest_four)
+    latest_balance_period = common[-1]
+    balance_frame = data["Balance sheet"]
+    balance_lookup = {
+        pd.Timestamp(c).normalize(): c
+        for c in balance_frame.columns
+        if not pd.isna(pd.to_datetime(c, errors="coerce"))
+    }
+    balance = balance_frame.loc[:, [balance_lookup[latest_balance_period]]].copy()
+    balance.columns = [latest_balance_period]
+
+    prior_ttm_included = False
+    if len(common) >= 8 and _consecutive_quarters(common[-8:]):
+        prior_four = common[-8:-4]
+        income_prior = _sum_columns(data["Income statement"], prior_four)
+        cash_prior = _sum_columns(data["Cash flow"], prior_four)
+        prior_period = prior_four[-1]
+        # Put both TTM columns in the result; risk helpers sort by date descending.
+        income = pd.concat([income, income_prior], axis=1)
+        cash_flow = pd.concat([cash_flow, cash_prior], axis=1)
+        prior_ttm_included = True
+
+    for label, frame in (("Income statement", income), ("Balance sheet", balance), ("Cash flow", cash_flow)):
+        original_attrs = dict(data[label].attrs)
+        frame.attrs.update(original_attrs)
+        frame.attrs["aggregation"] = "TTM from four consecutive quarterly filings" if label != "Balance sheet" else "Latest reported quarter; point-in-time balances"
+
+    return {
+        "Income statement": income,
+        "Balance sheet": balance,
+        "Cash flow": cash_flow,
+    }, {
+        "complete": True,
+        "period_end": str(latest_four[-1].date()),
+        "quarters_used": [str(value.date()) for value in latest_four],
+        "prior_ttm_available": prior_ttm_included,
+        "reason": "TTM built from four consecutive quarterly periods.",
+    }
 
 
 from stockvision_database import (
