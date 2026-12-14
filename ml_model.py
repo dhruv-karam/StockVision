@@ -974,7 +974,7 @@ def select_best_recommendation_forecast(
 # All risk scores are oriented in the same direction: 0 = lower risk, 100 =
 # higher risk. The 0-10 card displays one decimal; the companion 0-100 score
 # is rounded to the nearest 10 points.
-RISK_MODEL_VERSION = "1.2.0"
+RISK_MODEL_VERSION = "1.3.0"
 RISK_MIN_COVERAGE = 0.70
 
 # Auditor & Governance has been removed from the risk model. The remaining
