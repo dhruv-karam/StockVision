@@ -2309,8 +2309,8 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
 .sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
 
-/* Fair-entry card: fixed desktop footprint in the right column, aligned to its left edge. */
-.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:300px!important;max-width:100%!important;min-width:0!important;margin:39px 0 16px!important;padding:0!important;align-self:flex-start!important;}}
+/* Fair-entry card: fixed-size and right-aligned inside its column, leaving a clear gutter beside the research stack. */
+.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:300px!important;max-width:100%!important;min-width:0!important;margin:0 0 16px auto!important;padding:0!important;align-self:flex-end!important;}}
 .sv-fair-entry-card {{position:relative!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:flex-start!important;gap:0!important;box-sizing:border-box!important;width:300px!important;max-width:100%!important;min-width:0!important;height:158px!important;min-height:158px!important;padding:14px 16px!important;border:1px solid rgba(137,164,188,.24)!important;border-left:3px solid #d7b86b!important;border-radius:13px!important;background:radial-gradient(circle at 100% 0%,rgba(215,184,107,.10),transparent 42%),linear-gradient(150deg,#1a2d3e 0%,#112331 100%)!important;box-shadow:0 8px 24px rgba(0,0,0,.18)!important;overflow:hidden!important;}}
 .sv-fair-entry-eyebrow {{display:flex!important;align-items:center!important;gap:7px!important;color:#d9c58f!important;font-size:9px!important;font-weight:900!important;letter-spacing:1.15px!important;line-height:1.2!important;}}
 .sv-fair-entry-eyebrow:before {{content:''!important;display:inline-block!important;width:6px!important;height:6px!important;border-radius:50%!important;background:#d7b86b!important;box-shadow:0 0 9px rgba(215,184,107,.6)!important;}}
@@ -2321,7 +2321,7 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-fair-entry-status.wait {{color:#f2ca79!important;background:rgba(223,174,76,.12)!important;border:1px solid rgba(223,174,76,.3)!important;}}
 .sv-fair-entry-status.muted {{color:#bdc8d4!important;background:rgba(145,160,180,.12)!important;border:1px solid rgba(145,160,180,.22)!important;}}
 .sv-fair-entry-method {{color:#98aaba!important;font-size:9px!important;line-height:1.25!important;margin-top:auto!important;padding-top:7px!important;overflow-wrap:anywhere!important;}}
-@media (max-width:760px) {{.sv-fair-entry-shell {{width:100%!important;max-width:calc(100vw - 32px)!important;margin:12px 0 14px!important;}}.sv-fair-entry-card {{width:100%!important;height:158px!important;min-height:158px!important;padding:13px 14px!important;}}}}
+@media (max-width:760px) {{.sv-fair-entry-shell {{width:100%!important;max-width:calc(100vw - 32px)!important;margin:12px 0 14px auto!important;}}.sv-fair-entry-card {{width:100%!important;height:158px!important;min-height:158px!important;padding:13px 14px!important;}}}}
 
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
 .sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
