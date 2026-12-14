@@ -2309,6 +2309,21 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
 .sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
 
+/* 12-month-max fair-entry card; sits in the reserved right-hand column. */
+.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;margin:34px 0 10px!important;}}
+.sv-fair-entry-card {{box-sizing:border-box!important;width:100%!important;min-width:0!important;min-height:226px!important;padding:14px 12px!important;border:1px solid #304456!important;border-left:3px solid #d7b86b!important;border-radius:12px!important;background:linear-gradient(150deg,#182b3b 0%,#112331 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;}}
+.sv-fair-entry-eyebrow {{color:#d5c28f!important;font-size:9px!important;font-weight:850!important;letter-spacing:1.15px!important;line-height:1.25!important;}}
+.sv-fair-entry-title {{color:#c9d5df!important;font-size:10px!important;font-weight:850!important;letter-spacing:.07em!important;line-height:1.3!important;margin-top:9px!important;}}
+.sv-fair-entry-value {{color:#fff!important;font:900 clamp(1.2rem,2vw,1.65rem)/1.12 'DM Mono',monospace!important;letter-spacing:-.045em!important;overflow-wrap:anywhere!important;margin-top:9px!important;}}
+.sv-fair-entry-horizon {{color:#aebdca!important;font-size:10px!important;line-height:1.35!important;margin-top:8px!important;}}
+.sv-fair-entry-status {{display:inline-block!important;max-width:100%!important;box-sizing:border-box!important;padding:5px 7px!important;border-radius:7px!important;font-size:9px!important;font-weight:850!important;line-height:1.3!important;margin-top:10px!important;overflow-wrap:anywhere!important;}}
+.sv-fair-entry-status.good {{color:#73dfbf!important;background:rgba(51,190,150,.12)!important;border:1px solid rgba(51,190,150,.3)!important;}}
+.sv-fair-entry-status.wait {{color:#f2ca79!important;background:rgba(223,174,76,.12)!important;border:1px solid rgba(223,174,76,.3)!important;}}
+.sv-fair-entry-status.muted {{color:#bdc8d4!important;background:rgba(145,160,180,.12)!important;border:1px solid rgba(145,160,180,.22)!important;}}
+.sv-fair-entry-gap {{color:#c5d2df!important;font-size:10px!important;line-height:1.4!important;margin-top:8px!important;overflow-wrap:anywhere!important;}}
+.sv-fair-entry-method {{color:#8297a9!important;font-size:9px!important;line-height:1.4!important;margin-top:10px!important;overflow-wrap:anywhere!important;}}
+@media (max-width:760px) {{.sv-fair-entry-shell {{margin:8px 0 12px!important;}}.sv-fair-entry-card {{min-height:0!important;}}}}
+
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
 .sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
 .sv-rec-action {{font-size:25px;font-weight:900;color:var(--sv-rec-accent);line-height:1.12;}}
@@ -8482,6 +8497,116 @@ def apply_forecast_to_recommendation(
     })
     return recommendation
 
+FAIR_ENTRY_REQUIRED_ANNUAL_RETURN = 0.12
+
+
+def calculate_fair_entry_details(recommendation: dict[str, Any]) -> dict[str, Any]:
+    """Calculate a transparent entry ceiling from the selected 3–12 month target.
+
+    The fair-entry ceiling is the target price discounted by a 12% annual
+    minimum-return hurdle over the forecast's actual horizon. It is a research
+    threshold, not a claim of intrinsic value or a guaranteed future price.
+    """
+    unavailable = {
+        "fair_entry_price": np.nan,
+        "fair_entry_horizon_months": None,
+        "fair_entry_required_return": FAIR_ENTRY_REQUIRED_ANNUAL_RETURN,
+        "fair_entry_status": "Unavailable · no reliable target within 12 months",
+        "fair_entry_market_gap_pct": np.nan,
+        "fair_entry_method": "12% annual return hurdle",
+    }
+    if not isinstance(recommendation, dict):
+        return unavailable.copy()
+
+    spot = safe_num(recommendation.get("spot"))
+    target = safe_num(recommendation.get("target"))
+    months_raw = recommendation.get("target_timeframe_months")
+    try:
+        months = int(months_raw)
+    except (TypeError, ValueError, OverflowError):
+        return unavailable.copy()
+
+    if (
+        not np.isfinite(spot) or spot <= 0
+        or not np.isfinite(target) or target <= 0
+        or not 1 <= months <= RECOMMENDATION_MAX_MONTHS
+    ):
+        return unavailable.copy()
+
+    annual_hurdle = FAIR_ENTRY_REQUIRED_ANNUAL_RETURN
+    horizon_hurdle = (1.0 + annual_hurdle) ** (months / 12.0) - 1.0
+    fair_entry = target / (1.0 + horizon_hurdle)
+    if not np.isfinite(fair_entry) or fair_entry <= 0:
+        return unavailable.copy()
+
+    market_gap_pct = spot / fair_entry - 1.0
+    if market_gap_pct > 0.005:
+        status = "Wait for fair-entry level"
+    elif market_gap_pct < -0.005:
+        status = "Below fair-entry level"
+    else:
+        status = "At fair-entry level"
+
+    return {
+        "fair_entry_price": float(fair_entry),
+        "fair_entry_horizon_months": months,
+        "fair_entry_required_return": annual_hurdle,
+        "fair_entry_status": status,
+        "fair_entry_market_gap_pct": float(market_gap_pct),
+        "fair_entry_method": "12% annual return hurdle",
+    }
+
+
+def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
+    """Render the 12-month-max fair-entry card beside the recommendation/risk cards."""
+    details = calculate_fair_entry_details(recommendation)
+    fair_entry = safe_num(details.get("fair_entry_price"))
+    spot = safe_num(recommendation.get("spot")) if isinstance(recommendation, dict) else np.nan
+    target = safe_num(recommendation.get("target")) if isinstance(recommendation, dict) else np.nan
+    months = details.get("fair_entry_horizon_months")
+    status = html_escape(str(details.get("fair_entry_status") or "Unavailable"), quote=True)
+    status_class = (
+        "good" if status in {"Below fair-entry level", "At fair-entry level"}
+        else "wait" if status == "Wait for fair-entry level"
+        else "muted"
+    )
+
+    fair_value_text = inr(fair_entry) if np.isfinite(fair_entry) else "Not available"
+    horizon_text = (
+        f"Model target: {months} month{'s' if months != 1 else ''} · within 12 months"
+        if months else "No reliable target within 12 months"
+    )
+    gap_text = ""
+    if np.isfinite(fair_entry) and np.isfinite(spot) and fair_entry > 0:
+        if spot > fair_entry:
+            gap_text = f"Current price is {((spot / fair_entry) - 1.0) * 100:.1f}% above this level"
+        elif spot < fair_entry:
+            gap_text = f"Current price is {((fair_entry / spot) - 1.0) * 100:.1f}% below this level"
+        else:
+            gap_text = "Current price is at this level"
+
+    target_text = f"Forecast target: {inr(target)}" if np.isfinite(target) else "Forecast target unavailable"
+    required_return = safe_num(details.get("fair_entry_required_return"))
+    hurdle_text = f"{required_return * 100:.0f}% annual return hurdle" if np.isfinite(required_return) else "Annual return hurdle unavailable"
+    method_text = f"{hurdle_text} · {target_text}"
+    method_text = html_escape(method_text, quote=True)
+    horizon_text = html_escape(horizon_text, quote=True)
+    gap_text = html_escape(gap_text, quote=True)
+    st.markdown(
+        "<div class='sv-fair-entry-shell'>"
+        "<div class='sv-fair-entry-card'>"
+        "<div class='sv-fair-entry-eyebrow'>VALUATION VIEW</div>"
+        "<div class='sv-fair-entry-title'>FAIR ENTRY PRICE</div>"
+        f"<div class='sv-fair-entry-value'>{html_escape(fair_value_text, quote=True)}</div>"
+        f"<div class='sv-fair-entry-horizon'>{horizon_text}</div>"
+        f"<div class='sv-fair-entry-status {status_class}'>{status}</div>"
+        f"<div class='sv-fair-entry-gap'>{gap_text}</div>"
+        f"<div class='sv-fair-entry-method'>{method_text}</div>"
+        "</div></div>",
+        unsafe_allow_html=True,
+    )
+
+
 def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation", symbol: str = "") -> dict[str, Any]:
     """Render a compact, fixed-width research recommendation panel."""
     rec = recommendation_for_stock(frame)
@@ -8492,6 +8617,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     rec["target_timeframe_months"] = timeline.get("months")
     rec["target_timeframe_date"] = timeline.get("target_date")
     rec["target_timeframe_status"] = timeline.get("status")
+    rec.update(calculate_fair_entry_details(rec))
 
     if rec.get("action") == "UNAVAILABLE":
         st.info(rec.get("reason") or "A reliable research view is unavailable for this stock.")
@@ -13720,8 +13846,12 @@ elif page == "Explore Stocks":
             # Research combines the recommendation, forecasting and risk modules inline.
             research_history = get_history(exchange_symbol, "5y")
             if not research_history.empty:
-                research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
-                render_research_risk_card(exchange_symbol)
+                recommendation_column, fair_entry_column = st.columns([4, 1], gap="small")
+                with recommendation_column:
+                    research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
+                    render_research_risk_card(exchange_symbol)
+                with fair_entry_column:
+                    render_fair_entry_price_card(research_rec)
                 render_recommendation_price_details(research_rec)
 
                 # A compact downloadable summary report complements the layout's
@@ -13745,6 +13875,8 @@ elif page == "Explore Stocks":
                         f"Potential return: {pct(research_rec.get('expected_return'), signed=False)}",
                         f"Estimated target timeline: {str(research_rec.get('target_timeframe_months')) + ' months' if research_rec.get('target_timeframe_months') else 'No reliable timeframe available'}",
                         f"Estimated target date: {research_rec.get('target_timeframe_date') or 'Not available'}",
+                        f"Fair entry price (12% annual hurdle, within 12 months): {inr(research_rec.get('fair_entry_price')) if np.isfinite(safe_num(research_rec.get('fair_entry_price'))) else 'Not available'}",
+                        f"Fair entry status: {research_rec.get('fair_entry_status', 'Not available')}",
                         "",
                         "This is a rule-based research summary, not a personalized recommendation or order instruction.",
                         "Provider data may be delayed or incomplete. Verify market data before making decisions.",
