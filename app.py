@@ -2309,20 +2309,18 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
 .sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
 
-/* 12-month-max fair-entry card; sits in the reserved right-hand column. */
-.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;margin:34px 0 10px!important;}}
-.sv-fair-entry-card {{box-sizing:border-box!important;width:100%!important;min-width:0!important;min-height:226px!important;padding:14px 12px!important;border:1px solid #304456!important;border-left:3px solid #d7b86b!important;border-radius:12px!important;background:linear-gradient(150deg,#182b3b 0%,#112331 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;}}
+/* Compact valuation card sized to match the two stacked research cards. */
+.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;margin:41px 0 10px!important;}}
+.sv-fair-entry-card {{display:flex!important;flex-direction:column!important;justify-content:center!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;height:259px!important;min-height:259px!important;padding:16px 14px!important;border:1px solid #304456!important;border-left:3px solid #d7b86b!important;border-radius:12px!important;background:linear-gradient(150deg,#182b3b 0%,#112331 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;overflow:hidden!important;}}
 .sv-fair-entry-eyebrow {{color:#d5c28f!important;font-size:9px!important;font-weight:850!important;letter-spacing:1.15px!important;line-height:1.25!important;}}
-.sv-fair-entry-title {{color:#c9d5df!important;font-size:10px!important;font-weight:850!important;letter-spacing:.07em!important;line-height:1.3!important;margin-top:9px!important;}}
-.sv-fair-entry-value {{color:#fff!important;font:900 clamp(1.2rem,2vw,1.65rem)/1.12 'DM Mono',monospace!important;letter-spacing:-.045em!important;overflow-wrap:anywhere!important;margin-top:9px!important;}}
-.sv-fair-entry-horizon {{color:#aebdca!important;font-size:10px!important;line-height:1.35!important;margin-top:8px!important;}}
-.sv-fair-entry-status {{display:inline-block!important;max-width:100%!important;box-sizing:border-box!important;padding:5px 7px!important;border-radius:7px!important;font-size:9px!important;font-weight:850!important;line-height:1.3!important;margin-top:10px!important;overflow-wrap:anywhere!important;}}
+.sv-fair-entry-title {{color:#c9d5df!important;font-size:10px!important;font-weight:850!important;letter-spacing:.07em!important;line-height:1.3!important;margin-top:7px!important;}}
+.sv-fair-entry-value {{color:#fff!important;font:900 clamp(1.2rem,2vw,1.55rem)/1.12 'DM Mono',monospace!important;letter-spacing:-.045em!important;overflow-wrap:anywhere!important;margin-top:7px!important;}}
+.sv-fair-entry-status {{display:inline-block!important;align-self:flex-start!important;max-width:100%!important;box-sizing:border-box!important;padding:5px 7px!important;border-radius:7px!important;font-size:9px!important;font-weight:850!important;line-height:1.25!important;margin-top:11px!important;overflow-wrap:anywhere!important;}}
 .sv-fair-entry-status.good {{color:#73dfbf!important;background:rgba(51,190,150,.12)!important;border:1px solid rgba(51,190,150,.3)!important;}}
 .sv-fair-entry-status.wait {{color:#f2ca79!important;background:rgba(223,174,76,.12)!important;border:1px solid rgba(223,174,76,.3)!important;}}
 .sv-fair-entry-status.muted {{color:#bdc8d4!important;background:rgba(145,160,180,.12)!important;border:1px solid rgba(145,160,180,.22)!important;}}
-.sv-fair-entry-gap {{color:#c5d2df!important;font-size:10px!important;line-height:1.4!important;margin-top:8px!important;overflow-wrap:anywhere!important;}}
-.sv-fair-entry-method {{color:#8297a9!important;font-size:9px!important;line-height:1.4!important;margin-top:10px!important;overflow-wrap:anywhere!important;}}
-@media (max-width:760px) {{.sv-fair-entry-shell {{margin:8px 0 12px!important;}}.sv-fair-entry-card {{min-height:0!important;}}}}
+.sv-fair-entry-method {{color:#8297a9!important;font-size:9px!important;line-height:1.35!important;margin-top:10px!important;overflow-wrap:anywhere!important;}}
+@media (max-width:760px) {{.sv-fair-entry-shell {{margin:8px 0 12px!important;}}.sv-fair-entry-card {{height:auto!important;min-height:0!important;padding:15px 14px!important;}}}}
 
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
 .sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
@@ -8558,50 +8556,39 @@ def calculate_fair_entry_details(recommendation: dict[str, Any]) -> dict[str, An
 
 
 def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
-    """Render the 12-month-max fair-entry card beside the recommendation/risk cards."""
+    """Render a compact 12-month-max fair-entry card beside research/risk views."""
     details = calculate_fair_entry_details(recommendation)
     fair_entry = safe_num(details.get("fair_entry_price"))
     spot = safe_num(recommendation.get("spot")) if isinstance(recommendation, dict) else np.nan
-    target = safe_num(recommendation.get("target")) if isinstance(recommendation, dict) else np.nan
     months = details.get("fair_entry_horizon_months")
-    status = html_escape(str(details.get("fair_entry_status") or "Unavailable"), quote=True)
-    status_class = (
-        "good" if status in {"Below fair-entry level", "At fair-entry level"}
-        else "wait" if status == "Wait for fair-entry level"
-        else "muted"
-    )
 
     fair_value_text = inr(fair_entry) if np.isfinite(fair_entry) else "Not available"
-    horizon_text = (
-        f"Model target: {months} month{'s' if months != 1 else ''} · within 12 months"
-        if months else "No reliable target within 12 months"
-    )
-    gap_text = ""
-    if np.isfinite(fair_entry) and np.isfinite(spot) and fair_entry > 0:
-        if spot > fair_entry:
-            gap_text = f"Current price is {((spot / fair_entry) - 1.0) * 100:.1f}% above this level"
-        elif spot < fair_entry:
-            gap_text = f"Current price is {((fair_entry / spot) - 1.0) * 100:.1f}% below this level"
+    status_class = "muted"
+    status_text = "UNAVAILABLE"
+    if np.isfinite(fair_entry) and fair_entry > 0 and np.isfinite(spot) and spot > 0:
+        gap_pct = (spot / fair_entry - 1.0) * 100.0
+        if gap_pct > 0.5:
+            status_class = "wait"
+            status_text = f"WAIT · {gap_pct:.1f}% ABOVE"
+        elif gap_pct < -0.5:
+            status_class = "good"
+            status_text = f"BELOW ENTRY · {abs(gap_pct):.1f}%"
         else:
-            gap_text = "Current price is at this level"
+            status_class = "good"
+            status_text = "AT FAIR ENTRY"
 
-    target_text = f"Forecast target: {inr(target)}" if np.isfinite(target) else "Forecast target unavailable"
     required_return = safe_num(details.get("fair_entry_required_return"))
-    hurdle_text = f"{required_return * 100:.0f}% annual return hurdle" if np.isfinite(required_return) else "Annual return hurdle unavailable"
-    method_text = f"{hurdle_text} · {target_text}"
-    method_text = html_escape(method_text, quote=True)
-    horizon_text = html_escape(horizon_text, quote=True)
-    gap_text = html_escape(gap_text, quote=True)
+    hurdle_text = f"{required_return * 100:.0f}% hurdle" if np.isfinite(required_return) else "Hurdle unavailable"
+    horizon_text = f"{int(months)}M target · {hurdle_text}" if months else f"12M max · {hurdle_text}"
+
     st.markdown(
         "<div class='sv-fair-entry-shell'>"
         "<div class='sv-fair-entry-card'>"
-        "<div class='sv-fair-entry-eyebrow'>VALUATION VIEW</div>"
+        "<div class='sv-fair-entry-eyebrow'>VALUATION</div>"
         "<div class='sv-fair-entry-title'>FAIR ENTRY PRICE</div>"
         f"<div class='sv-fair-entry-value'>{html_escape(fair_value_text, quote=True)}</div>"
-        f"<div class='sv-fair-entry-horizon'>{horizon_text}</div>"
-        f"<div class='sv-fair-entry-status {status_class}'>{status}</div>"
-        f"<div class='sv-fair-entry-gap'>{gap_text}</div>"
-        f"<div class='sv-fair-entry-method'>{method_text}</div>"
+        f"<div class='sv-fair-entry-status {status_class}'>{html_escape(status_text, quote=True)}</div>"
+        f"<div class='sv-fair-entry-method'>{html_escape(horizon_text, quote=True)}</div>"
         "</div></div>",
         unsafe_allow_html=True,
     )
