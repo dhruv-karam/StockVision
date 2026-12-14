@@ -295,8 +295,11 @@ def build_ttm_statement_bundle(
     cash_flow = _sum_columns(cash_flow_frame, latest_four) if cash_flow_complete else pd.DataFrame()
 
     prior_ttm_included = False
-    if len(common) >= 8 and _consecutive_quarters(common[-8:]):
-        prior_four = common[-8:-4]
+    # Prior-year TTM comparison depends on eight consecutive income periods.
+    # Do not use a cross-statement intersection here: balance sheets are
+    # point-in-time and may only be available for the latest quarter.
+    if len(income_periods) >= 8 and _consecutive_quarters(income_periods[-8:]):
+        prior_four = income_periods[-8:-4]
         income_prior = _sum_columns(data["Income statement"], prior_four)
         income = pd.concat([income, income_prior], axis=1)
         prior_cash_complete = all(period in cash_periods for period in prior_four)
