@@ -20,7 +20,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.4.0"
+MODEL_VERSION = "1.5.0"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -630,7 +630,14 @@ def intraday_signal_decision(
     projected_move = estimate / entry - 1.0
     raw_tilt = str(view.get("raw_tilt", "UNAVAILABLE")).upper()
     direction = 1 if raw_tilt == "BULLISH" else -1 if raw_tilt == "BEARISH" else 0
-    validation_passed = bool(view.get("validation_passed", False))
+    # Require both development walk-forward validation and the untouched final
+    # holdout to pass before a live BUY/SELL action can be issued.
+    development_passed = bool(result.get("selection_validation_passed", True))
+    validation_passed = bool(view.get("validation_passed", False)) and development_passed
+    if not development_passed and bool(view.get("validation_passed", False)):
+        view_validation_note = "The final holdout passed, but the independent development folds did not both beat the baseline with directional accuracy above 50%."
+    else:
+        view_validation_note = str(view.get("validation_note") or "The independent validation gates were not both passed.")
     risk_distance = atr_multiple * volatility
     minimum_move = max(neutral_band * entry, risk_distance)
 
@@ -667,9 +674,7 @@ def intraday_signal_decision(
         )
     elif not validation_passed:
         action = "BULLISH WATCH" if direction > 0 else "BEARISH WATCH"
-        validation_note = str(
-            view.get("validation_note") or "The independent holdout checks were not passed."
-        )
+        validation_note = view_validation_note
         reason = (
             f"Directional setup detected, but not validated: {validation_note} "
             "Watch only; no trade levels are issued."
@@ -916,6 +921,443 @@ def choose_best_forecast(
         )
     return evaluated
 
+
+
+# =============================================================================
+# INTRADAY FORECASTING (session-aware 5-minute model)
+# =============================================================================
+INTRADAY_FEATURE_VERSION = "2.0"
+INTRADAY_BASE_FEATURES = [
+    "bar_ret_1", "bar_ret_2", "bar_ret_3", "bar_ret_6", "bar_ret_12",
+    "realized_vol_6", "realized_vol_12", "realized_vol_24",
+    "range_mean_6", "range_mean_12", "atr_scaled_14",
+    "body_pct", "upper_wick_pct", "lower_wick_pct", "close_location",
+    "vwap_distance", "session_open_return", "session_high_distance",
+    "session_low_distance", "opening_range_pct", "opening_breakout_up",
+    "opening_breakout_down", "overnight_gap", "slot_volume_ratio",
+    "volume_momentum_3", "rsi_7", "time_sin", "time_cos",
+    "weekday_sin", "weekday_cos",
+]
+INTRADAY_BENCHMARK_FEATURES = [
+    "market_ret_1", "market_ret_3", "market_ret_6", "market_ret_12",
+    "market_volatility_12", "relative_ret_3", "relative_ret_6", "relative_ret_12",
+]
+
+def _normalise_intraday_bars(
+    frame: pd.DataFrame | None,
+    *,
+    require_ohlcv: bool = True,
+) -> pd.DataFrame:
+    """Normalize bars to Asia/Kolkata wall time and retain NSE regular-session rows only."""
+    if frame is None or not isinstance(frame, pd.DataFrame) or frame.empty:
+        return pd.DataFrame()
+    data = frame.copy()
+    data.columns = [str(column).title() for column in data.columns]
+    required = ["Close"] if not require_ohlcv else ["Open", "High", "Low", "Close", "Volume"]
+    if any(column not in data.columns for column in required):
+        return pd.DataFrame()
+    try:
+        index = pd.DatetimeIndex(pd.to_datetime(data.index, errors="coerce"))
+        if index.tz is not None:
+            index = index.tz_convert("Asia/Kolkata").tz_localize(None)
+        data.index = index
+    except Exception:
+        return pd.DataFrame()
+    data = data.loc[~pd.isna(data.index)].sort_index()
+    data = data.loc[~data.index.duplicated(keep="last")].copy()
+    for column in required:
+        data[column] = pd.to_numeric(data[column], errors="coerce")
+    data = data.replace([np.inf, -np.inf], np.nan).dropna(subset=required)
+    data = data.loc[data["Close"] > 0]
+    if require_ohlcv:
+        data = data.loc[
+            (data["Open"] > 0) & (data["High"] > 0) & (data["Low"] > 0)
+            & (data["High"] >= data[["Open", "Close"]].max(axis=1))
+            & (data["Low"] <= data[["Open", "Close"]].min(axis=1))
+            & (data["High"] >= data["Low"]) & (data["Volume"] >= 0)
+        ]
+    minute_of_day = data.index.hour * 60 + data.index.minute
+    data = data.loc[(minute_of_day >= 9 * 60 + 15) & (minute_of_day < 15 * 60 + 30)].copy()
+    return data
+
+def _intraday_interval_minutes(index: pd.DatetimeIndex) -> int:
+    """Infer the bar interval from within-session differences, ignoring overnight gaps."""
+    if len(index) < 3:
+        raise ValueError("Too few intraday timestamps to infer the candle interval.")
+    sessions = pd.Series(index.normalize(), index=index)
+    stamps = pd.Series(index, index=index)
+    gaps = stamps.groupby(sessions).diff().dt.total_seconds().div(60.0).dropna()
+    gaps = gaps.loc[(gaps > 0) & (gaps <= 60)]
+    if gaps.empty:
+        raise ValueError("Intraday candle interval could not be determined.")
+    interval = int(round(float(gaps.median())))
+    if interval < 1 or interval > 15:
+        raise ValueError(f"Unsupported intraday candle interval ({interval} minutes). Use 1–15 minute candles.")
+    return interval
+
+def _add_intraday_benchmark_features(
+    data: pd.DataFrame,
+    benchmark_frame: pd.DataFrame | None,
+    interval_minutes: int,
+    stock_returns: Mapping[str, pd.Series],
+) -> tuple[pd.DataFrame, list[str]]:
+    """Align lagged NIFTY intraday returns with backward as-of matching only."""
+    benchmark = _normalise_intraday_bars(benchmark_frame, require_ohlcv=False)
+    if benchmark.empty or len(benchmark) < 100:
+        return data, []
+    try:
+        market_index = pd.DatetimeIndex(benchmark.index)
+        market_sessions = pd.Series(market_index.normalize(), index=market_index)
+        market_close = pd.to_numeric(benchmark["Close"], errors="coerce")
+        market_features = pd.DataFrame(index=market_index)
+        for lag in (1, 3, 6, 12):
+            market_features[f"market_ret_{lag}"] = market_close.groupby(market_sessions).pct_change(lag)
+        market_one = market_close.groupby(market_sessions).pct_change()
+        market_features["market_volatility_12"] = market_one.groupby(market_sessions).transform(
+            lambda values: values.rolling(12, min_periods=8).std()
+        )
+        left = pd.DataFrame({"_timestamp": pd.DatetimeIndex(data.index)})
+        right = market_features.reset_index(names="_timestamp")
+        aligned = pd.merge_asof(
+            left.sort_values("_timestamp"),
+            right.sort_values("_timestamp"),
+            on="_timestamp",
+            direction="backward",
+            tolerance=pd.Timedelta(minutes=max(10, interval_minutes * 2)),
+        ).set_index("_timestamp").reindex(data.index)
+        for lag in (3, 6, 12):
+            aligned[f"relative_ret_{lag}"] = stock_returns[f"bar_ret_{lag}"] - aligned[f"market_ret_{lag}"]
+        valid = aligned[INTRADAY_BENCHMARK_FEATURES].notna().all(axis=1)
+        if int(valid.sum()) < max(100, int(len(data) * 0.60)) or not bool(valid.iloc[-1]):
+            return data, []
+        for column in INTRADAY_BENCHMARK_FEATURES:
+            data[column] = aligned[column].to_numpy()
+        return data, list(INTRADAY_BENCHMARK_FEATURES)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return data, []
+
+def build_intraday_features(
+    frame: pd.DataFrame,
+    benchmark_frame: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, list[str], int]:
+    """Create causal, session-aware features for short-horizon NSE cash forecasting."""
+    data = _normalise_intraday_bars(frame, require_ohlcv=True)
+    if data.empty or len(data) < 250:
+        raise ValueError("Not enough valid regular-session OHLCV candles for intraday modelling.")
+    interval = _intraday_interval_minutes(pd.DatetimeIndex(data.index))
+    index = pd.DatetimeIndex(data.index)
+    sessions = pd.Series(index.normalize(), index=index)
+    minute_of_day = index.hour * 60 + index.minute
+    slots = pd.Series(np.rint((minute_of_day - (9 * 60 + 15)) / interval).astype(int), index=index)
+
+    open_price = pd.to_numeric(data["Open"], errors="coerce")
+    high = pd.to_numeric(data["High"], errors="coerce")
+    low = pd.to_numeric(data["Low"], errors="coerce")
+    close = pd.to_numeric(data["Close"], errors="coerce")
+    volume = pd.to_numeric(data["Volume"], errors="coerce").fillna(0.0)
+    grouped_close = close.groupby(sessions)
+    returns: dict[str, pd.Series] = {}
+    for lag in (1, 2, 3, 6, 12):
+        returns[f"bar_ret_{lag}"] = grouped_close.pct_change(lag)
+        data[f"bar_ret_{lag}"] = returns[f"bar_ret_{lag}"]
+
+    one_bar_return = returns["bar_ret_1"]
+    for window in (6, 12, 24):
+        data[f"realized_vol_{window}"] = one_bar_return.groupby(sessions).transform(
+            lambda values: values.rolling(window, min_periods=max(4, window // 2)).std()
+        )
+    bar_range = (high - low) / close.replace(0, np.nan)
+    data["range_mean_6"] = bar_range.groupby(sessions).transform(
+        lambda values: values.rolling(6, min_periods=4).mean()
+    )
+    data["range_mean_12"] = bar_range.groupby(sessions).transform(
+        lambda values: values.rolling(12, min_periods=7).mean()
+    )
+    prior_close = close.groupby(sessions).shift(1)
+    true_range = pd.concat(
+        [(high - low), (high - prior_close).abs(), (low - prior_close).abs()], axis=1
+    ).max(axis=1)
+    atr_14 = true_range.groupby(sessions).transform(
+        lambda values: values.rolling(14, min_periods=7).mean()
+    )
+    data["atr_scaled_14"] = atr_14 / close.replace(0, np.nan)
+    data["_atr_14"] = atr_14
+
+    candle_range = (high - low).replace(0, np.nan)
+    body_high = pd.concat([open_price, close], axis=1).max(axis=1)
+    body_low = pd.concat([open_price, close], axis=1).min(axis=1)
+    data["body_pct"] = (close - open_price) / open_price.replace(0, np.nan)
+    data["upper_wick_pct"] = (high - body_high) / close.replace(0, np.nan)
+    data["lower_wick_pct"] = (body_low - low) / close.replace(0, np.nan)
+    data["close_location"] = ((close - low) / candle_range).clip(0, 1)
+
+    typical = (high + low + close) / 3.0
+    cumulative_volume = volume.groupby(sessions).cumsum()
+    cumulative_turnover = (typical * volume).groupby(sessions).cumsum()
+    vwap = cumulative_turnover / cumulative_volume.replace(0, np.nan)
+    data["vwap_distance"] = close / vwap.replace(0, np.nan) - 1.0
+
+    session_open = open_price.groupby(sessions).transform("first")
+    session_high = high.groupby(sessions).cummax()
+    session_low = low.groupby(sessions).cummin()
+    data["session_open_return"] = close / session_open.replace(0, np.nan) - 1.0
+    data["session_high_distance"] = close / session_high.replace(0, np.nan) - 1.0
+    data["session_low_distance"] = close / session_low.replace(0, np.nan) - 1.0
+
+    opening_bars = max(2, int(round(30 / interval)))
+    opening_high = high.where(slots < opening_bars).groupby(sessions).cummax().groupby(sessions).ffill()
+    opening_low = low.where(slots < opening_bars).groupby(sessions).cummin().groupby(sessions).ffill()
+    data["opening_range_pct"] = opening_high / opening_low.replace(0, np.nan) - 1.0
+    data["opening_breakout_up"] = close / opening_high.replace(0, np.nan) - 1.0
+    data["opening_breakout_down"] = close / opening_low.replace(0, np.nan) - 1.0
+
+    session_closes = close.groupby(sessions).last()
+    previous_session_close = sessions.map(session_closes.shift(1))
+    data["overnight_gap"] = session_open / previous_session_close.replace(0, np.nan) - 1.0
+
+    slot_volume_median = volume.groupby(slots).transform(
+        lambda values: values.shift(1).expanding(min_periods=4).median()
+    )
+    data["slot_volume_ratio"] = volume / slot_volume_median.replace(0, np.nan)
+    data["volume_momentum_3"] = volume / volume.groupby(sessions).transform(
+        lambda values: values.rolling(3, min_periods=2).mean()
+    ).replace(0, np.nan) - 1.0
+
+    delta = close.groupby(sessions).diff()
+    gain = delta.clip(lower=0).groupby(sessions).transform(
+        lambda values: values.ewm(alpha=1 / 7, adjust=False, min_periods=4).mean()
+    )
+    loss = (-delta.clip(upper=0)).groupby(sessions).transform(
+        lambda values: values.ewm(alpha=1 / 7, adjust=False, min_periods=4).mean()
+    )
+    strength = gain / loss.replace(0, np.nan)
+    rsi = 100 - (100 / (1 + strength))
+    rsi.loc[(loss == 0) & (gain > 0)] = 100
+    rsi.loc[(gain == 0) & (loss > 0)] = 0
+    data["rsi_7"] = rsi / 100.0
+
+    session_progress = slots.astype(float) * interval / 375.0
+    data["time_sin"] = np.sin(2 * np.pi * session_progress)
+    data["time_cos"] = np.cos(2 * np.pi * session_progress)
+    weekday_progress = index.dayofweek.to_numpy(dtype=float) / 5.0
+    data["weekday_sin"] = np.sin(2 * np.pi * weekday_progress)
+    data["weekday_cos"] = np.cos(2 * np.pi * weekday_progress)
+
+    features = list(INTRADAY_BASE_FEATURES)
+    data, benchmark_columns = _add_intraday_benchmark_features(
+        data, benchmark_frame, interval, returns
+    )
+    features.extend(benchmark_columns)
+
+    # The forward label is deliberately confined to the same trading session.
+    future_close = close.groupby(sessions).shift(-12)
+    future_stamp = pd.Series(index, index=index).groupby(sessions).shift(-12)
+    elapsed = (future_stamp - pd.Series(index, index=index)).dt.total_seconds().div(60.0)
+    max_elapsed = 12 * interval + max(2 * interval, 2)
+    data["target"] = (future_close / close - 1.0).where(elapsed <= max_elapsed)
+    data["_session"] = sessions
+    data["_slot"] = slots
+    data["_original_timestamp"] = index
+    data = data.replace([np.inf, -np.inf], np.nan)
+    return data, features, interval
+
+def _build_intraday_model(model_name: str):
+    """Smaller, regularized estimators sized for the limited 1-month candle window."""
+    ridge = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), Ridge(alpha=8.0))
+    trees = ExtraTreesRegressor(
+        n_estimators=90, max_depth=5, min_samples_leaf=10, max_features=0.75,
+        n_jobs=-1, random_state=51,
+    )
+    gradient = HistGradientBoostingRegressor(
+        max_iter=90, learning_rate=0.04, max_leaf_nodes=10, min_samples_leaf=25,
+        l2_regularization=5.0, early_stopping=True, validation_fraction=0.15,
+        n_iter_no_change=15, random_state=51,
+    )
+    if model_name == "Intraday Ridge":
+        return ridge
+    if model_name == "Intraday Extra Trees":
+        return trees
+    if model_name == "Intraday Ensemble":
+        return VotingRegressor(
+            estimators=[("trees", trees), ("gradient", gradient), ("ridge", ridge)],
+            weights=[1.0, 1.0, 1.0], n_jobs=1,
+        )
+    raise ValueError("Unknown intraday model selection.")
+
+def choose_best_intraday_forecast(
+    frame: pd.DataFrame,
+    horizon_bars: int = 12,
+    benchmark_frame: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Select and evaluate a 12-bar intraday model with session-separated validation."""
+    if int(horizon_bars) != 12:
+        raise ValueError("The current intraday model is calibrated for a 12-bar horizon.")
+    data, features, interval = build_intraday_features(frame, benchmark_frame)
+    clean = data.dropna(subset=features + ["target"]).copy()
+    sessions = pd.Index(sorted(pd.unique(clean["_session"])))
+    if len(sessions) < 14 or len(clean) < 500:
+        raise ValueError(
+            f"Intraday model needs at least 14 usable sessions and 500 labelled candles; "
+            f"received {len(sessions)} sessions and {len(clean)} candles."
+        )
+
+    holdout_session_count = max(3, int(math.ceil(len(sessions) * 0.20)))
+    development_sessions = sessions[:-holdout_session_count]
+    holdout_sessions = sessions[-holdout_session_count:]
+    holdout_start = holdout_sessions[0]
+    final_train = clean.loc[clean["_session"] < holdout_start]
+    final_test = clean.loc[clean["_session"].isin(holdout_sessions)]
+    if len(final_train) < 350 or len(final_test) < 100:
+        raise ValueError("Not enough complete-session observations for independent intraday holdout validation.")
+
+    fold_windows: list[pd.Index] = []
+    for fraction in (0.56, 0.76):
+        start = int(len(development_sessions) * fraction)
+        window = development_sessions[start:start + 2]
+        if len(window) == 2 and (not fold_windows or window[0] > fold_windows[-1][-1]):
+            fold_windows.append(window)
+    if len(fold_windows) < 2:
+        raise ValueError("Not enough distinct sessions for two intraday walk-forward folds.")
+
+    candidates = ["Intraday Ridge", "Intraday Extra Trees", "Intraday Ensemble"]
+    candidate_scores: dict[str, dict[str, Any]] = {}
+    for name in candidates:
+        fold_actual: list[np.ndarray] = []
+        fold_predicted: list[np.ndarray] = []
+        fold_metrics: list[dict[str, Any]] = []
+        for test_sessions in fold_windows:
+            train = clean.loc[clean["_session"] < test_sessions[0]]
+            test = clean.loc[clean["_session"].isin(test_sessions)]
+            if train["_session"].nunique() < 6 or len(train) < 250 or len(test) < 60:
+                continue
+            model = _build_intraday_model(name)
+            model.fit(train[features], train["target"])
+            prediction = np.asarray(model.predict(test[features]), dtype=float)
+            actual = test["target"].to_numpy(dtype=float)
+            fold_actual.append(actual)
+            fold_predicted.append(prediction)
+            fold_metrics.append({
+                "train_sessions": int(train["_session"].nunique()),
+                "test_sessions": int(test["_session"].nunique()),
+                "train_count": int(len(train)),
+                "test_count": int(len(test)),
+                "mae": float(mean_absolute_error(actual, prediction)),
+                "baseline_mae": float(mean_absolute_error(actual, np.zeros(len(actual)))),
+                "directional_accuracy": float(np.mean(np.sign(actual) == np.sign(prediction))),
+            })
+        if len(fold_actual) < 2:
+            continue
+        actual_all = np.concatenate(fold_actual)
+        predicted_all = np.concatenate(fold_predicted)
+        mae = float(mean_absolute_error(actual_all, predicted_all))
+        baseline = float(mean_absolute_error(actual_all, np.zeros(len(actual_all))))
+        direction = float(np.mean(np.sign(actual_all) == np.sign(predicted_all)))
+        gains = [
+            (float(item["baseline_mae"]) - float(item["mae"])) / max(float(item["baseline_mae"]), 1e-12)
+            for item in fold_metrics
+        ]
+        candidate_scores[name] = {
+            "mae": mae, "baseline_mae": baseline,
+            "directional_accuracy": direction,
+            "fold_gain_std": float(np.std(gains)),
+            "fold_metrics": fold_metrics,
+            "test_count": int(len(actual_all)),
+        }
+    if not candidate_scores:
+        raise ValueError("No intraday model completed both chronological development folds.")
+
+    def rank_candidate(item: tuple[str, dict[str, Any]]) -> tuple[float, ...]:
+        _, score = item
+        mae = float(score["mae"])
+        baseline = float(score["baseline_mae"])
+        direction = float(score["directional_accuracy"])
+        passes = mae < baseline and direction > 0.50
+        return (
+            0.0 if passes else 1.0,
+            mae / max(baseline, 1e-12),
+            -direction,
+            float(score["fold_gain_std"]),
+        )
+    selected_name, selected_score = min(candidate_scores.items(), key=rank_candidate)
+
+    # The final most-recent sessions are untouched during estimator selection.
+    final_model = _build_intraday_model(selected_name)
+    final_model.fit(final_train[features], final_train["target"])
+    holdout_prediction = np.asarray(final_model.predict(final_test[features]), dtype=float)
+    holdout_actual = final_test["target"].to_numpy(dtype=float)
+    holdout_mae = float(mean_absolute_error(holdout_actual, holdout_prediction))
+    baseline_mae = float(mean_absolute_error(holdout_actual, np.zeros(len(holdout_actual))))
+    directional_accuracy = float(np.mean(np.sign(holdout_actual) == np.sign(holdout_prediction)))
+    residual = holdout_actual - holdout_prediction
+    if len(residual) >= 20:
+        residual_low, residual_high = np.quantile(residual, [0.10, 0.90])
+    else:
+        residual_low, residual_high = np.nan, np.nan
+
+    # Refit after evaluation using only labels already observable at the latest bar.
+    current_model = _build_intraday_model(selected_name)
+    current_model.fit(clean[features], clean["target"])
+    latest_rows = data.dropna(subset=features)
+    if latest_rows.empty:
+        raise ValueError("The latest intraday candle does not contain a complete feature set.")
+    latest = latest_rows.iloc[-1]
+    latest_features = latest_rows[features].iloc[[-1]]
+    estimated_return = float(current_model.predict(latest_features)[0])
+    spot = float(latest["Close"])
+    atr = safe_num(latest.get("_atr_14"))
+    last_slot = int(latest.get("_slot", -1))
+    # NSE cash session runs 09:15–15:30; the final 5-minute bar starts at 15:25.
+    last_session_slot = int(math.floor((375 - interval) / interval))
+    last_forecastable_slot = max(-1, last_session_slot - int(horizon_bars))
+    can_complete_horizon = bool(last_slot <= last_forecastable_slot)
+    latest_stamp = pd.Timestamp(latest["_original_timestamp"])
+    holdout_index = final_test.index
+
+    return {
+        "spot": spot,
+        "estimate": spot * (1.0 + estimated_return),
+        "return": estimated_return,
+        "empirical_low": spot * (1.0 + estimated_return + residual_low) if np.isfinite(residual_low) else np.nan,
+        "empirical_high": spot * (1.0 + estimated_return + residual_high) if np.isfinite(residual_high) else np.nan,
+        "mae": holdout_mae,
+        "rmse": float(np.sqrt(mean_squared_error(holdout_actual, holdout_prediction))),
+        "baseline_mae": baseline_mae,
+        "directional_accuracy": directional_accuracy,
+        "test_index": holdout_index,
+        "evaluation_start": str(holdout_index.min()),
+        "evaluation_end": str(holdout_index.max()),
+        "actual": holdout_actual,
+        "predicted": holdout_prediction,
+        "test_count": int(len(holdout_actual)),
+        "importance": getattr(current_model, "feature_importances_", None),
+        "features": features,
+        "selected_model": selected_name,
+        "validation_folds": 1,
+        "selection_validation_folds": 2,
+        "selection_fold_metrics": selected_score["fold_metrics"],
+        "selection_test_count": int(selected_score["test_count"]),
+        "selection_validation_passed": bool(
+            selected_score["mae"] < selected_score["baseline_mae"]
+            and selected_score["directional_accuracy"] > 0.50
+        ),
+        "fold_relative_mae_gain_std": float(selected_score["fold_gain_std"]),
+        "final_training_observations": int(len(clean)),
+        "final_training_sessions": int(clean["_session"].nunique()),
+        "holdout_sessions": int(final_test["_session"].nunique()),
+        "intraday_interval_minutes": int(interval),
+        "forecast_horizon_bars": int(horizon_bars),
+        "forecast_horizon_minutes": int(interval * horizon_bars),
+        "forecast_horizon_label": f"~{interval * horizon_bars}-minute horizon",
+        "latest_bar_timestamp": latest_stamp.isoformat(),
+        "latest_session_slot": int(last_slot),
+        "last_forecastable_slot": int(last_forecastable_slot),
+        "intraday_window_available": can_complete_horizon,
+        "atr": float(atr) if np.isfinite(atr) else np.nan,
+        "benchmark_features_used": bool(any(feature in features for feature in INTRADAY_BENCHMARK_FEATURES)),
+        "evaluation_scheme": "Session-separated walk-forward model selection with an untouched final-session holdout.",
+        "intraday_feature_version": INTRADAY_FEATURE_VERSION,
+        "news_used": False,
+    }
 
 def recommendation_action_from_return(signed_target_return: float) -> tuple[str, str]:
     """Map forecast return to the user's requested ±3% neutral core.
