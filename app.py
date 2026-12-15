@@ -7,19 +7,20 @@ import hashlib
 import re
 import warnings
 import time
+import threading
 import base64
 import io
 import zipfile
 from PIL import Image as PILImage
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from html import escape as html_escape, unescape as html_unescape
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.request import Request, urlopen, build_opener, HTTPCookieProcessor
 from urllib.parse import urlencode, urljoin, urlparse
 
@@ -36,10 +37,300 @@ except ImportError:
     sv_sort_items = None
     SV_SORTABLES_AVAILABLE = False
 import yfinance as yf
+try:
+    from curl_cffi import requests as curl_requests
+except ImportError:  # requirements.txt installs curl_cffi for NSE classification requests
+    curl_requests = None
 from plotly.subplots import make_subplots
 import ml_model
 import kotak_neo_equity  # Primary read-only NSE/BSE quotes and historical candles
 from ui_compat import get_native_dataframe_api
+
+
+# ---------------------------------------------------------------------------
+# Inline risk statement helpers. Kept in app.py to avoid a deploy-time local
+# module import failure on Streamlit Community Cloud.
+# ---------------------------------------------------------------------------
+STATEMENT_LABELS = ("Income statement", "Balance sheet", "Cash flow")
+
+DEFAULT_FRESHNESS_DAYS = 120
+
+def _period_columns(frame: pd.DataFrame | None) -> list[pd.Timestamp]:
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return []
+    dates = pd.to_datetime(list(frame.columns), errors="coerce")
+    result = sorted({pd.Timestamp(x).normalize() for x in dates if not pd.isna(x)})
+    return result
+
+def latest_statement_period(statements: Mapping[str, pd.DataFrame] | None) -> pd.Timestamp | None:
+    """Latest period shared by all three statements, where a full set exists."""
+    if not isinstance(statements, Mapping):
+        return None
+    sets = [set(_period_columns(statements.get(label))) for label in STATEMENT_LABELS]
+    if any(not item for item in sets):
+        return None
+    common = set.intersection(*sets)
+    return max(common) if common else None
+
+
+def latest_risk_statement_period(statements: Mapping[str, pd.DataFrame] | None) -> pd.Timestamp | None:
+    """Return the latest income period used to measure statement freshness.
+
+    Income is the minimum requirement for risk fundamentals. Balance sheets are
+    point-in-time statements and providers often return only the newest balance
+    period; they are aligned independently when building the TTM bundle. Requiring
+    four balance-sheet dates (or any exact overlap) incorrectly rejects valid
+    quarterly income history and suppresses EPS growth, P/E and interest coverage.
+    """
+    if not isinstance(statements, Mapping):
+        return None
+    income_periods = _period_columns(statements.get("Income statement"))
+    return max(income_periods) if income_periods else None
+
+
+def statement_bundle_risk_usable(statements: Mapping[str, pd.DataFrame] | None) -> bool:
+    """A risk-usable bundle needs dated income data; balance/cash-flow add coverage.
+
+    Statements are still selected as one accounting basis. A balance sheet is
+    used only when its latest column matches the latest income period; an unmatched
+    balance sheet is omitted rather than using stale values or discarding valid
+    income data. Cash flow remains optional.
+    """
+    if not isinstance(statements, Mapping):
+        return False
+    income = statements.get("Income statement")
+    return bool(
+        isinstance(income, pd.DataFrame)
+        and not income.empty
+        and _period_columns(income)
+    )
+
+
+def align_balance_sheet_to_income_period(
+    statements: Mapping[str, pd.DataFrame] | None,
+) -> dict[str, pd.DataFrame]:
+    """Keep only a balance sheet reported for the latest income period.
+
+    This is deliberately strict about the date but not about availability: if no
+    matching balance exists, preserve income/cash-flow evidence and leave the
+    balance-sheet metrics unscored instead of rejecting the whole bundle.
+    """
+    result = dict(statements or {})
+    income_periods = _period_columns(result.get("Income statement"))
+    balance = result.get("Balance sheet")
+    if not income_periods or not isinstance(balance, pd.DataFrame) or balance.empty:
+        result["Balance sheet"] = pd.DataFrame()
+        return result
+    latest_income = max(income_periods)
+    matched_column = next((
+        column for column in balance.columns
+        if not pd.isna(pd.to_datetime(column, errors="coerce"))
+        and pd.Timestamp(pd.to_datetime(column)).normalize() == latest_income
+    ), None)
+    if matched_column is None:
+        result["Balance sheet"] = pd.DataFrame()
+    else:
+        aligned = balance.loc[:, [matched_column]].copy()
+        aligned.attrs.update(dict(balance.attrs))
+        result["Balance sheet"] = aligned
+    return result
+
+
+def statement_bundle_complete(statements: Mapping[str, pd.DataFrame] | None) -> bool:
+    """Require all three statements to contain at least one usable period."""
+    if not isinstance(statements, Mapping):
+        return False
+    return all(
+        isinstance(statements.get(label), pd.DataFrame)
+        and not statements[label].empty
+        and bool(_period_columns(statements[label]))
+        for label in STATEMENT_LABELS
+    )
+
+def period_age_days(period_end: Any, today: date | datetime | None = None) -> float:
+    stamp = pd.to_datetime(period_end, errors="coerce")
+    if pd.isna(stamp):
+        return float("inf")
+    current = pd.Timestamp(today or datetime.now(timezone.utc)).tz_localize(None).normalize() if pd.Timestamp(today or datetime.now(timezone.utc)).tzinfo else pd.Timestamp(today or datetime.now(timezone.utc)).normalize()
+    stamp = pd.Timestamp(stamp).tz_localize(None).normalize() if pd.Timestamp(stamp).tzinfo else pd.Timestamp(stamp).normalize()
+    return float((current - stamp).days)
+
+def choose_reporting_basis(
+    standalone: Mapping[str, pd.DataFrame] | None,
+    consolidated: Mapping[str, pd.DataFrame] | None,
+    *,
+    max_age_days: int = DEFAULT_FRESHNESS_DAYS,
+    materially_newer_days: int = 30,
+    today: date | datetime | None = None,
+) -> tuple[dict[str, pd.DataFrame], str, dict[str, Any]]:
+    """Select one accounting basis without requiring a cash-flow statement.
+
+    Preference order follows STOCKVISION's configured policy:
+      1. Complete, fresh standalone set;
+      2. Complete, fresh consolidated set when standalone is incomplete/stale;
+      3. Fresh income-led partial set, consolidated before standalone;
+      4. Newest stale risk-usable set for diagnostics only.
+
+    No standalone/consolidated mixing occurs. Missing cash-flow facts reduce metric
+    coverage, but do not erase income and balance-sheet values from the same basis.
+    """
+    standalone_dict = dict(standalone or {})
+    consolidated_dict = dict(consolidated or {})
+    s_full = statement_bundle_complete(standalone_dict)
+    c_full = statement_bundle_complete(consolidated_dict)
+    s_usable = statement_bundle_risk_usable(standalone_dict)
+    c_usable = statement_bundle_risk_usable(consolidated_dict)
+    s_end = latest_risk_statement_period(standalone_dict) if s_usable else None
+    c_end = latest_risk_statement_period(consolidated_dict) if c_usable else None
+    s_age = period_age_days(s_end, today) if s_end is not None else float("inf")
+    c_age = period_age_days(c_end, today) if c_end is not None else float("inf")
+    s_fresh = s_usable and s_age <= max_age_days
+    c_fresh = c_usable and c_age <= max_age_days
+    s_full_fresh = s_full and s_fresh
+    c_full_fresh = c_full and c_fresh
+
+    choose_consolidated = False
+    reason = ""
+    if s_full_fresh:
+        if c_full_fresh and c_end is not None and s_end is not None and (c_end - s_end).days >= materially_newer_days:
+            choose_consolidated = True
+            reason = "Complete consolidated statements are materially newer than standalone statements."
+        else:
+            reason = "Complete, fresh standalone statements preferred."
+    elif c_full_fresh:
+        choose_consolidated = True
+        reason = "Standalone statement set is incomplete or stale; complete, fresh consolidated set selected."
+    elif c_fresh:
+        # Respect the chosen full-set fallback policy: when standalone is not a
+        # complete fresh set, prefer consolidated even if its cash-flow section
+        # is partial. Use available facts without silently merging bases.
+        choose_consolidated = True
+        reason = "Fresh consolidated income/balance data selected; missing statements remain unscored."
+    elif s_fresh:
+        reason = "Fresh standalone income/balance data selected as the last available same-basis source."
+    elif s_usable and c_usable:
+        choose_consolidated = c_end is not None and (s_end is None or c_end > s_end)
+        reason = "No risk-usable basis is fresh; newest same-basis set retained for diagnostics only."
+    elif c_usable:
+        choose_consolidated = True
+        reason = "Only consolidated income-led data is available; freshness must be reviewed."
+    elif s_usable:
+        reason = "Only standalone income-led data is available; freshness must be reviewed."
+    else:
+        return {}, "unavailable", {
+            "complete": False, "risk_usable": False, "stale": True, "period_end": None,
+            "standalone_period_end": None, "consolidated_period_end": None,
+            "reason": "Neither accounting basis contains dated income data aligned to any available balance sheet.",
+        }
+
+    selected = consolidated_dict if choose_consolidated else standalone_dict
+    selected_end = c_end if choose_consolidated else s_end
+    selected_age = c_age if choose_consolidated else s_age
+    basis = "consolidated" if choose_consolidated else "standalone"
+    return selected, basis, {
+        "complete": statement_bundle_complete(selected),
+        "risk_usable": statement_bundle_risk_usable(selected),
+        "stale": selected_age > max_age_days,
+        "period_end": str(selected_end.date()) if selected_end is not None else None,
+        "age_days": selected_age,
+        "cash_flow_available": isinstance(selected.get("Cash flow"), pd.DataFrame) and not selected.get("Cash flow").empty,
+        "standalone_period_end": str(s_end.date()) if s_end is not None else None,
+        "consolidated_period_end": str(c_end.date()) if c_end is not None else None,
+        "reason": reason,
+    }
+
+def _consecutive_quarters(periods: list[pd.Timestamp]) -> bool:
+    if len(periods) < 4:
+        return False
+    gaps = [(periods[i] - periods[i - 1]).days for i in range(1, len(periods))]
+    return all(60 <= gap <= 120 for gap in gaps)
+
+def _sum_columns(frame: pd.DataFrame, periods: list[pd.Timestamp]) -> pd.DataFrame:
+    lookup = {pd.Timestamp(c).normalize(): c for c in frame.columns if not pd.isna(pd.to_datetime(c, errors="coerce"))}
+    cols = [lookup[p] for p in periods if p in lookup]
+    selected = frame.loc[:, cols].apply(pd.to_numeric, errors="coerce")
+    return selected.sum(axis=1, min_count=len(periods)).to_frame(periods[-1])
+
+def build_ttm_statement_bundle(
+    quarterly: Mapping[str, pd.DataFrame] | None,
+) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
+    """Build TTM from four consecutive income quarters and same-period balances.
+
+    Income statement flows are summed across four quarters. Balance-sheet values
+    are taken from the latest quarter. Cash flow is summed only when the same four
+    cash-flow periods are present; otherwise the cash-flow frame remains empty and
+    OCF/FCF simply do not contribute to risk coverage. Eight income quarters enable
+    a prior-year TTM comparison. No partial-quarter annualisation is performed.
+    """
+    data = dict(quarterly or {})
+    if not statement_bundle_risk_usable(data):
+        return {}, {"complete": False, "reason": "No dated income statement (and aligned balance sheet when available)."}
+
+    # TTM is calculated from four consecutive income-statement quarters.
+    # Balance sheets are point-in-time facts: only the latest balance sheet is
+    # needed, and it must match the latest income quarter (not all four quarters).
+    income_periods = sorted(_period_columns(data.get("Income statement")))
+    if len(income_periods) < 4 or not _consecutive_quarters(income_periods[-4:]):
+        return {}, {"complete": False, "reason": "Four consecutive income-statement quarters are not available."}
+
+    latest_four = income_periods[-4:]
+    income = _sum_columns(data["Income statement"], latest_four)
+    balance_frame = data.get("Balance sheet")
+    balance = pd.DataFrame()
+    if isinstance(balance_frame, pd.DataFrame) and not balance_frame.empty:
+        balance_lookup = {
+            pd.Timestamp(c).normalize(): c
+            for c in balance_frame.columns
+            if not pd.isna(pd.to_datetime(c, errors="coerce"))
+        }
+        if latest_four[-1] in balance_lookup:
+            balance = balance_frame.loc[:, [balance_lookup[latest_four[-1]]]].copy()
+            balance.columns = [latest_four[-1]]
+        # No matching latest-quarter balance? Keep the TTM income statement and
+        # mark balance-derived ratios unavailable rather than rejecting the TTM.
+
+    cash_flow_frame = data.get("Cash flow")
+    cash_periods = set(_period_columns(cash_flow_frame))
+    cash_flow_complete = all(period in cash_periods for period in latest_four)
+    cash_flow = _sum_columns(cash_flow_frame, latest_four) if cash_flow_complete else pd.DataFrame()
+
+    prior_ttm_included = False
+    # Prior-year TTM comparison depends on eight consecutive income periods.
+    # Do not use a cross-statement intersection here: balance sheets are
+    # point-in-time and may only be available for the latest quarter.
+    if len(income_periods) >= 8 and _consecutive_quarters(income_periods[-8:]):
+        prior_four = income_periods[-8:-4]
+        income_prior = _sum_columns(data["Income statement"], prior_four)
+        income = pd.concat([income, income_prior], axis=1)
+        prior_cash_complete = all(period in cash_periods for period in prior_four)
+        if prior_cash_complete and cash_flow_complete:
+            cash_prior = _sum_columns(cash_flow_frame, prior_four)
+            cash_flow = pd.concat([cash_flow, cash_prior], axis=1)
+        prior_ttm_included = True
+
+    for label, frame in (("Income statement", income), ("Balance sheet", balance), ("Cash flow", cash_flow)):
+        original = data.get(label)
+        if isinstance(original, pd.DataFrame):
+            frame.attrs.update(dict(original.attrs))
+        frame.attrs["aggregation"] = (
+            "TTM from four consecutive quarterly filings" if label != "Balance sheet"
+            else "Latest reported quarter; point-in-time balances"
+        )
+
+    return {
+        "Income statement": income,
+        "Balance sheet": balance,
+        "Cash flow": cash_flow,
+    }, {
+        "complete": True,
+        "period_end": str(latest_four[-1].date()),
+        "quarters_used": [str(value.date()) for value in latest_four],
+        "prior_ttm_available": prior_ttm_included,
+        "cash_flow_complete": cash_flow_complete,
+        "cash_flow_periods_available": len(cash_periods),
+        "balance_sheet_available": not balance.empty,
+        "reason": "Income TTM built from four consecutive quarters; cash flow included only where all four quarters are available.",
+    }
 
 
 from stockvision_database import (
@@ -222,9 +513,23 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.43.2"
+APP_VERSION = "4.45.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
+MODEL_VERSION = getattr(ml_model, "MODEL_VERSION", "unavailable")
+EXPECTED_MODEL_VERSION = "1.5.1"
+if MODEL_VERSION != EXPECTED_MODEL_VERSION:
+    st.warning(
+        f"Forecast engine module mismatch: STOCKVISION expects ml_model.py v{EXPECTED_MODEL_VERSION}, "
+        f"but v{MODEL_VERSION} is loaded. Replace app.py and ml_model.py together, then redeploy."
+    )
+
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
+EXPECTED_RISK_MODEL_VERSION = "1.3.0"
+if RISK_MODEL_VERSION != EXPECTED_RISK_MODEL_VERSION:
+    st.warning(
+        f"Risk engine module mismatch: STOCKVISION expects ml_model.py v{EXPECTED_RISK_MODEL_VERSION}, "
+        f"but v{RISK_MODEL_VERSION} is loaded. Replace app.py and ml_model.py together, then redeploy."
+    )
 
 SORTABLE_WATCHLIST_STYLE = """
 .sortable-component {
@@ -1994,13 +2299,14 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-rec-return {{font-family:'DM Mono',monospace;font-size:clamp(1.75rem,3vw,2.35rem);font-weight:950;letter-spacing:-.055em;line-height:1;color:#fff;text-align:right;white-space:nowrap;}}
 .sv-rec-return-label {{font-size:.62rem;color:#aebdca;font-weight:850;letter-spacing:.11em;text-transform:uppercase;text-align:right;margin-bottom:6px;}}
 .sv-rec-meta {{font-size:.72rem;color:#b5c7d6;font-weight:650;margin-top:6px;}}
-.sv-rec-panel-shell,.sv-intraday-panel-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:0 0 14px 0!important;}}
-.sv-rec-details-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:7px 0 14px 0!important;}}
+.sv-rec-panel-shell {{display:block!important;width:560px!important;max-width:100%!important;box-sizing:border-box;margin:0 0 14px 0!important;}}
+.sv-intraday-panel-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;box-sizing:border-box;margin:0 0 14px 0!important;}}
+.sv-rec-details-shell {{display:block!important;width:560px!important;max-width:100%!important;box-sizing:border-box;margin:7px 0 14px 0!important;}}
 .sv-rec-panel-title {{color:#39a9e8;font-weight:800;font-size:.95rem;margin:5px 0 10px;}}
 .sv-rec-main-card {{box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:88px;padding:14px 16px;border-radius:11px;border-left:4px solid var(--sv-rec-accent);background:var(--sv-rec-bg);box-shadow:0 7px 18px rgba(0,0,0,.16);}}
 
 /* Compact Risk View: same 560px footprint as the recommendation card. */
-.sv-risk-summary-shell {{display:block!important;width:560px!important;max-width:calc(100vw - 36px)!important;min-width:0!important;box-sizing:border-box!important;margin:0 0 7px 0!important;padding:0!important;background:transparent!important;border:0!important;}}
+.sv-risk-summary-shell {{display:block!important;width:560px!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;margin:0 0 7px 0!important;padding:0!important;background:transparent!important;border:0!important;}}
 .sv-risk-summary-card {{display:flex!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;min-height:92px!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;padding:12px 16px!important;border:0!important;border-left:4px solid var(--sv-risk-summary-border,#27b9e6)!important;border-radius:11px!important;background:linear-gradient(110deg,var(--sv-risk-summary-bg-start,#102e3d) 0%,var(--sv-risk-summary-bg-end,#102a39) 100%)!important;box-shadow:0 7px 18px rgba(0,0,0,.16)!important;}}
 .sv-risk-summary-left {{min-width:0!important;flex:1 1 auto!important;}}
 .sv-risk-summary-eyebrow,.sv-risk-summary-label {{color:#a9c0ce!important;font-size:10px!important;letter-spacing:1.3px!important;font-weight:800!important;line-height:1.25!important;}}
@@ -2011,6 +2317,19 @@ hr {{ border-color:var(--sv-border); opacity:.85; }}
 .sv-risk-summary-label {{margin-bottom:3px!important;}}
 .sv-risk-summary-score {{color:#fff!important;font-size:38px!important;line-height:1.05!important;font-weight:900!important;letter-spacing:-1.5px!important;white-space:nowrap!important;}}
 .sv-risk-summary-ticker {{color:#91aebb!important;font-size:9px!important;margin-top:3px!important;}}
+
+/* Fair-entry card: aligned to the top recommendation card and sized to the full two-card stack. */
+.sv-fair-entry-shell {{display:block!important;box-sizing:border-box!important;width:160px!important;max-width:100%!important;min-width:0!important;margin:39px 0 10px 4px!important;padding:0!important;align-self:flex-start!important;flex:0 1 160px!important;}}
+.sv-fair-entry-card {{position:relative!important;display:flex!important;flex-direction:column!important;align-items:flex-start!important;justify-content:flex-start!important;gap:0!important;box-sizing:border-box!important;width:100%!important;max-width:160px!important;min-width:0!important;height:208px!important;min-height:208px!important;max-height:208px!important;padding:14px 11px!important;border:1px solid rgba(137,164,188,.24)!important;border-left:3px solid #d7b86b!important;border-radius:13px!important;background:radial-gradient(circle at 100% 0%,rgba(215,184,107,.10),transparent 42%),linear-gradient(150deg,#1a2d3e 0%,#112331 100%)!important;box-shadow:0 8px 24px rgba(0,0,0,.18)!important;overflow:hidden!important;}}
+.sv-fair-entry-eyebrow {{display:flex!important;align-items:center!important;gap:6px!important;color:#d9c58f!important;font-size:8px!important;font-weight:900!important;letter-spacing:1px!important;line-height:1.2!important;}}
+.sv-fair-entry-eyebrow:before {{content:''!important;display:inline-block!important;width:6px!important;height:6px!important;flex:0 0 6px!important;border-radius:50%!important;background:#d7b86b!important;box-shadow:0 0 9px rgba(215,184,107,.6)!important;}}
+.sv-fair-entry-title {{color:#aebdca!important;font-size:8px!important;font-weight:800!important;letter-spacing:.075em!important;line-height:1.25!important;margin-top:10px!important;text-transform:uppercase!important;}}
+.sv-fair-entry-value {{color:#fff!important;font:900 20px/1.08 'DM Mono',monospace!important;letter-spacing:-.055em!important;white-space:nowrap!important;overflow:visible!important;margin-top:5px!important;font-variant-numeric:tabular-nums!important;}}
+.sv-fair-entry-status {{display:inline-flex!important;align-items:center!important;max-width:100%!important;box-sizing:border-box!important;padding:5px 7px!important;border-radius:8px!important;font-size:10px!important;font-weight:900!important;letter-spacing:.01em!important;line-height:1.2!important;margin-top:10px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}}
+.sv-fair-entry-status.good {{color:#73dfbf!important;background:rgba(51,190,150,.12)!important;border:1px solid rgba(51,190,150,.3)!important;}}
+.sv-fair-entry-status.wait {{color:#f2ca79!important;background:rgba(223,174,76,.12)!important;border:1px solid rgba(223,174,76,.3)!important;}}
+.sv-fair-entry-status.muted {{color:#bdc8d4!important;background:rgba(145,160,180,.12)!important;border:1px solid rgba(145,160,180,.22)!important;}}
+@media (max-width:760px) {{.sv-fair-entry-shell {{width:100%!important;max-width:100%!important;min-width:0!important;margin:12px 0 14px 0!important;flex:1 1 auto!important;}}.sv-fair-entry-card {{width:100%!important;max-width:100%!important;min-width:0!important;height:158px!important;min-height:158px!important;max-height:158px!important;padding:13px 14px!important;}}.sv-fair-entry-value {{font-size:23px!important;}}.sv-fair-entry-status {{font-size:10px!important;}}}}
 
 .sv-rec-main-left {{display:flex;align-items:center;gap:12px;min-width:0;}}
 .sv-rec-symbol {{width:36px;height:36px;flex:0 0 36px;border-radius:50%;background:#07131c;display:flex;align-items:center;justify-content:center;color:var(--sv-rec-accent);font-size:22px;font-weight:800;}}
@@ -3724,6 +4043,55 @@ def _parse_nse_shareholding_xbrl(
         if np.isfinite(value):
             value = float(value * scale)
             result[key] = value if 0 <= value <= 100.5 else np.nan
+
+    # Promoter pledge percentage is a separate field in the NSE shareholding
+    # XBRL taxonomy. Extract only facts explicitly tagged as pledged/encumbered
+    # and only contexts classified as promoter; do not infer zero from omission.
+    pledged_candidates: list[tuple[int, float]] = []
+    promoter_holding_candidates: list[tuple[int, float]] = []
+    pledged_percent_candidates: list[tuple[int, float]] = []
+    for fact in root.iter():
+        value = _shareholding_number(fact.text)
+        if not np.isfinite(value):
+            continue
+        context_id = str(fact.attrib.get("contextRef", "")).strip()
+        members = contexts.get(context_id, [])
+        if _shareholding_category(members) != "promoter":
+            continue
+        fact_name = _shareholding_normalise_name(fact.tag)
+        dim_count = len(members)
+        if "pledged" in fact_name or "encumbered" in fact_name:
+            if "percent" in fact_name or "percentage" in fact_name:
+                if 0 <= value <= 100.5:
+                    pledged_percent_candidates.append((dim_count, value))
+            elif "share" in fact_name:
+                pledged_candidates.append((dim_count, value))
+        elif any(token in fact_name for token in (
+            "totalnumberofsharesheld", "totalnossharesheld", "numberofequitysharesheld",
+            "numberofsharesheld", "totalnumberofequityshares",
+        )):
+            promoter_holding_candidates.append((dim_count, value))
+
+    if pledged_percent_candidates:
+        best_dim = min(row[0] for row in pledged_percent_candidates)
+        result["promoter_pledged_pct"] = max(
+            value for dim, value in pledged_percent_candidates if dim == best_dim
+        )
+    elif pledged_candidates and promoter_holding_candidates:
+        pledged_dim = min(row[0] for row in pledged_candidates)
+        holding_dim = min(row[0] for row in promoter_holding_candidates)
+        pledged_shares = max(value for dim, value in pledged_candidates if dim == pledged_dim)
+        promoter_shares = max(value for dim, value in promoter_holding_candidates if dim == holding_dim)
+        if promoter_shares > 0 and pledged_shares >= 0:
+            result["promoter_pledged_pct"] = min(100.0, pledged_shares / promoter_shares * 100.0)
+        else:
+            result["promoter_pledged_pct"] = np.nan
+    else:
+        result["promoter_pledged_pct"] = np.nan
+    if not np.isfinite(result.get("promoter_pledged_pct", np.nan)):
+        result["promoter_pledged_pct"] = np.nan
+    elif not 0 <= result["promoter_pledged_pct"] <= 100.5:
+        result["promoter_pledged_pct"] = np.nan
     return result
 
 
@@ -3767,7 +4135,12 @@ def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
     """Fetch quarterly NSE filing records and parse the original XBRL disclosures."""
     raw_symbol = str(symbol or "").strip().upper()
     if raw_symbol.endswith(".BO"):
-        return pd.DataFrame(), "BSE-only shareholding retrieval is not part of this NSE integration."
+        identity = _get_secondary_company_fundamentals(raw_symbol) or {}
+        crosswalk = resolve_nse_security_for_stock(raw_symbol, identity)
+        mapped = str(crosswalk.get("symbol") or "").strip().upper()
+        if not mapped:
+            return pd.DataFrame(), "No verified NSE ISIN/company cross-reference was found for this BSE listing."
+        raw_symbol = mapped + ".NS"
     clean_symbol = raw_symbol.removesuffix(".NS").removesuffix(".BO")
     clean_symbol = re.sub(r"[^A-Z0-9&_-]", "", clean_symbol)
     if not clean_symbol:
@@ -3830,12 +4203,14 @@ def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
             filing.get("xbrl") or filing.get("xbrlUrl") or filing.get("xbrlURL")
             or filing.get("xbrlFileLink") or filing.get("downloadUrl")
         )
+        promoter_pledged_pct = np.nan
         if xbrl_url:
             try:
                 xml_payload = _shareholding_download(
                     opener, xbrl_url, user_agent, referer, 12 * 1024 * 1024,
                 )
                 parsed = _parse_nse_shareholding_xbrl(xml_payload, promoter, public)
+                promoter_pledged_pct = safe_num(parsed.get("promoter_pledged_pct"))
                 holder_details = _parse_nse_shareholding_holder_details(xml_payload)
                 if np.isfinite(parsed.get("promoter", np.nan)):
                     promoter = parsed["promoter"]
@@ -3866,6 +4241,7 @@ def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
             "revised_rank": revised_status.strip().lower() in {"y", "yes", "true", "revised", "1"},
             "holders": holder_details,
             "promoter": promoter,
+            "promoter_pledged_pct": promoter_pledged_pct,
             "fii": fii,
             "dii": dii,
             "mutual_funds": mutual_funds,
@@ -3904,6 +4280,565 @@ def fetch_shareholding_history(symbol: str) -> tuple[pd.DataFrame, str]:
         "NSE filing dates and promoter/public totals loaded. The retrieved XBRL files did not provide recognised FII, DII or mutual-fund roll-ups."
     )
     return history, status
+
+
+# -----------------------------------------------------------------------------
+# NSE public financial-results XBRL adapter for automated risk inputs
+# -----------------------------------------------------------------------------
+_NSE_FINANCIAL_RESULTS_PAGE = "https://www.nseindia.com/companies-listing/corporate-filings-financial-results"
+
+
+def _financial_result_basis(row: dict[str, Any]) -> str:
+    """Return standalone/consolidated only when the exchange row says so."""
+    raw = str(_corporate_pick(
+        row, "consolidated", "consolidatedNonConsolidated", "consolidated_non_consolidated",
+        "consolidatedFlag", "reportingBasis", "reporting_basis", "basis", default="",
+    )).strip().casefold()
+    compact = re.sub(r"[^a-z]", "", raw)
+    if "nonconsolidated" in compact or compact in {"standalone", "nonconsolidated", "nonconsol"}:
+        return "standalone"
+    if compact in {"consolidated", "consol", "yes", "true"}:
+        return "consolidated"
+    if compact in {"no", "false"}:
+        return "standalone"
+    return ""
+
+
+def _financial_xbrl_xml(payload: bytes) -> bytes:
+    """Unpack an NSE XBRL ZIP when needed; enforce a conservative size limit."""
+    if not payload:
+        raise ValueError("Empty NSE XBRL attachment.")
+    if zipfile.is_zipfile(io.BytesIO(payload)):
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            candidates = [
+                item for item in archive.infolist()
+                if item.filename.lower().endswith((".xml", ".xbrl")) and not item.is_dir()
+            ]
+            if not candidates:
+                raise ValueError("NSE XBRL archive contains no XML instance.")
+            candidates.sort(key=lambda item: ("instance" not in item.filename.lower(), item.file_size))
+            selected = candidates[0]
+            if selected.file_size > 20 * 1024 * 1024:
+                raise ValueError("NSE XBRL instance exceeds the supported size limit.")
+            return archive.read(selected)
+    return payload
+
+
+def _financial_xbrl_value(node: ET.Element) -> float:
+    """Read a numeric XBRL/iXBRL fact, respecting sign and scale attributes."""
+    raw = _shareholding_number(node.text)
+    if not np.isfinite(raw):
+        return np.nan
+    try:
+        scale = int(node.attrib.get("scale", "0"))
+        raw *= 10.0 ** scale
+    except (TypeError, ValueError, OverflowError):
+        pass
+    if str(node.attrib.get("sign", "")).strip() == "-":
+        raw = -abs(raw)
+    return float(raw) if np.isfinite(raw) else np.nan
+
+
+def _parse_nse_financial_xbrl(payload: bytes, frequency: str) -> tuple[dict[str, dict[str, float]], list[str]]:
+    """Extract conservative headline financial facts from an NSE XBRL instance.
+
+    Facts are selected from the least-dimensional context for each metric.
+    Quarterly flow metrics use three-month contexts; annual metrics use
+    approximately twelve-month contexts. Instant facts are used for balance
+    sheet values. Unrecognised facts remain missing rather than being guessed.
+    """
+    xml_payload = _financial_xbrl_xml(payload)
+    root = ET.fromstring(xml_payload)
+    contexts: dict[str, dict[str, Any]] = {}
+    for context in root.iter():
+        if _shareholding_local_name(context.tag).lower() != "context":
+            continue
+        context_id = str(context.attrib.get("id", "")).strip()
+        if not context_id:
+            continue
+        start = end = None
+        for child in context.iter():
+            local = _shareholding_local_name(child.tag).lower()
+            if local == "startdate":
+                start = pd.to_datetime(child.text, errors="coerce")
+            elif local in {"enddate", "instant"}:
+                end = pd.to_datetime(child.text, errors="coerce")
+        dimension_count = sum(
+            1 for child in context.iter()
+            if _shareholding_local_name(child.tag).lower() in {"explicitmember", "typedmember"}
+        )
+        if pd.isna(end):
+            continue
+        duration_days = (pd.Timestamp(end) - pd.Timestamp(start)).days if not pd.isna(start) else None
+        contexts[context_id] = {
+            "start": None if pd.isna(start) else pd.Timestamp(start).normalize(),
+            "end": pd.Timestamp(end).normalize(),
+            "duration_days": duration_days,
+            "dimensions": dimension_count,
+        }
+
+    mapping: dict[str, tuple[str, ...]] = {
+        # Income statement
+        "Total Revenue": ("revenuefromoperations", "totalrevenue", "revenue"),
+        "Other Income": ("otherincome",),
+        "Total Expenses": ("totalexpenses", "totalexpenditure"),
+        "EBITDA": ("profitbeforedepreciationamortisationandtax", "profitbeforedepreciationandamortisationandtax", "ebitda"),
+        "Depreciation And Amortization": ("depreciationandamortisationexpense", "depreciationamortisationexpense", "depreciationexpense"),
+        "Interest Expense": ("financecosts", "interestexpense", "financecost"),
+        "Profit Before Tax": ("profitbeforetax",),
+        "Tax Provision": ("taxexpense", "taxexpenses", "totaltaxexpense"),
+        "Net Income": ("profitforperiod", "profitfortheperiod", "profitaftertax", "netprofit"),
+        "Basic EPS": ("earningspersharebasic", "basicearningspershare", "earningspershare"),
+        "Diluted EPS": ("earningspersharediluted", "dilutedearningspershare"),
+        "Operating Income": ("operatingprofit", "profitbeforefinancecosts", "profitfromoperations"),
+        # Balance sheet
+        "Total Assets": ("totalassets",),
+        "Current Assets": ("totalcurrentassets", "currentassets"),
+        "Current Liabilities": ("totalcurrentliabilities", "currentliabilities"),
+        "Stockholders Equity": ("totalequity", "totalstockholdersequity", "equityattributabletoownersofparent", "total equity"),
+        "Long Term Debt": ("noncurrentborrowings", "longtermborrowings", "longtermdebt"),
+        "Current Debt": ("currentborrowings", "shorttermborrowings", "currentdebt"),
+        "Total Debt": ("totalborrowings", "totaldebt"),
+        "Cash And Cash Equivalents": ("cashandcashequivalents", "cashcash equivalents", "cashandcashequivalentsandbankbalances"),
+        # Cash flow
+        "Operating Cash Flow": ("cashflowsfromusedinoperatingactivities", "netcashfromoperatingactivities", "cashgeneratedfromoperations"),
+        "Capital Expenditure": ("purchaseofpropertyplantandequipment", "capitalexpenditure", "purchaseofpropertyplantandequipmentintangibleassets"),
+        "Free Cash Flow": ("freecashflow",),
+    }
+    statement_groups = {
+        "Income statement": {
+            "Total Revenue", "Other Income", "Total Expenses", "EBITDA",
+            "Depreciation And Amortization", "Interest Expense", "Profit Before Tax",
+            "Tax Provision", "Net Income", "Basic EPS", "Diluted EPS", "Operating Income",
+        },
+        "Balance sheet": {
+            "Total Assets", "Current Assets", "Current Liabilities", "Stockholders Equity",
+            "Long Term Debt", "Current Debt", "Total Debt", "Cash And Cash Equivalents",
+        },
+        "Cash flow": {"Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"},
+    }
+    output: dict[str, dict[str, float]] = {name: {} for name in statement_groups}
+    frequency_key = str(frequency or "quarterly").casefold()
+
+    facts_by_metric: dict[str, list[tuple[pd.Timestamp, int, int, float]]] = {name: [] for name in mapping}
+    for fact in root.iter():
+        context_id = str(fact.attrib.get("contextRef", "")).strip()
+        context = contexts.get(context_id)
+        if not context:
+            continue
+        fact_name = _shareholding_normalise_name(fact.tag)
+        value = _financial_xbrl_value(fact)
+        if not np.isfinite(value):
+            continue
+        for metric, aliases in mapping.items():
+            if any(fact_name == alias or fact_name.startswith(alias) for alias in aliases):
+                duration = context["duration_days"]
+                facts_by_metric[metric].append((
+                    context["end"], int(context["dimensions"]),
+                    int(duration) if duration is not None else 0, float(value),
+                ))
+                break
+
+    for metric, facts in facts_by_metric.items():
+        if not facts:
+            continue
+        is_balance = metric in statement_groups["Balance sheet"]
+        if is_balance:
+            candidates = [row for row in facts if row[2] == 0]
+        else:
+            if frequency_key.startswith("q"):
+                # Three-month reporting periods only. Half-year / nine-month
+                # cumulative contexts are deliberately excluded; summing those
+                # across four filings would double-count earlier quarters.
+                candidates = [row for row in facts if 70 <= row[2] <= 120]
+            else:
+                candidates = [row for row in facts if 250 <= row[2] <= 430]
+        if not candidates:
+            continue
+        # For a given period-end, favour contexts with fewer explicit dimensions.
+        by_end: dict[pd.Timestamp, list[tuple[pd.Timestamp, int, int, float]]] = {}
+        for row in candidates:
+            by_end.setdefault(row[0], []).append(row)
+        for period_end, rows in by_end.items():
+            min_dimensions = min(row[1] for row in rows)
+            best = [row for row in rows if row[1] == min_dimensions]
+            # Multiple facts can remain at the same dimensional depth. The
+            # largest-magnitude fact is selected only among matching aliases;
+            # no aggregation across segments or duplicate contexts is made.
+            chosen = max(best, key=lambda row: abs(row[3]))
+            group = next(name for name, metrics in statement_groups.items() if metric in metrics)
+            output[group].setdefault(metric, {})[str(period_end.date())] = chosen[3]
+
+    for group in output:
+        # Convert nested metric->period values into a consistent row->period frame.
+        output[group] = {
+            metric: values for metric, values in output[group].items()
+            if isinstance(values, dict)
+        }
+    seen_periods = sorted({period for group in output.values() for values in group.values() for period in values})
+    return output, seen_periods
+
+
+def _nse_financial_results_rows(opener: Any, base_url: str, user_agent: str, symbol: str, frequency: str) -> list[dict[str, Any]]:
+    from_date, to_date = _corporate_date_window(5 if str(frequency).lower().startswith("a") else 3)
+    params = {
+        "index": "equities",
+        "period": "Annual" if str(frequency).lower().startswith("a") else "Quarterly",
+        "symbol": symbol,
+        "from_date": from_date,
+        "to_date": to_date,
+    }
+    query = urlencode({key: value for key, value in params.items() if value})
+    url = f"{base_url}/api/corporates-financial-results?{query}"
+    page = base_url + "/companies-listing/corporate-filings-financial-results"
+    body = _shareholding_download(opener, url, user_agent, page, 8 * 1024 * 1024)
+    rows = _shareholding_extract_rows(json.loads(body.decode("utf-8-sig", errors="replace")))
+    output = []
+    for row in rows:
+        row_symbol = str(_corporate_pick(row, "symbol", "tradingSymbol", "companySymbol", default="")).upper()
+        if row_symbol and row_symbol != symbol.upper():
+            continue
+        output.append(row)
+    return output
+
+
+@st.cache_data(ttl=3600, max_entries=256, show_spinner=False)
+def fetch_nse_financial_statements(symbol: str, frequency: str = "quarterly", reporting_basis: str = "standalone") -> dict[str, pd.DataFrame]:
+    """Fetch official NSE results filings and extract a same-basis statement set.
+
+    This reads public NSE website filing feeds/XBRL links, not a guaranteed
+    third-party API. If NSE changes its website response format, the adapter
+    fails closed and the risk pipeline can use Yahoo Finance as a fallback.
+    """
+    raw_symbol = str(symbol or "").strip().upper()
+    if not raw_symbol:
+        return {label: pd.DataFrame() for label in ("Income statement", "Balance sheet", "Cash flow")}
+    clean = raw_symbol.removesuffix(".NS").removesuffix(".BO")
+    if raw_symbol.endswith(".BO"):
+        identity = _get_secondary_company_fundamentals(raw_symbol) or {}
+        crosswalk = resolve_nse_security_for_stock(raw_symbol, identity)
+        clean = str(crosswalk.get("symbol") or "").strip().upper()
+    clean = re.sub(r"[^A-Z0-9&_-]", "", clean)
+    empty = {label: pd.DataFrame() for label in ("Income statement", "Balance sheet", "Cash flow")}
+    if not clean:
+        return empty
+
+    desired_basis = "consolidated" if str(reporting_basis).lower().startswith("c") else "standalone"
+    endpoint_errors: list[str] = []
+    for base_url in _NSE_SHAREHOLDING_API_BASES:
+        try:
+            opener, user_agent = _shareholding_open_nse_session(base_url)
+            filings = _nse_financial_results_rows(opener, base_url, user_agent, clean, frequency)
+            if not filings:
+                endpoint_errors.append(f"{base_url}: no filing rows")
+                continue
+            prepared = []
+            for row in filings:
+                basis = _financial_result_basis(row)
+                if basis != desired_basis:
+                    continue
+                period_end_raw = _corporate_pick(
+                    row, "periodEnd", "periodEnded", "period_ended", "periodEndDate", "date",
+                )
+                period_end = pd.to_datetime(period_end_raw, errors="coerce", dayfirst=True)
+                if pd.isna(period_end):
+                    continue
+                filing_date_raw = _corporate_pick(
+                    row, "broadcastDateTime", "broadcastDate", "broadcast_date",
+                    "submissionDate", "filingDate", "dateTime",
+                )
+                filing_date = pd.to_datetime(filing_date_raw, errors="coerce", dayfirst=True)
+                xbrl_value = _corporate_pick(
+                    row, "xbrl", "xbrlUrl", "xbrlURL", "xbrlFileLink", "xbrlFileUrl", "downloadUrl", "attachment",
+                )
+                xbrl_url = _shareholding_official_url(xbrl_value)
+                if not xbrl_url:
+                    continue
+                prepared.append((
+                    pd.Timestamp(period_end).normalize(),
+                    pd.Timestamp(filing_date) if not pd.isna(filing_date) else pd.NaT,
+                    xbrl_url, row,
+                ))
+            prepared.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            if not prepared:
+                endpoint_errors.append(f"{base_url}: no XBRL filings for {desired_basis}")
+                continue
+
+            collected: dict[str, dict[str, dict[str, float]]] = {
+                "Income statement": {}, "Balance sheet": {}, "Cash flow": {},
+            }
+            filing_records = []
+            # Keep the most recent 12 filings, enough for 3 years of quarterly
+            # TTM checks or 5 years of annual fallback without hammering NSE.
+            limit = 12 if str(frequency).lower().startswith("q") else 6
+            seen_periods: set[str] = set()
+            for period_end, filing_date, xbrl_url, row in prepared:
+                period_key = str(period_end.date())
+                if period_key in seen_periods:
+                    continue
+                seen_periods.add(period_key)
+                try:
+                    blob = _shareholding_download(opener, xbrl_url, user_agent,
+                        base_url + "/companies-listing/corporate-filings-financial-results", 20 * 1024 * 1024)
+                    parsed, parsed_periods = _parse_nse_financial_xbrl(blob, frequency)
+                except Exception:
+                    continue
+                for group, metrics in parsed.items():
+                    for metric, values in metrics.items():
+                        value = values.get(period_key)
+                        # XBRL report contexts can have an end date different
+                        # from the filing row; keep only facts for this report.
+                        if value is None and values:
+                            closest = min(values, key=lambda key: abs((pd.Timestamp(key) - period_end).days))
+                            if abs((pd.Timestamp(closest) - period_end).days) <= 4:
+                                value = values[closest]
+                        if value is not None:
+                            collected[group].setdefault(metric, {})[period_key] = float(value)
+                extracted_values: dict[str, dict[str, float]] = {}
+                for group, metrics in parsed.items():
+                    for metric, values in metrics.items():
+                        if period_key in values:
+                            extracted_values.setdefault(group, {})[metric] = float(values[period_key])
+                filing_records.append({
+                    "period_end": period_key,
+                    "filing_date": None if pd.isna(filing_date) else pd.Timestamp(filing_date).isoformat(),
+                    "source": "NSE",
+                    "basis": desired_basis,
+                    "frequency": "annual" if str(frequency).lower().startswith("a") else "quarterly",
+                    "source_url": xbrl_url,
+                    "record_id": str(_corporate_pick(row, "recordId", "record_id", "id", default="")),
+                    # Hash the actual XBRL payload, not only the exchange-list row:
+                    # revised filings can retain the same record id and URL.
+                    "content_sha256": hashlib.sha256(blob).hexdigest(),
+                    "extracted_values": extracted_values,
+                })
+                if len(filing_records) >= limit:
+                    break
+
+            output = {}
+            for group, metric_map in collected.items():
+                frame = pd.DataFrame.from_dict(metric_map, orient="index")
+                if not frame.empty:
+                    frame.columns = pd.to_datetime(frame.columns, errors="coerce")
+                    frame = frame.loc[:, ~pd.isna(frame.columns)].sort_index(axis=1, ascending=False)
+                    frame.attrs.update({
+                        "source": "NSE official corporate financial-results filing",
+                        "reporting_basis": desired_basis,
+                        "frequency": "annual" if str(frequency).lower().startswith("a") else "quarterly",
+                        "source_url": _NSE_FINANCIAL_RESULTS_PAGE,
+                        "filing_records": filing_records,
+                        "latest_period_end": str(max(pd.Timestamp(col) for col in frame.columns).date()),
+                    })
+                output[group] = frame
+            if statement_bundle_complete(output):
+                return output
+            # Keep a partial official set for diagnostics, but the caller will
+            # refuse to mix it with another accounting basis and may fall back.
+            if any(not frame.empty for frame in output.values()):
+                return output
+        except Exception as exc:
+            endpoint_errors.append(f"{base_url}: {type(exc).__name__}")
+    return empty
+
+
+@st.cache_data(ttl=1800, max_entries=256, show_spinner=False)
+def _get_yahoo_statement_bundle(symbol: str, frequency: str = "quarterly") -> dict[str, pd.DataFrame]:
+    """Free fallback statements from Yahoo; Yahoo does not reliably label basis."""
+    raw_symbol = str(symbol or "").strip().upper()
+    candidates = [raw_symbol]
+    if raw_symbol.endswith(".BO"):
+        identity = _get_secondary_company_fundamentals(raw_symbol) or {}
+        crosswalk = resolve_nse_security_for_stock(raw_symbol, identity)
+        nse_symbol = str(crosswalk.get("symbol") or "").strip().upper()
+        if nse_symbol:
+            candidates.append(nse_symbol + ".NS")
+    quarterly = str(frequency).lower().startswith("q")
+    attrs = {
+        "Income statement": "quarterly_income_stmt" if quarterly else "income_stmt",
+        "Balance sheet": "quarterly_balance_sheet" if quarterly else "balance_sheet",
+        "Cash flow": "quarterly_cashflow" if quarterly else "cashflow",
+    }
+    for candidate in candidates:
+        output = {}
+        try:
+            ticker = yf.Ticker(candidate)
+        except Exception:
+            continue
+        for label, attr in attrs.items():
+            try:
+                frame = getattr(ticker, attr)
+                if not isinstance(frame, pd.DataFrame):
+                    frame = pd.DataFrame()
+            except Exception:
+                frame = pd.DataFrame()
+            if not frame.empty:
+                frame = frame.copy()
+                frame.attrs.update({
+                    "source": "Yahoo Finance (secondary fallback)",
+                    "reporting_basis": "provider-unspecified",
+                    "frequency": "quarterly" if quarterly else "annual",
+                    "source_url": f"https://finance.yahoo.com/quote/{candidate}/financials/",
+                    "filing_date_status": "not exposed by Yahoo Finance",
+                })
+            output[label] = frame
+        if statement_bundle_risk_usable(output):
+            return output
+    return {label: pd.DataFrame() for label in attrs}
+
+
+def get_risk_statement_bundle(symbol: str) -> tuple[dict[str, pd.DataFrame], dict[str, Any], dict[str, pd.DataFrame]]:
+    """NSE-first, whole-basis selection, strict four-quarter TTM and free Yahoo fallback.
+
+    A dated income statement is the minimum needed to calculate income-based risk
+    metrics. Balance-sheet data is required for balance-sheet ratios when available;
+    cash-flow is optional and its metrics remain missing if four valid quarters are
+    not present. This avoids rejecting usable NSE results solely because their XBRL
+    cash-flow section is absent or reported on a different cumulative basis.
+    """
+    today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
+    selected_quarterly: dict[str, pd.DataFrame] = {}
+    selected_annual: dict[str, pd.DataFrame] = {}
+    basis_meta: dict[str, Any] = {}
+
+    for frequency in ("quarterly", "annual"):
+        standalone = fetch_nse_financial_statements(symbol, frequency, "standalone")
+        consolidated = fetch_nse_financial_statements(symbol, frequency, "consolidated")
+        chosen, basis, status = choose_reporting_basis(
+            standalone, consolidated,
+            max_age_days=DEFAULT_FRESHNESS_DAYS,
+            materially_newer_days=30,
+            today=today,
+        )
+        # Fall back to Yahoo only if the selected official basis is unavailable or
+        # stale. Accept an income-led Yahoo bundle even if its cash-flow frame is empty.
+        if basis == "unavailable" or not statement_bundle_risk_usable(chosen) or bool(status.get("stale")):
+            yahoo = _get_yahoo_statement_bundle(symbol, frequency)
+            if statement_bundle_risk_usable(yahoo):
+                latest = latest_risk_statement_period(yahoo)
+                age = (today - latest).days if latest is not None else float("inf")
+                yahoo_is_fresh = age <= DEFAULT_FRESHNESS_DAYS
+                if yahoo_is_fresh and (
+                    not statement_bundle_risk_usable(chosen) or bool(status.get("stale"))
+                ):
+                    chosen = yahoo
+                    basis = "provider-unspecified"
+                    status = {
+                        "complete": statement_bundle_complete(yahoo),
+                        "risk_usable": True,
+                        "stale": False,
+                        "period_end": str(latest.date()) if latest is not None else None,
+                        "age_days": age,
+                        "cash_flow_available": isinstance(yahoo.get("Cash flow"), pd.DataFrame) and not yahoo.get("Cash flow").empty,
+                        "reason": "NSE statements unavailable/stale; fresher free Yahoo income-led fallback selected. Yahoo does not expose a dependable accounting-basis or filing-date field.",
+                    }
+        if frequency == "quarterly":
+            selected_quarterly = chosen
+        else:
+            selected_annual = chosen
+        basis_meta[frequency] = {**status, "reporting_basis": basis}
+
+    ttm_bundle, ttm_meta = build_ttm_statement_bundle(selected_quarterly)
+    quarterly_status = basis_meta.get("quarterly", {})
+    if ttm_meta.get("complete") and not quarterly_status.get("stale", True):
+        source = next((str(frame.attrs.get("source")) for frame in ttm_bundle.values() if frame.attrs.get("source")), "NSE/Yahoo source")
+        period_end = ttm_meta.get("period_end")
+        filing_date = next((
+            record.get("filing_date")
+            for frame in selected_quarterly.values()
+            for record in frame.attrs.get("filing_records", [])
+            if record.get("period_end") == period_end
+        ), None)
+        return ttm_bundle, {
+            "source": source,
+            "frequency": "TTM from quarterly filings",
+            "reporting_basis": quarterly_status.get("reporting_basis", "unavailable"),
+            "period_end": period_end,
+            "filing_date": filing_date,
+            "freshness_days": quarterly_status.get("age_days"),
+            "stale": False,
+            "ttm": ttm_meta,
+            "basis_selection": basis_meta,
+            "filing_records": next((frame.attrs.get("filing_records", []) for frame in selected_quarterly.values() if frame.attrs.get("filing_records")), []),
+            "source_url": next((frame.attrs.get("source_url") for frame in selected_quarterly.values() if frame.attrs.get("source_url")), ""),
+            "filing_date_status": next((frame.attrs.get("filing_date_status") for frame in selected_quarterly.values() if frame.attrs.get("filing_date_status")), "available on official filing records"),
+            "statement_completeness": {
+                "income": not ttm_bundle["Income statement"].empty,
+                "balance_sheet": not ttm_bundle["Balance sheet"].empty,
+                "cash_flow": not ttm_bundle["Cash flow"].empty,
+            },
+        }, selected_quarterly
+
+    annual_meta = basis_meta.get("annual", {})
+    if statement_bundle_risk_usable(selected_annual) and not annual_meta.get("stale", True):
+        selected_annual = align_balance_sheet_to_income_period(selected_annual)
+        return selected_annual, {
+            "source": next((str(frame.attrs.get("source")) for frame in selected_annual.values() if frame.attrs.get("source")), "NSE/Yahoo source"),
+            "frequency": "annual fallback",
+            "reporting_basis": annual_meta.get("reporting_basis", "unavailable"),
+            "period_end": annual_meta.get("period_end"),
+            "filing_date": next((record.get("filing_date") for frame in selected_annual.values() for record in frame.attrs.get("filing_records", []) if record.get("period_end") == annual_meta.get("period_end")), None),
+            "freshness_days": annual_meta.get("age_days"),
+            "stale": False,
+            "ttm": ttm_meta,
+            "basis_selection": basis_meta,
+            "filing_records": next((frame.attrs.get("filing_records", []) for frame in selected_annual.values() if frame.attrs.get("filing_records")), []),
+            "source_url": next((frame.attrs.get("source_url") for frame in selected_annual.values() if frame.attrs.get("source_url")), ""),
+            "filing_date_status": next((frame.attrs.get("filing_date_status") for frame in selected_annual.values() if frame.attrs.get("filing_date_status")), "available on official filing records"),
+            "statement_completeness": {
+                "income": not selected_annual.get("Income statement", pd.DataFrame()).empty,
+                "balance_sheet": not selected_annual.get("Balance sheet", pd.DataFrame()).empty,
+                "cash_flow": not selected_annual.get("Cash flow", pd.DataFrame()).empty,
+            },
+        }, selected_quarterly
+
+    quarterly_end = latest_risk_statement_period(selected_quarterly)
+    annual_end = latest_risk_statement_period(selected_annual)
+    diagnostic_candidates = []
+    for label, end, meta in (
+        ("quarterly", quarterly_end, quarterly_status),
+        ("annual", annual_end, annual_meta),
+    ):
+        if end is not None:
+            diagnostic_candidates.append((end, label, meta))
+    if diagnostic_candidates:
+        diagnostic_end, diagnostic_frequency, diagnostic_meta = max(diagnostic_candidates, key=lambda row: row[0])
+        diagnostic_period_end = str(diagnostic_end.date())
+        diagnostic_age = period_age_days(diagnostic_end, today)
+        diagnostic_basis = str(diagnostic_meta.get("reporting_basis", "unavailable"))
+    else:
+        diagnostic_frequency = "unavailable"
+        diagnostic_period_end = None
+        diagnostic_age = None
+        diagnostic_basis = "unavailable"
+    if quarterly_status.get("risk_usable") and not quarterly_status.get("stale") and not ttm_meta.get("complete"):
+        unavailable_reason = (
+            "Fresh quarterly income data exists, but four consecutive quarters are not available for strict TTM. "
+            "The annual fallback is not fresh enough to use within the 120-day reporting-period limit."
+        )
+    else:
+        unavailable_reason = (
+            "No fresh dated income-statement set was available within 120 days from NSE or free Yahoo fallback. "
+            "Unmatched balance sheets are omitted; cash-flow statements are optional."
+        )
+    return {label: pd.DataFrame() for label in STATEMENT_LABELS}, {
+        "source": "No fresh risk-usable statement set",
+        "frequency": diagnostic_frequency if diagnostic_frequency != "unavailable" else "unavailable",
+        "reporting_basis": diagnostic_basis,
+        "period_end": diagnostic_period_end,
+        "filing_date": None,
+        "freshness_days": diagnostic_age,
+        "stale": True,
+        "ttm": ttm_meta,
+        "basis_selection": basis_meta,
+        "diagnostics": {
+            "quarterly_period_end": str(quarterly_end.date()) if quarterly_end is not None else None,
+            "annual_period_end": str(annual_end.date()) if annual_end is not None else None,
+            "quarterly_reason": ttm_meta.get("reason"),
+            "quarterly_basis_reason": quarterly_status.get("reason"),
+            "annual_basis_reason": annual_meta.get("reason"),
+        },
+        "warning": unavailable_reason,
+    }, selected_quarterly
 
 
 
@@ -4976,7 +5911,6 @@ def partner_fundamentals(symbol: str) -> dict[str, Any]:
         "ebitdaMargins": ("ebitdaMargins", "ebitdaMargin", "ebitda_margin"),
         "earningsGrowth": ("earningsGrowth", "epsGrowth", "eps_growth"),
         "promoterPledgingPct": ("promoterPledgingPct", "promoter_pledging_pct", "promoterPledgedHoldingPercent", "pledgedPromoterHoldingPercent"),
-        "auditorGovernanceRisk": ("auditorGovernanceRisk", "auditor_governance_risk_0_100", "governanceRisk"),
     }
     for target, candidates in risk_field_map.items():
         for candidate in candidates:
@@ -5020,12 +5954,77 @@ def _get_secondary_company_fundamentals(symbol: str) -> dict[str, Any]:
         return {}
 
 
+def _company_fundamentals_is_missing(value: Any) -> bool:
+    """Treat empty provider placeholders as missing without rejecting valid zeroes."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().casefold() in {"", "-", "—", "n/a", "na", "none", "null", "nan", "unclassified"}
+    return False
+
+
+def _company_names_match(first: Any, second: Any) -> bool:
+    """Conservatively confirm that BSE and NSE records refer to the same issuer."""
+    def tokens(value: Any) -> set[str]:
+        text = re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold())
+        ignored = {"limited", "ltd", "company", "co", "corporation", "corp", "india", "private", "pvt", "the", "and"}
+        return {token for token in text.split() if token and token not in ignored}
+
+    left, right = tokens(first), tokens(second)
+    if not left or not right:
+        return False
+    overlap = len(left & right)
+    return left == right or left.issubset(right) or right.issubset(left) or (
+        overlap / len(left | right) >= 0.72
+    )
+
+
+def _company_records_match(first: dict[str, Any] | None, second: dict[str, Any] | None) -> bool:
+    """Use ISIN when available; otherwise require a close company-name match."""
+    left = first if isinstance(first, dict) else {}
+    right = second if isinstance(second, dict) else {}
+    left_isin = str(left.get("isin") or left.get("ISIN") or left.get("isinNumber") or "").strip().upper()
+    right_isin = str(right.get("isin") or right.get("ISIN") or right.get("isinNumber") or "").strip().upper()
+    if left_isin and right_isin:
+        return left_isin == right_isin
+    left_name = next((left.get(key) for key in ("longName", "shortName", "companyName", "name", "security_name", "securityName") if not _company_fundamentals_is_missing(left.get(key))), "")
+    right_name = next((right.get(key) for key in ("longName", "shortName", "companyName", "name", "security_name", "securityName") if not _company_fundamentals_is_missing(right.get(key))), "")
+    return _company_names_match(left_name, right_name)
+
+
 def get_company_info(symbol: str) -> dict[str, Any]:
-    result = _get_secondary_company_fundamentals(symbol)
+    # Start with the selected listing, then resolve BSE scrip codes through the
+    # official NSE security master. A numeric .BO suffix is never assumed to be
+    # an NSE symbol.
+    result = dict(_get_secondary_company_fundamentals(symbol) or {})
+    raw_symbol = str(symbol or "").strip().upper()
+    _nse_crosswalk = resolve_nse_security_for_stock(raw_symbol, result)
+    _nse_base_symbol = str(_nse_crosswalk.get("symbol") or "").strip().upper()
+    if _nse_base_symbol:
+        result["_nse_symbol"] = _nse_base_symbol
+        result["_nse_symbol_source"] = _nse_crosswalk.get("source", "")
+        result["_nse_isin"] = _nse_crosswalk.get("isin", "")
+    if raw_symbol.endswith(".BO") and _nse_base_symbol:
+        nse_alternate = f"{_nse_base_symbol}.NS"
+        if nse_alternate != raw_symbol:
+            alternate = _get_secondary_company_fundamentals(nse_alternate) or {}
+            _master_identity = _nse_crosswalk.get("record", {})
+            alternate_matches_master = bool(_master_identity) and _company_records_match(alternate, _master_identity)
+            same_issuer = (
+                _company_records_match(result, alternate)
+                or alternate_matches_master
+                or (_nse_crosswalk.get("source") == "NSE equity master matched by ISIN" and bool(alternate))
+            )
+            if same_issuer:
+                for key, value in alternate.items():
+                    if _company_fundamentals_is_missing(result.get(key)) and not _company_fundamentals_is_missing(value):
+                        result[key] = value
+                if alternate:
+                    result["_fundamentals_fallback"] = "NSE Yahoo listing resolved through official NSE ISIN/company cross-reference"
     if get_partner_api_key():
         partner = partner_fundamentals(symbol)
         for key, value in partner.items():
-            if result.get(key) in (None, "", 0):
+            if _company_fundamentals_is_missing(result.get(key)) or result.get(key) == 0:
                 result[key] = value
     # Kotak wins for current market-price fields whenever its quote is available.
     try:
@@ -5664,19 +6663,42 @@ def get_statements(symbol: str, frequency: str = "annual", reporting_basis: str 
                "Cash flow": "quarterly_cashflow" if quarterly else "cashflow"}
     if all(label in output for label in missing):
         return output
-    try:
-        ticker = yf.Ticker(symbol)
-    except Exception:
-        return {label: output.get(label, pd.DataFrame()) for label in missing}
-    for label, attr in missing.items():
-        if label in output:
-            continue
+    raw_symbol = str(symbol or "").strip().upper()
+    yahoo_candidates = [symbol]
+    if raw_symbol.endswith(".BO"):
+        primary_identity = _get_secondary_company_fundamentals(raw_symbol) or {}
+        nse_crosswalk = resolve_nse_security_for_stock(raw_symbol, primary_identity)
+        nse_base = str(nse_crosswalk.get("symbol") or "").strip().upper()
+        nse_alternate = f"{nse_base}.NS" if nse_base else ""
+        alternate_identity = _get_secondary_company_fundamentals(nse_alternate) if nse_alternate else {}
+        alternate_matches_master = bool(nse_crosswalk.get("record")) and _company_records_match(
+            alternate_identity, nse_crosswalk.get("record", {})
+        )
+        if nse_alternate and nse_alternate not in yahoo_candidates and (
+            _company_records_match(primary_identity, alternate_identity)
+            or alternate_matches_master
+            or (nse_crosswalk.get("source") == "NSE equity master matched by ISIN" and alternate_identity)
+        ):
+            yahoo_candidates.append(nse_alternate)
+    for yahoo_symbol in yahoo_candidates:
+        if all(label in output and not output[label].empty for label in missing):
+            break
         try:
-            result = getattr(ticker, attr)
-            output[label] = result if isinstance(result, pd.DataFrame) else pd.DataFrame()
+            ticker = yf.Ticker(yahoo_symbol)
         except Exception:
-            output[label] = pd.DataFrame()
-    return output
+            continue
+        for label, attr in missing.items():
+            if label in output and not output[label].empty:
+                continue
+            try:
+                result = getattr(ticker, attr)
+                if isinstance(result, pd.DataFrame) and not result.empty:
+                    output[label] = result
+                else:
+                    output.setdefault(label, pd.DataFrame())
+            except Exception:
+                output.setdefault(label, pd.DataFrame())
+    return {label: output.get(label, pd.DataFrame()) for label in missing}
 
 
 def statement_row(frame: pd.DataFrame, candidates: list[str]) -> pd.Series | None:
@@ -6915,85 +7937,197 @@ def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, A
     return ml_model.forecast_verdict(result, neutral_band)
 
 
+def remember_last_intraday_forecast(
+    symbol: str, forecast_result: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Keep the most recent successful forecast in this Streamlit session.
+
+    A missing/current-session candle update must not erase a previously
+    calculated forecast. The renderer will label a cached snapshot as
+    historical and never promote it to a live trade signal.
+    """
+    saved = st.session_state.setdefault("sv_last_valid_intraday_forecasts", {})
+    if isinstance(forecast_result, dict) and all(
+        np.isfinite(safe_num(forecast_result.get(key)))
+        for key in ("spot", "estimate", "return")
+    ) and forecast_result.get("forecast_origin_timestamp"):
+        snapshot = dict(forecast_result)
+        snapshot["_saved_as_last_valid"] = False
+        saved[str(symbol).upper()] = snapshot
+        return snapshot
+    previous = saved.get(str(symbol).upper())
+    return dict(previous) if isinstance(previous, dict) else None
+
+
 def render_intraday_forecast_panel(
     frame: pd.DataFrame,
     forecast_result: dict[str, Any] | None,
     verdict: dict[str, Any] | None,
 ) -> None:
-    """Render a validation-aware, stock-specific intraday signal and risk levels."""
-    if frame is None or frame.empty or forecast_result is None or not verdict:
-        st.info("Intraday forecast unavailable: insufficient recent price history.")
+    """Show a live signal or the last successful forecast as a historical reference."""
+    if forecast_result is None:
+        st.info("No saved intraday forecast is available yet. A forecast will appear after enough 5-minute history has been collected.")
         return
+    if not verdict:
+        verdict = ml_model.forecast_verdict(forecast_result, 0.0015)
 
-    zone = suggested_entry_range(frame)
-    entry = safe_num(zone.get("entry"))
-    spot = safe_num(zone.get("spot"))
-    estimate = safe_num(forecast_result.get("estimate"))
-    try:
-        atr = safe_num(add_indicators(frame).ATR.iloc[-1])
-    except Exception:
-        atr = np.nan
+    def _ist_naive(value: Any) -> pd.Timestamp:
+        stamp = pd.Timestamp(value)
+        if stamp.tzinfo is not None:
+            stamp = stamp.tz_convert("Asia/Kolkata").tz_localize(None)
+        return stamp
 
-    decision = ml_model.intraday_signal_decision(
-        forecast_result, verdict, entry, atr, neutral_band=0.0015, atr_multiple=1.5
+    fallback_stamp = (frame.index[-1] if frame is not None and not frame.empty
+                      else forecast_result.get("forecast_origin_timestamp")
+                      or forecast_result.get("latest_bar_timestamp"))
+    latest_data_stamp = _ist_naive(
+        forecast_result.get("latest_available_bar_timestamp") or fallback_stamp
     )
-    if decision.get("action") == "UNAVAILABLE":
-        st.info("Intraday forecast unavailable: " + str(decision.get("reason", "Required data is missing.")))
+    forecast_stamp = _ist_naive(
+        forecast_result.get("forecast_origin_timestamp")
+        or forecast_result.get("latest_bar_timestamp")
+        or fallback_stamp
+    )
+    now_ist = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None)
+    market_open = (
+        now_ist.time() >= pd.Timestamp("09:15").time()
+        and now_ist.time() < pd.Timestamp("15:30").time()
+    )
+    candle_age_minutes = max(
+        0.0, (now_ist - latest_data_stamp).total_seconds() / 60.0
+    )
+    same_latest_bar = abs((latest_data_stamp - forecast_stamp).total_seconds()) <= 60
+    live_signal_available = bool(
+        forecast_result.get("intraday_window_available", False)
+        and latest_data_stamp.date() == now_ist.date()
+        and forecast_stamp.date() == now_ist.date()
+        and same_latest_bar
+        and market_open
+        and candle_age_minutes <= 20
+    )
+    # When live conditions are not met, still show the most recent valid
+    # same-session forecast, but explicitly mark it as a historical reference.
+    display_only = not live_signal_available
+
+    spot = safe_num(forecast_result.get("spot"))
+    estimate = safe_num(forecast_result.get("estimate"))
+    atr = safe_num(forecast_result.get("atr"))
+    if (not np.isfinite(spot) or spot <= 0) and frame is not None and not frame.empty:
+        spot = safe_num(frame["Close"].iloc[-1])
+    if not np.isfinite(spot) or spot <= 0 or not np.isfinite(estimate) or estimate <= 0:
+        st.info("Intraday forecast unavailable: the latest valid forecast price is missing.")
         return
 
-    action = str(decision["action"])
-    projected_move = safe_num(decision.get("projected_move"))
-    if action == "BUY":
-        tone, accent, glyph = "buy", "#35c69a", "↗"
-    elif action == "SELL":
-        tone, accent, glyph = "sell", "#ef777d", "↘"
-    elif action in {"BULLISH WATCH", "BEARISH WATCH"}:
-        tone, accent, glyph = "watch", "#e6b85f", "◉"
+    if np.isfinite(atr) and atr > 0:
+        decision = ml_model.intraday_signal_decision(
+            forecast_result, verdict, spot, atr,
+            neutral_band=0.0015, atr_multiple=1.25,
+        )
     else:
-        tone, accent, glyph = "wait", "#a3afbf", "—"
+        projected = estimate / spot - 1.0
+        if projected > 0.0015:
+            fallback_action = "BULLISH WATCH"
+        elif projected < -0.0015:
+            fallback_action = "BEARISH WATCH"
+        else:
+            fallback_action = "NO TRADE"
+        decision = {
+            "action": fallback_action,
+            "direction": 1 if projected > 0.0015 else -1 if projected < -0.0015 else 0,
+            "is_tradeable": False,
+            "projected_move": projected,
+            "minimum_move": np.nan,
+            "reason": "ATR is unavailable; the forecast is informational only.",
+            "validation_passed": False,
+            "validation_detail": "ATR unavailable; no execution levels can be calculated.",
+        }
 
-    levels = [
-        ("ENTRY", inr(entry), "entry"),
-        ("TARGET 1 · 1R", "—", "target"),
-        ("TARGET 2 · 2R", "—", "target"),
-        ("STOP-LOSS", "—", "stop"),
-    ]
-    if decision.get("is_tradeable"):
-        direction = int(decision.get("direction", 0))
-        risk_distance = 1.5 * atr
-        target1 = entry + direction * risk_distance
-        target2 = entry + direction * (2.0 * risk_distance)
-        stop = entry - direction * risk_distance
+    original_action = str(decision.get("action", "UNAVAILABLE"))
+    action = original_action
+    if display_only:
+        if original_action in {"BUY", "BULLISH WATCH"}:
+            action = "BULLISH FORECAST"
+        elif original_action in {"SELL", "BEARISH WATCH"}:
+            action = "BEARISH FORECAST"
+        elif original_action == "UNAVAILABLE":
+            action = "FORECAST AVAILABLE"
+
+    if action in {"BUY", "BULLISH FORECAST"}:
+        tone, accent, glyph = ("buy", "#35c69a", "↗")
+    elif action in {"SELL", "BEARISH FORECAST"}:
+        tone, accent, glyph = ("sell", "#ef777d", "↘")
+    elif action in {"BULLISH WATCH", "BEARISH WATCH"}:
+        tone, accent, glyph = ("watch", "#e6b85f", "◉")
+    else:
+        tone, accent, glyph = ("wait", "#a3afbf", "—")
+
+    projected_move = safe_num(decision.get("projected_move"))
+    horizon_label = str(
+        forecast_result.get("forecast_horizon_label") or "intraday horizon"
+    )
+    validation_detail = str(
+        decision.get("validation_detail") or "Validation details unavailable."
+    )
+    validation_detail += f" · {forecast_result.get('holdout_sessions', 0)} holdout sessions"
+    validation_detail += (
+        " · NIFTY-aligned"
+        if forecast_result.get("benchmark_features_used")
+        else " · stock-only fallback"
+    )
+
+    if display_only:
         levels = [
-            ("ENTRY", inr(entry), "entry"),
-            ("TARGET 1 · 1R", inr(target1), "target"),
-            ("TARGET 2 · 2R", inr(target2), "target"),
-            ("STOP-LOSS", inr(stop), "stop"),
+            ("REFERENCE CLOSE", inr(spot), "entry"),
+            ("MODEL ESTIMATE", inr(estimate), "target"),
+            ("PROJECTED MOVE", f"{projected_move:+.2%}" if np.isfinite(projected_move) else "—", "target"),
         ]
+        forecast_label = forecast_stamp.strftime("%d %b %Y · %H:%M IST")
+        latest_label = latest_data_stamp.strftime("%d %b %Y · %H:%M IST")
+        saved_note = " Last successful saved forecast." if forecast_result.get("_saved_as_last_valid") else ""
+        note = (
+            f"Last valid forecast point: {forecast_label}. "
+            f"Available candles through {latest_label}. Historical reference only — not a live trade signal."
+            f"{saved_note}"
+        )
+        eyebrow = "LAST AVAILABLE INTRADAY FORECAST"
+    else:
+        levels = [
+            ("ENTRY", inr(spot), "entry"),
+            ("TARGET 1 · 1R", "—", "target"),
+            ("TARGET 2 · 2R", "—", "target"),
+            ("STOP-LOSS", "—", "stop"),
+        ]
+        if decision.get("is_tradeable") and np.isfinite(atr) and atr > 0:
+            direction = int(decision.get("direction", 0))
+            risk_distance = 1.5 * atr
+            levels = [
+                ("ENTRY", inr(spot), "entry"),
+                ("TARGET 1 · 1R", inr(spot + direction * risk_distance), "target"),
+                ("TARGET 2 · 2R", inr(spot + direction * 2.0 * risk_distance), "target"),
+                ("STOP-LOSS", inr(spot - direction * risk_distance), "stop"),
+            ]
+        note = (
+            f"Latest {inr(spot)} · {horizon_label} · validated live signal."
+            if decision.get("is_tradeable")
+            else f"Latest {inr(spot)} · {horizon_label} · {decision.get('reason', 'No execution setup.')}"
+        )
+        eyebrow = "INTRADAY SIGNAL"
 
     cards = "".join(
         f"<div class='sv-trade-level {kind}'>"
-        f"<div class='sv-trade-level-label'>{label}</div>"
-        f"<div class='sv-trade-level-value'>{value}</div></div>"
+        f"<div class='sv-trade-level-label'>{html_escape(label, quote=True)}</div>"
+        f"<div class='sv-trade-level-value'>{html_escape(value, quote=True)}</div></div>"
         for label, value, kind in levels
     )
-    latest = f"Latest {inr(spot)} · ~1-hour horizon"
-    if action in {"BULLISH WATCH", "BEARISH WATCH"}:
-        note = latest + " · Directional watch only; independent holdout validation failed, so no targets are issued."
-    elif action == "NO TRADE":
-        note = latest + " · No execution setup. " + str(decision.get("reason", ""))
-    else:
-        note = latest + f" · Validated signal; ATR-based levels. Model estimate {inr(estimate)}."
-
-    validation_detail = str(decision.get("validation_detail") or "Validation details unavailable.")
+    move_text = f"{projected_move:+.2%}" if np.isfinite(projected_move) else "—"
     st.markdown(
         f"<div class='sv-intraday-panel-shell'>"
         f"<div class='sv-trade-signal {tone}' style='--sv-trade-accent:{accent}'>"
-        f"<div><div class='sv-trade-eyebrow'>INTRADAY SIGNAL</div>"
+        f"<div><div class='sv-trade-eyebrow'>{eyebrow}</div>"
         f"<div class='sv-trade-action'>{glyph} {html_escape(action, quote=True)}</div>"
         f"<div class='sv-trade-reason'>{html_escape(str(decision.get('reason', '')), quote=True)}</div></div>"
         f"<div><div class='sv-trade-eyebrow'>MODEL ESTIMATED MOVE</div>"
-        f"<div class='sv-trade-move'>{projected_move:+.2%}</div></div>"
+        f"<div class='sv-trade-move'>{move_text}</div></div>"
         f"<div class='sv-trade-validation'>{html_escape(validation_detail, quote=True)}</div></div>"
         f"<div class='sv-trade-grid'>{cards}</div>"
         f"<div class='sv-trade-note'>{html_escape(note, quote=True)}</div>"
@@ -7054,9 +8188,12 @@ def choose_best_forecast(
     frame: pd.DataFrame,
     horizon: int,
     news_features: pd.DataFrame | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Compatibility delegate to the separate ML module."""
-    return ml_model.choose_best_forecast(frame, horizon, news_features)
+    return ml_model.choose_best_forecast(
+        frame, horizon, news_features, benchmark_frame=benchmark_frame
+    )
 
 
 def estimate_long_term_scenarios(info: dict[str, Any], spot: float, history: pd.DataFrame) -> tuple[dict[int, dict[str, float]], list[str]]:
@@ -7190,9 +8327,15 @@ def select_best_recommendation_forecast(
             )
         except Exception:
             news_features = None
+    benchmark_frame = pd.DataFrame()
+    try:
+        benchmark_frame = get_history("^NSEI", "10y")
+    except Exception:
+        benchmark_frame = pd.DataFrame()
     cache = st.session_state.setdefault("sv_recommendation_forecast_cache", {})
     return ml_model.select_best_recommendation_forecast(
         frame, symbol=symbol, news_features=news_features, cache=cache,
+        benchmark_frame=benchmark_frame if not benchmark_frame.empty else None,
     )
 
 
@@ -7482,6 +8625,98 @@ def apply_forecast_to_recommendation(
     })
     return recommendation
 
+FAIR_ENTRY_REQUIRED_ANNUAL_RETURN = 0.12
+
+
+def calculate_fair_entry_details(recommendation: dict[str, Any]) -> dict[str, Any]:
+    """Calculate a transparent entry ceiling from the selected 3–12 month target.
+
+    The fair-entry ceiling is the target price discounted by a 12% annual
+    minimum-return hurdle over the forecast's actual horizon. It is a research
+    threshold, not a claim of intrinsic value or a guaranteed future price.
+    """
+    unavailable = {
+        "fair_entry_price": np.nan,
+        "fair_entry_horizon_months": None,
+        "fair_entry_required_return": FAIR_ENTRY_REQUIRED_ANNUAL_RETURN,
+        "fair_entry_status": "Unavailable · no reliable target within 12 months",
+        "fair_entry_market_gap_pct": np.nan,
+        "fair_entry_method": "12% annual return hurdle",
+    }
+    if not isinstance(recommendation, dict):
+        return unavailable.copy()
+
+    spot = safe_num(recommendation.get("spot"))
+    target = safe_num(recommendation.get("target"))
+    months_raw = recommendation.get("target_timeframe_months")
+    try:
+        months = int(months_raw)
+    except (TypeError, ValueError, OverflowError):
+        return unavailable.copy()
+
+    if (
+        not np.isfinite(spot) or spot <= 0
+        or not np.isfinite(target) or target <= 0
+        or not 1 <= months <= RECOMMENDATION_MAX_MONTHS
+    ):
+        return unavailable.copy()
+
+    annual_hurdle = FAIR_ENTRY_REQUIRED_ANNUAL_RETURN
+    horizon_hurdle = (1.0 + annual_hurdle) ** (months / 12.0) - 1.0
+    fair_entry = target / (1.0 + horizon_hurdle)
+    if not np.isfinite(fair_entry) or fair_entry <= 0:
+        return unavailable.copy()
+
+    market_gap_pct = spot / fair_entry - 1.0
+    if market_gap_pct > 0.005:
+        status = "Wait for fair-entry level"
+    elif market_gap_pct < -0.005:
+        status = "Below fair-entry level"
+    else:
+        status = "At fair-entry level"
+
+    return {
+        "fair_entry_price": float(fair_entry),
+        "fair_entry_horizon_months": months,
+        "fair_entry_required_return": annual_hurdle,
+        "fair_entry_status": status,
+        "fair_entry_market_gap_pct": float(market_gap_pct),
+        "fair_entry_method": "12% annual return hurdle",
+    }
+
+
+def render_fair_entry_price_card(recommendation: dict[str, Any]) -> None:
+    """Render a compact fair-entry card aligned with the two-card recommendation stack."""
+    details = calculate_fair_entry_details(recommendation)
+    fair_entry = safe_num(details.get("fair_entry_price"))
+    spot = safe_num(recommendation.get("spot")) if isinstance(recommendation, dict) else np.nan
+    fair_value_text = inr(fair_entry) if np.isfinite(fair_entry) else "Not available"
+    status_class = "muted"
+    status_text = "UNAVAILABLE"
+    if np.isfinite(fair_entry) and fair_entry > 0 and np.isfinite(spot) and spot > 0:
+        gap_pct = (spot / fair_entry - 1.0) * 100.0
+        if gap_pct > 0.5:
+            status_class = "wait"
+            status_text = f"WAIT · {gap_pct:.1f}% ABOVE"
+        elif gap_pct < -0.5:
+            status_class = "good"
+            status_text = f"BELOW ENTRY · {abs(gap_pct):.1f}%"
+        else:
+            status_class = "good"
+            status_text = "AT FAIR ENTRY"
+
+    st.markdown(
+        "<div class='sv-fair-entry-shell'>"
+        "<div class='sv-fair-entry-card'>"
+        "<div class='sv-fair-entry-eyebrow'>VALUATION</div>"
+        "<div class='sv-fair-entry-title'>FAIR ENTRY PRICE</div>"
+        f"<div class='sv-fair-entry-value'>{html_escape(fair_value_text, quote=True)}</div>"
+        f"<div class='sv-fair-entry-status {status_class}'>{html_escape(status_text, quote=True)}</div>"
+        "</div></div>",
+        unsafe_allow_html=True,
+    )
+
+
 def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendation", symbol: str = "") -> dict[str, Any]:
     """Render a compact, fixed-width research recommendation panel."""
     rec = recommendation_for_stock(frame)
@@ -7492,6 +8727,7 @@ def show_recommendation_panel(frame: pd.DataFrame, title: str = "Our recommendat
     rec["target_timeframe_months"] = timeline.get("months")
     rec["target_timeframe_date"] = timeline.get("target_date")
     rec["target_timeframe_status"] = timeline.get("status")
+    rec.update(calculate_fair_entry_details(rec))
 
     if rec.get("action") == "UNAVAILABLE":
         st.info(rec.get("reason") or "A reliable research view is unavailable for this stock.")
@@ -7616,6 +8852,240 @@ def _nse_mcap_number(value: Any) -> float:
 def _nse_mcap_symbol(value: Any) -> str:
     """Normalize NSE ticker keys and STOCKVISION exchange suffixes."""
     return str(value or "").strip().upper().removesuffix(".NS").removesuffix(".BO")
+
+
+def parse_nse_equity_security_master(payload: bytes) -> dict[str, Any]:
+    """Parse NSE's official EQUITY_L.csv into symbol and ISIN crosswalks.
+
+    This is deliberately separate from the daily MCAP report: BSE scrip codes
+    are not NSE symbols, so a .BO ticker must be resolved through ISIN/company
+    identity before it is used with NSE quote or daily-report endpoints.
+    """
+    if not payload:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}
+    frame = None
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            frame = pd.read_csv(io.BytesIO(payload), dtype=str, keep_default_na=False, encoding=encoding)
+            break
+        except Exception:
+            continue
+    if frame is None or frame.empty:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}
+
+    normalized = {re.sub(r"[^a-z0-9]", "", str(column).casefold()): column for column in frame.columns}
+    symbol_col = next((normalized[key] for key in ("symbol", "tradingsymbol", "ticker") if key in normalized), None)
+    name_col = next((normalized[key] for key in ("nameofcompany", "companyname", "securityname", "name") if key in normalized), None)
+    isin_col = next((normalized[key] for key in ("isinnumber", "isin", "isincode", "isinno") if key in normalized), None)
+    series_col = next((normalized[key] for key in ("series", "securityseries") if key in normalized), None)
+    if not symbol_col:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}
+
+    records = []
+    for _, row in frame.iterrows():
+        symbol = _nse_mcap_symbol(row.get(symbol_col, ""))
+        if not symbol or symbol in {"NAN", "NONE"}:
+            continue
+        series = str(row.get(series_col, "") if series_col else "").strip().upper()
+        if series and series not in {"EQ", "BE", "BZ", "SM", "ST", "SZ"}:
+            continue
+        record = {
+            "symbol": symbol,
+            "company_name": str(row.get(name_col, "") if name_col else "").strip(),
+            "isin": str(row.get(isin_col, "") if isin_col else "").strip().upper(),
+            "series": series,
+            "source": "NSE official EQUITY_L.csv",
+        }
+        records.append(record)
+
+    # Prefer regular EQ listings when an ISIN appears in more than one series.
+    records.sort(key=lambda item: (0 if item.get("series") == "EQ" else 1, item.get("symbol", "")))
+    by_symbol = {record["symbol"]: record for record in records}
+    by_isin = {}
+    for record in records:
+        isin = record.get("isin")
+        if isin and isin not in by_isin:
+            by_isin[isin] = record
+    return {"by_symbol": by_symbol, "by_isin": by_isin, "records": records}
+
+
+@st.cache_data(ttl=86400, max_entries=1, show_spinner=False)
+def get_nse_equity_security_master() -> tuple[dict[str, Any], str]:
+    """Download NSE's active equity master, trying the official archive hosts."""
+    urls = (
+        "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
+        "https://www.nseindia.com/content/equities/EQUITY_L.csv",
+        "https://nsearchives.nseindia.com/emerge/corporates/content/SME_EQUITY_L.csv",
+    )
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"),
+        "Accept": "text/csv,application/csv,text/plain,*/*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/static/market-data/securities-available-for-trading",
+    }
+    errors = []
+    if curl_requests is None:
+        return {"by_symbol": {}, "by_isin": {}, "records": []}, "NSE security master unavailable — curl_cffi is not installed"
+    session = None
+    try:
+        session = curl_requests.Session(impersonate="chrome124")
+        try:
+            session.get("https://www.nseindia.com/", headers=headers, timeout=12)
+        except Exception as exc:
+            errors.append(f"NSE cookie warm-up {type(exc).__name__}")
+        for url in urls:
+            try:
+                response = session.get(url, headers=headers, timeout=20)
+                if getattr(response, "status_code", 0) != 200:
+                    errors.append(f"{url.split('/')[2]} HTTP {response.status_code}")
+                    continue
+                payload = bytes(response.content or b"")
+                if len(payload) < 200:
+                    errors.append("security master response too small")
+                    continue
+                parsed = parse_nse_equity_security_master(payload)
+                if parsed.get("by_symbol"):
+                    return parsed, f"NSE official equity security master · {len(parsed['records']):,} securities"
+                errors.append("downloaded CSV did not contain expected SYMBOL/ISIN columns")
+            except Exception as exc:
+                errors.append(f"{url.split('/')[2]} {type(exc).__name__}")
+    finally:
+        try:
+            if session is not None:
+                session.close()
+        except Exception:
+            pass
+    return {"by_symbol": {}, "by_isin": {}, "records": []}, "NSE security master unavailable — " + "; ".join(errors[-3:])
+
+
+@st.cache_data(ttl=86400, max_entries=1000, show_spinner=False)
+def get_yahoo_listing_isin(symbol: str) -> str:
+    """Read a Yahoo listing's ISIN metadata where yfinance exposes it."""
+    try:
+        ticker = yf.Ticker(str(symbol or "").strip().upper())
+        value = getattr(ticker, "isin", "")
+        if callable(value):
+            value = value()
+        return str(value or "").strip().upper()
+    except Exception:
+        return ""
+
+
+def _nse_equity_name_matches(first: Any, second: Any) -> bool:
+    """Require a strong registered-name match before cross-linking exchanges."""
+    ignored = {"limited", "ltd", "company", "co", "corporation", "corp", "india", "private", "pvt", "the", "and"}
+    def tokens(value: Any) -> set[str]:
+        text = re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold())
+        return {token for token in text.split() if token and token not in ignored}
+    left, right = tokens(first), tokens(second)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    shared = left & right
+    # Do not map ambiguous one-word short names (e.g. "Reliance") to the
+    # first similarly named issuer in the exchange master.
+    return len(shared) >= 2 and (len(shared) / len(left | right)) >= 0.72
+
+
+@st.cache_data(ttl=86400, max_entries=1000, show_spinner=False)
+def search_yahoo_nse_symbol(company_name: str) -> str:
+    """Find a matching NSE Yahoo ticker by issuer name when exchange masters fail."""
+    query = " ".join(str(company_name or "").split())
+    if len(query) < 3:
+        return ""
+    try:
+        search = yf.Search(query, max_results=15, news_count=0)
+        quotes = getattr(search, "quotes", None) or []
+    except Exception:
+        return ""
+    candidates = []
+    for quote in quotes:
+        if not isinstance(quote, dict):
+            continue
+        ticker = str(quote.get("symbol") or "").strip().upper()
+        if not ticker.endswith(".NS"):
+            continue
+        quote_name = quote.get("longname") or quote.get("shortname") or quote.get("displayName") or quote.get("longName") or ""
+        if _nse_equity_name_matches(query, quote_name):
+            candidates.append((ticker, quote_name))
+    return candidates[0][0] if len(candidates) == 1 else (candidates[0][0] if candidates else "")
+
+
+def resolve_nse_security_for_stock(symbol: str, info: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Resolve a selected NSE/BSE listing to its true NSE symbol via ISIN/name.
+
+    A BSE Yahoo ticker such as 500325.BO is a BSE scrip code, not an NSE ticker.
+    Removing .BO and querying symbol=500325 is invalid. This resolver uses the
+    official NSE equity master and never treats a numeric BSE code as an NSE
+    symbol unless a cross-reference proves the match.
+    """
+    raw = str(symbol or "").strip().upper()
+    base = _nse_mcap_symbol(raw)
+    if not base:
+        return {"symbol": "", "isin": "", "record": {}, "source": "No symbol", "matched": False}
+    details = info if isinstance(info, dict) else {}
+    known_nse_symbol = str(details.get("_nse_symbol") or "").strip().upper()
+    if known_nse_symbol:
+        return {
+            "symbol": known_nse_symbol,
+            "isin": str(details.get("_nse_isin") or "").strip().upper(),
+            "record": {},
+            "source": str(details.get("_nse_symbol_source") or "Previously resolved NSE cross-reference"),
+            "matched": True,
+        }
+    # A selected .NS ticker is already the NSE trading symbol; do not download
+    # the master just to re-resolve it.
+    if raw.endswith(".NS"):
+        return {"symbol": base, "isin": str(details.get("isin") or ""), "record": {},
+                "source": "Selected NSE ticker", "matched": True}
+
+    master, _status = get_nse_equity_security_master()
+    by_symbol = master.get("by_symbol", {}) if isinstance(master, dict) else {}
+    by_isin = master.get("by_isin", {}) if isinstance(master, dict) else {}
+
+    candidate_isins = [
+        details.get(key) for key in ("isin", "ISIN", "isinNumber", "isinCode", "ISINCode", "isin_number")
+        if str(details.get(key) or "").strip()
+    ]
+    if raw.endswith(".BO"):
+        candidate_isins.append(get_yahoo_listing_isin(raw))
+    for candidate in candidate_isins:
+        isin = str(candidate or "").strip().upper()
+        record = by_isin.get(isin) if isin else None
+        if record:
+            return {"symbol": record["symbol"], "isin": isin, "record": record,
+                    "source": "NSE equity master matched by ISIN", "matched": True}
+
+    names = [details.get(key) for key in ("longName", "shortName", "companyName", "name", "security_name") if details.get(key)]
+    records = master.get("records", []) if isinstance(master, dict) else []
+    for company_name in names:
+        matches = [record for record in records if _nse_equity_name_matches(company_name, record.get("company_name"))]
+        if matches:
+            matches.sort(key=lambda item: (0 if item.get("series") == "EQ" else 1, item.get("symbol", "")))
+            record = matches[0]
+            return {"symbol": record["symbol"], "isin": record.get("isin", ""), "record": record,
+                    "source": "NSE equity master matched by company name", "matched": True}
+
+    # Text NSE symbols may be looked up directly as a final, safe shortcut.
+    # Numeric .BO scrip codes are never sent to NSE as if they were symbols.
+    if raw.endswith(".BO") and not base.isdigit() and base in by_symbol:
+        record = by_symbol[base]
+        return {"symbol": base, "isin": record.get("isin", ""), "record": record,
+                "source": "NSE equity master matched by symbol", "matched": True}
+    if raw.endswith(".BO"):
+        # Last-resort secondary resolution: Yahoo's symbol search can locate the
+        # NSE ticker by the registered company name even when the exchange CSV or
+        # the BSE ticker's ISIN field is unavailable. Candidate names must match.
+        for company_name in names:
+            searched_symbol = search_yahoo_nse_symbol(str(company_name))
+            if searched_symbol:
+                return {"symbol": searched_symbol.removesuffix(".NS"), "isin": "", "record": {},
+                        "source": "Yahoo symbol search matched company name", "matched": True}
+        return {"symbol": "", "isin": "", "record": {},
+                "source": "BSE listing could not be cross-referenced by ISIN, company name or Yahoo symbol search", "matched": False}
+    return {"symbol": base, "isin": "", "record": {}, "source": "Unverified listing", "matched": False}
 
 
 def parse_nse_market_cap_csv(payload: bytes) -> dict[str, dict[str, Any]]:
@@ -8134,51 +9604,140 @@ def get_nse_company_pe_master() -> tuple[dict[str, dict[str, Any]], str, str]:
     return {}, "", f"NSE daily P/E unavailable — {detail}"
 
 
-def extract_nse_company_classification(payload: Any) -> dict[str, str]:
-    """Extract NSE's four-level company classification from quote-equity JSON.
+# NSE protects its JSON APIs with Akamai bot detection. Plain urllib/requests
+# can receive HTTP 403 even with valid cookies because their TLS fingerprint is
+# not browser-like. curl_cffi impersonates Chrome and keeps a warmed session.
+_NSE_CURL_SESSION: Any = None
+_NSE_CURL_WARMED = False
+_NSE_CURL_LOCK = threading.RLock()
 
-    NSE response layouts have varied between a top-level `industryInfo` object
-    and `secInfo` nested in an equity response. Handle both without guessing a
-    classification from the company name.
+
+def _nse_get_json_browser_session(url: str, timeout: int = 20) -> dict[str, Any]:
+    """Fetch NSE JSON using a Chrome-impersonating, warmed curl_cffi session."""
+    global _NSE_CURL_SESSION, _NSE_CURL_WARMED
+    if curl_requests is None:
+        raise RuntimeError("curl_cffi is required for NSE quote data; install requirements.txt")
+
+    base_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-IN,en;q=0.9",
+        "Referer": "https://www.nseindia.com/option-chain",
+        "Origin": "https://www.nseindia.com",
+        "Connection": "keep-alive",
+    }
+
+    with _NSE_CURL_LOCK:
+        if _NSE_CURL_SESSION is None:
+            _NSE_CURL_SESSION = curl_requests.Session(impersonate="chrome124")
+            _NSE_CURL_WARMED = False
+
+        def warm_session() -> None:
+            global _NSE_CURL_WARMED
+            # NSE hands out the cookies needed by JSON endpoints after both visits.
+            home = _NSE_CURL_SESSION.get(
+                "https://www.nseindia.com/", headers=base_headers, timeout=timeout
+            )
+            if getattr(home, "status_code", 0) >= 400:
+                raise RuntimeError(f"NSE home warm-up HTTP {home.status_code}")
+            chain = _NSE_CURL_SESSION.get(
+                "https://www.nseindia.com/option-chain", headers=base_headers, timeout=timeout
+            )
+            if getattr(chain, "status_code", 0) >= 400:
+                raise RuntimeError(f"NSE option-chain warm-up HTTP {chain.status_code}")
+            _NSE_CURL_WARMED = True
+
+        if not _NSE_CURL_WARMED:
+            warm_session()
+
+        response = _NSE_CURL_SESSION.get(url, headers=base_headers, timeout=timeout)
+        if getattr(response, "status_code", 0) in {401, 403, 429, 503}:
+            # Refresh the Akamai cookie jar once before declaring the endpoint unavailable.
+            try:
+                _NSE_CURL_SESSION.close()
+            except Exception:
+                pass
+            _NSE_CURL_SESSION = curl_requests.Session(impersonate="chrome124")
+            _NSE_CURL_WARMED = False
+            warm_session()
+            response = _NSE_CURL_SESSION.get(url, headers=base_headers, timeout=timeout)
+
+        if getattr(response, "status_code", 0) != 200:
+            raise RuntimeError(f"NSE quote API HTTP {getattr(response, 'status_code', 'unknown')}")
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("NSE quote API returned a non-object JSON payload")
+        return payload
+
+
+def _classification_text(value: Any) -> str:
+    """Extract a classification label from NSE's string or nested-object forms."""
+    if isinstance(value, dict):
+        for key in ("name", "value", "label", "description", "industry", "sector"):
+            if value.get(key) not in (None, ""):
+                return _classification_text(value.get(key))
+        return ""
+    if isinstance(value, (list, tuple)):
+        return next((_classification_text(item) for item in value if _classification_text(item)), "")
+    text = " ".join(str(value or "").split())
+    if text.casefold() in {"", "-", "—", "na", "n/a", "none", "null", "nan", "unclassified"}:
+        return ""
+    return text
+
+
+def extract_nse_company_classification(payload: Any) -> dict[str, str]:
+    """Extract NSE four-level classification from the live GetQuoteApi payload.
+
+    The current response shape is equityResponse[0].secInfo with keys
+    macro, sector, industryInfo and basicIndustry. Older nested variations
+    are accepted as well.
     """
     if not isinstance(payload, dict):
         return {}
 
-    contexts: list[dict[str, Any]] = []
-    for key in ("industryInfo", "secInfo", "securityInfo"):
-        value = payload.get(key)
-        if isinstance(value, dict):
-            contexts.append(value)
-    equity_rows = payload.get("equityResponse")
-    if isinstance(equity_rows, list):
-        for row in equity_rows:
-            if not isinstance(row, dict):
-                continue
-            for key in ("industryInfo", "secInfo", "securityInfo"):
-                value = row.get(key)
-                if isinstance(value, dict):
-                    contexts.append(value)
-    nested_data = payload.get("data")
-    if isinstance(nested_data, dict):
-        for key in ("industryInfo", "secInfo", "securityInfo"):
-            value = nested_data.get(key)
-            if isinstance(value, dict):
-                contexts.append(value)
-
     aliases = {
         "macro_sector": ("macro", "macroEconomicSector", "macroSector"),
         "sector": ("sector", "sectorName"),
-        "industry": ("industry", "industryInfo", "industryName"),
+        "industry": ("industryInfo", "industry", "industryName"),
         "basic_industry": ("basicIndustry", "basic_industry", "basicIndustryName"),
     }
+    contexts: list[dict[str, Any]] = []
+
+    # Exact, current NSE GetQuoteApi schema.
+    equity_rows = payload.get("equityResponse")
+    if isinstance(equity_rows, list):
+        for row in equity_rows:
+            if isinstance(row, dict) and isinstance(row.get("secInfo"), dict):
+                contexts.append(row["secInfo"])
+            if isinstance(row, dict):
+                for key in ("industryInfo", "securityInfo"):
+                    if isinstance(row.get(key), dict):
+                        contexts.append(row[key])
+    elif isinstance(equity_rows, dict):
+        sec_info = equity_rows.get("secInfo")
+        if isinstance(sec_info, dict):
+            contexts.append(sec_info)
+
+    # Compatibility for older wrapped payloads and direct classification objects.
+    for key in ("secInfo", "industryInfo", "securityInfo"):
+        if isinstance(payload.get(key), dict):
+            contexts.append(payload[key])
+    nested_data = payload.get("data")
+    if isinstance(nested_data, dict):
+        for key in ("secInfo", "industryInfo", "securityInfo"):
+            if isinstance(nested_data.get(key), dict):
+                contexts.append(nested_data[key])
+
     result: dict[str, str] = {}
     for target, candidates in aliases.items():
         for context in contexts:
             value = next((context.get(key) for key in candidates if context.get(key) not in (None, "")), None)
-            if isinstance(value, dict):
-                value = value.get("name") or value.get("value")
-            if value not in (None, ""):
-                result[target] = " ".join(str(value).split())
+            text = _classification_text(value)
+            if text:
+                result[target] = text
                 break
     return result
 
@@ -8197,80 +9756,172 @@ def _nse_company_quote_api_url(symbol: str) -> str:
     return f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?{query}"
 
 
-@st.cache_data(ttl=86400, max_entries=3000, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=3000, show_spinner=False)
 def get_nse_company_classification(symbol: str) -> dict[str, str]:
-    """Fetch NSE's current equity quote payload and extract official classification.
+    """Fetch NSE classification for NSE symbols, including dual-listed .BO tickers.
 
-    The older /api/quote-equity route is no longer dependable. NSE's current
-    GetQuoteApi response carries the classification in equityResponse[0].secInfo.
+    A .BO suffix identifies the Yahoo listing used for the price/fundamentals
+    request; it does NOT prove the company is BSE-exclusive. Strip the suffix
+    and attempt the corresponding NSE cash-market symbol. Empty results have a
+    short cache lifetime so transient NSE/Akamai failures do not hide a sector
+    for an entire day.
     """
     base_symbol = _nse_mcap_symbol(symbol)
-    if not base_symbol or str(symbol or "").strip().upper().endswith(".BO"):
+    if not base_symbol:
         return {}
-    user_agent = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
-    )
     api_url = _nse_company_quote_api_url(base_symbol)
-    headers = {
-        "User-Agent": user_agent,
-        "Accept": "application/json,text/plain,*/*",
-        "Accept-Language": "en-IN,en;q=0.9",
-        "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={base_symbol}",
-        "Origin": "https://www.nseindia.com",
-        "Connection": "keep-alive",
-    }
     try:
-        opener = build_opener(HTTPCookieProcessor(CookieJar()))
-        # Warm NSE cookies from the site root; the quote page itself is not the API.
-        with opener.open(Request("https://www.nseindia.com/", headers={**headers, "Accept": "text/html,*/*;q=0.8"}), timeout=12) as response:
-            response.read(256_000)
-        with opener.open(Request(api_url, headers=headers), timeout=12) as response:
-            body = response.read(1_500_000)
-        payload = json.loads(body.decode("utf-8-sig", errors="replace"))
+        payload = _nse_get_json_browser_session(api_url)
         return extract_nse_company_classification(payload)
     except Exception:
-        # Yahoo remains the fallback; caller reports the number of official matches.
         return {}
+
+
+def extract_company_overview_classification(info: dict[str, Any] | None) -> dict[str, str]:
+    """Extract sector/industry labels exposed by the company overview/profile.
+
+    Yahoo-style company profiles commonly expose `sector` and `industry` as
+    first-class fields. Some adapters nest them under summaryProfile/assetProfile,
+    while other adapters include a labelled footer such as
+    `Sector: Financial Services · Industry: Banks - Regional`.
+    Only explicitly labelled metadata is parsed; free-form business prose is
+    never mined for guessed classifications.
+    """
+    details = info if isinstance(info, dict) else {}
+    contexts: list[dict[str, Any]] = [details]
+    for nested_key in ("summaryProfile", "summary_profile", "assetProfile",
+                       "asset_profile", "companyProfile", "company_profile",
+                       "profile", "companyOverview", "company_overview"):
+        nested = details.get(nested_key)
+        if isinstance(nested, dict):
+            contexts.append(nested)
+
+    aliases = {
+        "macro_sector": ("macroSector", "macro_sector", "macro", "macroEconomicSector"),
+        "sector": ("sector", "sectorName", "sector_name"),
+        "industry": ("industry", "industryInfo", "industryName", "industry_name"),
+        "basic_industry": ("basicIndustry", "basic_industry", "basicIndustryName", "basic_industry_name"),
+    }
+    extracted: dict[str, str] = {}
+    for target, candidates in aliases.items():
+        for context in contexts:
+            candidate = next((context.get(key) for key in candidates
+                              if context.get(key) not in (None, "")), None)
+            label = _classification_text(candidate)
+            if label:
+                extracted[target] = label
+                break
+
+    # Optional adapters store the classification footer as a single string.
+    # Parse only explicit `Label: value` metadata and stop at the next known
+    # classification/exchange label, avoiding guesses from business prose.
+    metadata_fields = (
+        "classificationSummary", "classification_summary", "overviewMetadata",
+        "overview_metadata", "profileMetadata", "profile_metadata",
+        "companyOverviewText", "company_overview_text", "overviewFooter",
+        "overview_footer", "longBusinessSummary",
+    )
+    metadata_text = " ".join(
+        str(details.get(key) or "") for key in metadata_fields
+        if isinstance(details.get(key), str)
+    )
+    if metadata_text:
+        labels = {
+            "macro_sector": r"macro\s+sector",
+            "sector": r"sector",
+            "industry": r"industry",
+            "basic_industry": r"basic\s+industry",
+        }
+        # `Sector:` and `Industry:` must be explicit; the capture ends at the
+        # next metadata label or separator, for example `· Exchange:`.
+        for target, label_pattern in labels.items():
+            if extracted.get(target):
+                continue
+            match = re.search(
+                rf"(?:^|[\n;|·])\s*{label_pattern}\s*:\s*(.*?)"
+                rf"(?=\s*(?:[·;|]\s*)?(?:macro\s+sector|sector|industry|basic\s+industry|exchange|classification)\s*:|$)",
+                metadata_text, flags=re.IGNORECASE,
+            )
+            if match:
+                label = _classification_text(match.group(1))
+                if label:
+                    extracted[target] = label
+    return extracted
 
 
 def resolve_company_classification(
     info: dict[str, Any] | None,
     nse_classification: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Prefer official NSE labels; use Yahoo fields only where NSE is missing."""
+    """Prefer official NSE labels, then company-overview profile metadata.
+
+    Overview labels are the next trusted fallback because the same values are
+    already displayed with the company's profile. Empty/sentinel values such
+    as `Unclassified` never override a valid classification from another
+    source.
+    """
     details = info if isinstance(info, dict) else {}
     nse = nse_classification if isinstance(nse_classification, dict) else {}
-    yahoo_values = {
-        "macro_sector": details.get("macroSector") or details.get("macro"),
-        "sector": details.get("sector"),
-        "industry": details.get("industry"),
-        "basic_industry": details.get("basicIndustry"),
-    }
+    overview = extract_company_overview_classification(details)
     result: dict[str, str] = {}
     used_nse = False
-    used_yahoo = False
+    used_overview = False
     for key in ("macro_sector", "sector", "industry", "basic_industry"):
-        official_value = nse.get(key)
-        fallback_value = yahoo_values.get(key)
-        value = official_value or fallback_value
-        result[key] = " ".join(str(value).split()) if value not in (None, "") else ""
-        if official_value not in (None, ""):
+        official_value = _classification_text(nse.get(key))
+        overview_value = _classification_text(overview.get(key))
+        value = official_value or overview_value
+        result[key] = value or "Unclassified"
+        if official_value:
             used_nse = True
-        elif fallback_value not in (None, ""):
-            used_yahoo = True
-    if used_nse and used_yahoo:
-        result["source"] = "NSE official + Yahoo Finance fallback"
+        elif overview_value:
+            used_overview = True
+    if used_nse and used_overview:
+        result["source"] = "NSE official + company overview profile fallback"
     elif used_nse:
         result["source"] = "NSE official classification"
-    elif used_yahoo:
-        result["source"] = "Yahoo Finance supplementary classification"
+    elif used_overview:
+        result["source"] = "Company overview profile classification"
     else:
         result["source"] = "Unavailable — classification not returned"
-    for key in ("macro_sector", "sector", "industry", "basic_industry"):
-        if not result[key]:
-            result[key] = "Unclassified"
     return result
+
+
+def merge_company_classification_with_heatmap(
+    base_classification: dict[str, Any] | None,
+    heatmap_classification: dict[str, Any] | None,
+) -> dict[str, str]:
+    """Merge heatmap labels without allowing placeholders to erase good data."""
+    base = base_classification if isinstance(base_classification, dict) else {}
+    heatmap = heatmap_classification if isinstance(heatmap_classification, dict) else {}
+    merged = {
+        key: (_classification_text(base.get(key)) or "Unclassified")
+        for key in ("macro_sector", "sector", "industry", "basic_industry")
+    }
+    merged["source"] = str(base.get("source") or "Unavailable — classification not returned")
+    heatmap_used = False
+    for key in ("macro_sector", "sector", "industry", "basic_industry"):
+        heatmap_value = _classification_text(heatmap.get(key))
+        # `_classification_text` intentionally converts sentinels such as
+        # `Unclassified`, `—`, and `N/A` to empty strings.
+        if heatmap_value:
+            merged[key] = heatmap_value
+            heatmap_used = True
+    if heatmap_used:
+        merged["source"] = (merged["source"] + " · exact heatmap constituent mapping").strip(" ·")
+    return merged
+
+
+def normalize_industry_lookup_key(value: Any) -> str:
+    """Normalize sector/industry labels for stable peer lookups.
+
+    Handles harmless provider variations such as ampersands, punctuation,
+    whitespace and the Defense/Defence spelling difference.
+    """
+    text = str(value or "").strip().casefold()
+    text = text.replace("&", " and ")
+    text = text.replace("defence", "defense")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
 
 
 def extract_nse_industry_pe(payload: Any) -> dict[str, Any]:
@@ -8348,8 +9999,9 @@ def resolve_stock_industry_pe(
 ) -> tuple[float, str, str]:
     """Choose the best available industry benchmark for the stock detail card.
 
-    Exact industry aggregates take precedence. The NSE `pdSectorPe` field is a
-    sector benchmark, not an industry aggregate, and is labelled accordingly.
+    Exact industry aggregates take precedence. NSE's `pdSectorPe` field is a
+    sector benchmark rather than an industry aggregate, so it is resolved by
+    the separate sector-P/E field instead of being substituted here.
     """
     details = info if isinstance(info, dict) else {}
     nse = nse_pe_data if isinstance(nse_pe_data, dict) else {}
@@ -8364,7 +10016,8 @@ def resolve_stock_industry_pe(
         coverage = heat.get("coverage")
         stocks = heat.get("stocks")
         coverage_note = f" · {coverage}/{stocks} stocks with P/E" if coverage is not None and stocks is not None else ""
-        return float(heat_pe), "Industry P/E", f"STOCKVISION industry aggregate · selected heatmap universe{coverage_note}"
+        source_note = str(heat.get("source") or "STOCKVISION industry aggregate · selected heatmap universe")
+        return float(heat_pe), "Industry P/E", f"{source_note}{coverage_note}"
 
     exact_yahoo = next((
         safe_num(details.get(key)) for key in ("industryPE", "industryPe", "industry_pe", "industryPeRatio")
@@ -8373,12 +10026,191 @@ def resolve_stock_industry_pe(
     if np.isfinite(exact_yahoo):
         return float(exact_yahoo), "Industry P/E", "Yahoo Finance · provider-reported industry P/E"
 
-    sector_pe = safe_num(nse.get("sector_pe"))
-    if np.isfinite(sector_pe) and sector_pe > 0:
-        sector_index = str(nse.get("sector_index") or "NSE sector benchmark").strip()
-        return float(sector_pe), "Sector P/E (proxy)", f"NSE quote-equity · {sector_index}"
+    return np.nan, "Industry P/E", "Unavailable — no exact industry benchmark or peer-group aggregate returned"
 
-    return np.nan, "Industry P/E", "Unavailable — no industry or sector benchmark returned"
+
+def resolve_stock_sector_pe(
+    nse_pe_data: dict[str, Any] | None = None,
+    heatmap_sector_entry: dict[str, Any] | None = None,
+) -> tuple[float, str]:
+    """Resolve sector P/E from the selected heatmap universe, then NSE benchmark."""
+    nse = nse_pe_data if isinstance(nse_pe_data, dict) else {}
+    heat = heatmap_sector_entry if isinstance(heatmap_sector_entry, dict) else {}
+    heat_pe = safe_num(heat.get("pe"))
+    if np.isfinite(heat_pe) and heat_pe > 0:
+        coverage = heat.get("coverage")
+        stocks = heat.get("stocks")
+        suffix = f" · {coverage}/{stocks} stocks with P/E" if coverage is not None and stocks is not None else ""
+        return float(heat_pe), f"STOCKVISION sector aggregate · selected heatmap universe{suffix}"
+    nse_pe = safe_num(nse.get("sector_pe"))
+    if np.isfinite(nse_pe) and nse_pe > 0:
+        sector_index = str(nse.get("sector_index") or "NSE sector benchmark").strip()
+        return float(nse_pe), f"NSE quote benchmark · {sector_index}"
+    return np.nan, "Unavailable — no sector P/E benchmark returned"
+
+
+def resolve_stock_book_value(info: dict[str, Any] | None, latest_price: Any = np.nan) -> tuple[float, str]:
+    """Resolve book value per share; derive from price/PB only as a fallback."""
+    details = info if isinstance(info, dict) else {}
+    for key in ("bookValue", "book_value", "bookValuePerShare", "book_value_per_share", "netAssetValuePerShare"):
+        value = safe_num(details.get(key))
+        if np.isfinite(value):
+            return float(value), f"Provider-reported {key}"
+    price = safe_num(latest_price)
+    pb = safe_num(details.get("priceToBook"))
+    if np.isfinite(price) and price > 0 and np.isfinite(pb) and pb > 0:
+        return float(price / pb), "Derived as latest price ÷ P/B ratio"
+    return np.nan, "Unavailable — provider did not supply book value or usable P/B"
+
+
+def resolve_stock_statement_fundamentals(
+    info: dict[str, Any] | None,
+    latest_price: Any,
+    market_cap: Any,
+    nse_mcap_record: dict[str, Any] | None,
+    annual_income_statement: pd.DataFrame | None,
+    annual_balance_sheet: pd.DataFrame | None,
+) -> dict[str, Any]:
+    """Fill missing book value, P/B and ROE from reported annual statements.
+
+    No financial metric is set to zero. Amounts are converted to INR only for
+    book-value-per-share; ROE is a ratio and is scale invariant.
+    """
+    details = info if isinstance(info, dict) else {}
+    income = annual_income_statement if isinstance(annual_income_statement, pd.DataFrame) else pd.DataFrame()
+    balance = annual_balance_sheet if isinstance(annual_balance_sheet, pd.DataFrame) else pd.DataFrame()
+    price = safe_num(latest_price)
+    cap = safe_num(market_cap)
+    mcap_record = nse_mcap_record if isinstance(nse_mcap_record, dict) else {}
+
+    def ordered_statement_values(frame: pd.DataFrame, candidates: list[str]) -> pd.Series:
+        if frame is None or frame.empty:
+            return pd.Series(dtype=float)
+        row = statement_row(frame, candidates)
+        if row is None:
+            return pd.Series(dtype=float)
+        values = pd.to_numeric(row, errors="coerce")
+        if isinstance(values, pd.DataFrame):
+            values = values.iloc[0]
+        values = pd.Series(values.to_numpy(), index=values.index).replace([np.inf, -np.inf], np.nan).dropna()
+        parsed_dates = pd.to_datetime(values.index, errors="coerce")
+        valid_dates = ~pd.isna(parsed_dates)
+        if bool(np.asarray(valid_dates).any()):
+            values = pd.Series(values.to_numpy()[valid_dates], index=pd.DatetimeIndex(parsed_dates[valid_dates]))
+            values = values.loc[~values.index.duplicated(keep="last")].sort_index(ascending=False)
+        return values
+
+    equity_values = ordered_statement_values(balance, [
+        "Common Stock Equity", "Stockholders Equity", "Total Stockholder Equity",
+        "Total Equity Gross Minority Interest", "Total Equity",
+    ])
+    income_values = ordered_statement_values(income, [
+        "Net Income Common Stockholders", "Net Income", "Net Income From Continuing Operations",
+        "Net Income Including Noncontrolling Interests", "Profit After Tax", "PAT",
+    ])
+
+    # Shares in issue from the official NSE MCAP report is preferred.
+    shares = next((value for value in (
+        _nse_mcap_number(mcap_record.get("issue_size")),
+        safe_num(details.get("sharesOutstanding")),
+        safe_num(details.get("impliedSharesOutstanding")),
+        cap / price if np.isfinite(cap) and cap > 0 and np.isfinite(price) and price > 0 else np.nan,
+    ) if np.isfinite(value) and value > 0), np.nan)
+
+    equity_latest = safe_num(equity_values.iloc[0]) if len(equity_values) else np.nan
+    equity_previous = safe_num(equity_values.iloc[1]) if len(equity_values) > 1 else np.nan
+    income_latest = safe_num(income_values.iloc[0]) if len(income_values) else np.nan
+
+    equity_unit = str(balance.attrs.get("amount_unit", "raw")).strip().lower() if not balance.empty else "raw"
+    equity_raw_inr = equity_latest * 10_000_000.0 if equity_unit in {"cr", "crore", "crores"} and np.isfinite(equity_latest) else equity_latest
+
+    book_value = next((value for value in (
+        safe_num(details.get("bookValue")),
+        safe_num(details.get("book_value")),
+        safe_num(details.get("bookValuePerShare")),
+        safe_num(details.get("book_value_per_share")),
+    ) if np.isfinite(value)), np.nan)
+    book_value_source = "Provider-reported book value" if np.isfinite(book_value) else "Unavailable"
+    if not np.isfinite(book_value) and np.isfinite(equity_raw_inr) and np.isfinite(shares) and shares > 0:
+        book_value = float(equity_raw_inr / shares)
+        book_value_source = "Annual balance-sheet equity ÷ NSE/provider shares in issue"
+
+    pb = safe_num(details.get("priceToBook"))
+    pb_source = "Provider-reported P/B" if np.isfinite(pb) and pb > 0 else "Unavailable"
+    if not (np.isfinite(pb) and pb > 0) and np.isfinite(price) and price > 0 and np.isfinite(book_value) and book_value > 0:
+        pb = float(price / book_value)
+        pb_source = "Latest price ÷ statement-derived book value per share"
+
+    roe = safe_num(details.get("returnOnEquity"))
+    roe_source = "Provider-reported ROE" if np.isfinite(roe) else "Unavailable"
+    if not np.isfinite(roe) and np.isfinite(income_latest) and np.isfinite(equity_latest) and equity_latest != 0:
+        denominator = (equity_latest + equity_previous) / 2.0 if np.isfinite(equity_previous) else equity_latest
+        if denominator != 0:
+            roe = float(income_latest / denominator)
+            roe_source = "Annual net income ÷ average shareholder equity" if np.isfinite(equity_previous) else "Annual net income ÷ latest shareholder equity"
+
+    return {
+        "book_value_per_share": book_value,
+        "book_value_source": book_value_source,
+        "price_to_book": pb,
+        "price_to_book_source": pb_source,
+        "return_on_equity": roe,
+        "return_on_equity_source": roe_source,
+        "shares_outstanding": shares,
+    }
+
+
+def resolve_stock_eps_values(
+    info: dict[str, Any] | None,
+    latest_price: Any = np.nan,
+    pe_ttm: Any = np.nan,
+    annual_income_statement: pd.DataFrame | None = None,
+) -> tuple[float, str, float, str]:
+    """Resolve reported FY EPS and TTM EPS without silently duplicating the metrics."""
+    details = info if isinstance(info, dict) else {}
+    eps_fy = np.nan
+    eps_fy_source = "Unavailable — latest FY EPS not supplied"
+    for key in ("basicEPS", "basicEps", "earningsPerShare", "reportedEPS", "eps"):
+        candidate = safe_num(details.get(key))
+        if np.isfinite(candidate):
+            eps_fy = float(candidate)
+            eps_fy_source = f"Provider-reported {key}"
+            break
+
+    if not np.isfinite(eps_fy) and isinstance(annual_income_statement, pd.DataFrame) and not annual_income_statement.empty:
+        eps_row = statement_row(
+            annual_income_statement,
+            ["Basic EPS", "Basic EPS from continuing operations", "Diluted EPS", "Earnings Per Share"],
+        )
+        if eps_row is not None:
+            eps_values = pd.to_numeric(eps_row, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+            if not eps_values.empty:
+                parsed_dates = pd.to_datetime(eps_values.index, errors="coerce")
+                if bool(np.asarray(~pd.isna(parsed_dates)).any()):
+                    dated = pd.Series(eps_values.to_numpy(), index=pd.DatetimeIndex(parsed_dates))
+                    dated = dated.loc[~dated.index.isna()].sort_index(ascending=False)
+                    if not dated.empty:
+                        eps_fy = safe_num(dated.iloc[0])
+                else:
+                    eps_fy = safe_num(eps_values.iloc[0])
+                if np.isfinite(eps_fy):
+                    eps_fy_source = "Latest annual income statement · reported EPS"
+
+    eps_ttm = next((
+        value for value in (
+            safe_num(details.get("trailingEps")),
+            safe_num(details.get("epsTrailingTwelveMonths")),
+            safe_num(details.get("ttmEps")),
+        ) if np.isfinite(value)
+    ), np.nan)
+    eps_ttm_source = "Provider-reported trailing EPS (TTM)" if np.isfinite(eps_ttm) else "Unavailable — TTM EPS not supplied"
+    if not np.isfinite(eps_ttm):
+        price = safe_num(latest_price)
+        pe_value = safe_num(pe_ttm)
+        if np.isfinite(price) and price > 0 and np.isfinite(pe_value) and abs(pe_value) > 1e-12:
+            eps_ttm = float(price / pe_value)
+            eps_ttm_source = "Derived as latest price ÷ TTM P/E"
+    return eps_fy, eps_fy_source, eps_ttm, eps_ttm_source
 
 
 def _nse_company_quote_equity_url(symbol: str) -> str:
@@ -8389,81 +10221,35 @@ def _nse_company_quote_equity_url(symbol: str) -> str:
     return f"https://www.nseindia.com/api/quote-equity?{urlencode({'symbol': base_symbol})}"
 
 
-@st.cache_data(ttl=21600, max_entries=1200, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=1200, show_spinner=False)
 def get_nse_company_industry_pe(symbol: str) -> dict[str, Any]:
-    """Fetch NSE quote-equity P/E benchmark fields for one NSE-listed symbol."""
+    """Fetch NSE classification and valuation for NSE symbols, including dual-listed .BO tickers."""
     raw_symbol = str(symbol or "").strip().upper()
-    if not raw_symbol or raw_symbol.endswith(".BO"):
-        return {"industry_pe": np.nan, "sector_pe": np.nan, "sector_index": "", "as_of": "", "source": "NSE unavailable for BSE-only symbol"}
-    api_url = _nse_company_quote_equity_url(raw_symbol)
-    user_agent = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
-    )
-    headers = {
-        "User-Agent": user_agent,
-        "Accept": "application/json,text/plain,*/*",
-        "Accept-Language": "en-IN,en;q=0.9",
-        "Referer": f"https://www.nseindia.com/get-quotes/equity?symbol={_nse_mcap_symbol(raw_symbol)}",
-        "Origin": "https://www.nseindia.com",
-        "Connection": "keep-alive",
-    }
-    opener = build_opener(HTTPCookieProcessor(CookieJar()))
-    errors: list[str] = []
+    if not raw_symbol:
+        return {"industry_pe": np.nan, "sector_pe": np.nan, "sector_index": "", "as_of": "", "source": "NSE symbol unavailable"}
+    # .BO means the selected quote came from BSE. Many such companies are
+    # also listed on NSE; _nse_company_quote_api_url strips the suffix.
+    api_url = _nse_company_quote_api_url(raw_symbol)
     try:
-        with opener.open(
-            Request("https://www.nseindia.com/", headers={**headers, "Accept": "text/html,*/*;q=0.8"}),
-            timeout=8,
-        ) as response:
-            response.read(128_000)
+        payload = _nse_get_json_browser_session(api_url)
+        result = extract_nse_industry_pe(payload)
+        result["classification"] = extract_nse_company_classification(payload)
+        result["source"] = "NSE official GetQuoteApi"
+        if result["classification"] and not (
+            np.isfinite(safe_num(result.get("industry_pe")))
+            or np.isfinite(safe_num(result.get("sector_pe")))
+        ):
+            result["source"] = "NSE official classification; no quote P/E benchmark returned"
+        return result
     except Exception as exc:
-        errors.append(f"session {type(exc).__name__}")
-
-    current_quote_api_url = _nse_company_quote_api_url(raw_symbol)
-    endpoint_urls = (
-        api_url,
-        api_url.replace("www.nseindia.com", "www.nseindia.in"),
-        current_quote_api_url,
-        current_quote_api_url.replace("www.nseindia.com", "www.nseindia.in"),
-    )
-    classification_fallback: dict[str, str] = {}
-    for host_url in dict.fromkeys(url for url in endpoint_urls if url):
-        try:
-            with opener.open(Request(host_url, headers=headers), timeout=9) as response:
-                body = response.read(1_500_000)
-            payload = json.loads(body.decode("utf-8-sig", errors="replace"))
-            result = extract_nse_industry_pe(payload)
-            result["classification"] = extract_nse_company_classification(payload)
-            if result["classification"] and not classification_fallback:
-                classification_fallback = result["classification"]
-            if np.isfinite(safe_num(result.get("industry_pe"))) or np.isfinite(safe_num(result.get("sector_pe"))):
-                result["source"] = "NSE official quote-equity"
-                if "GetQuoteApi" in host_url:
-                    result["source"] = "NSE official GetQuoteApi"
-                result["classification"] = result["classification"] or classification_fallback
-                return result
-            errors.append("quote response did not include industryPE or pdSectorPe")
-        except Exception as exc:
-            errors.append(type(exc).__name__)
-
-    if classification_fallback:
         return {
             "industry_pe": np.nan,
             "sector_pe": np.nan,
             "sector_index": "",
             "as_of": "",
-            "classification": classification_fallback,
-            "source": "NSE classification returned; no industry/sector P/E field found",
+            "classification": {},
+            "source": f"NSE quote unavailable — {type(exc).__name__}",
         }
-
-    return {
-        "industry_pe": np.nan,
-        "sector_pe": np.nan,
-        "sector_index": "",
-        "as_of": "",
-        "classification": {},
-        "source": "NSE quote-equity unavailable — " + "; ".join(errors[-2:]),
-    }
 
 
 def resolve_company_trailing_pe(
@@ -8555,6 +10341,43 @@ def calculate_group_pe_summary(
     return pd.DataFrame(rows, columns=output_columns).sort_values(
         "Covered market cap (₹ Cr)", ascending=False, kind="stable"
     ).reset_index(drop=True)
+
+
+def build_heatmap_stock_peer_pe_lookup(frame: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    """Bind already-calculated heatmap peer P/Es to each constituent symbol.
+
+    The stock detail page should not have to reproduce sector/industry string
+    matching. A symbol-level lookup is deterministic even when providers use
+    different labels for the same classification.
+    """
+    if frame is None or frame.empty:
+        return {}
+    required = {"Exchange symbol", "Ticker", "Sector", "Industry", "Sector P/E", "Industry P/E"}
+    if not required.issubset(set(frame.columns)):
+        return {}
+    lookup: dict[str, dict[str, Any]] = {}
+    for _, row in frame.iterrows():
+        sector = str(row.get("Sector") or "").strip()
+        industry = str(row.get("Industry") or "").strip()
+        entry = {
+            "pe": safe_num(row.get("Industry P/E")),
+            "sector_pe": safe_num(row.get("Sector P/E")),
+            "sector": sector,
+            "industry": industry,
+            "coverage": None,
+            "stocks": None,
+            "source": "STOCKVISION heatmap peer aggregate · symbol matched",
+        }
+        raw_symbols = (row.get("Exchange symbol"), row.get("Ticker"))
+        for raw_symbol in raw_symbols:
+            raw = str(raw_symbol or "").strip().upper()
+            if not raw:
+                continue
+            base = _nse_mcap_symbol(raw)
+            for key in (raw, base, f"{base}.NS" if base else ""):
+                if key:
+                    lookup[key] = entry
+    return lookup
 
 
 def resolve_heatmap_market_cap(
@@ -8652,8 +10475,17 @@ def _risk_latest_and_previous(frame: pd.DataFrame, candidates: list[str]) -> tup
 
 
 def _risk_first_info_value(info: dict[str, Any], *keys: str) -> float:
+    """Read numeric fundamentals despite provider casing/spacing conventions."""
+    if not isinstance(info, dict):
+        return np.nan
+    normalised = {
+        re.sub(r"[^a-z0-9]", "", str(name).casefold()): value
+        for name, value in info.items()
+    }
     for key in keys:
         value = safe_num(info.get(key))
+        if not np.isfinite(value):
+            value = safe_num(normalised.get(re.sub(r"[^a-z0-9]", "", str(key).casefold())))
         if np.isfinite(value):
             return value
     return np.nan
@@ -8662,12 +10494,13 @@ def _risk_first_info_value(info: dict[str, Any], *keys: str) -> float:
 def build_stock_risk_fundamentals(
     info: dict[str, Any],
     statements: dict[str, pd.DataFrame],
+    market_price: float | None = None,
 ) -> dict[str, Any]:
-    """Map Yahoo/partner company information and annual statements to the 15 risk inputs.
+    """Map free-source company information and annual statements to the 14 risk inputs.
 
     Financial statement ratios are preferred where the underlying line items are
     available. Missing provider data remains missing; this function never treats
-    an unavailable value as zero or as a positive governance finding.
+    an unavailable value as zero.
     """
     info = info if isinstance(info, dict) else {}
     statements = statements if isinstance(statements, dict) else {}
@@ -8678,17 +10511,35 @@ def build_stock_risk_fundamentals(
     revenue, revenue_prior = _risk_latest_and_previous(
         income, ["Total Revenue", "Operating Revenue", "Revenue"]
     )
+    if not np.isfinite(revenue):
+        revenue = _risk_first_info_value(info, "totalRevenue", "revenueTTM", "total_revenue")
     ebit = _risk_latest_value(income, ["EBIT", "Operating Income", "Operating Profit"])
+    if not np.isfinite(ebit):
+        ebit = _risk_first_info_value(info, "ebit", "operatingIncome", "operating_income")
     ebitda = _risk_latest_value(income, ["EBITDA", "Normalized EBITDA"])
+    if not np.isfinite(ebitda):
+        ebitda = _risk_first_info_value(info, "ebitda", "normalizedEbitda")
     net_income = _risk_latest_value(
         income, ["Net Income", "Net Income Common Stockholders", "Net Income From Continuing Operations"]
     )
+    if not np.isfinite(net_income):
+        net_income = _risk_first_info_value(info, "netIncomeToCommon", "netIncome", "net_income")
     eps, eps_prior = _risk_latest_and_previous(
         income, ["Diluted EPS", "Basic EPS", "EPS", "Diluted Earnings Per Share", "Basic Earnings Per Share"]
     )
+    if not np.isfinite(eps):
+        eps = _risk_first_info_value(info, "trailingEps", "eps")
     interest_expense = _risk_latest_value(
         income, ["Interest Expense", "Interest Expense Non Operating", "Finance Costs", "Finance Cost"]
     )
+    if not np.isfinite(ebit):
+        profit_before_tax = _risk_latest_value(
+            income, ["Profit Before Tax", "Profit Before Tax From Continuing Operations", "Profit Before Tax From Continuing And Discontinued Operation"]
+        )
+        # Finance costs are deducted before profit before tax. Adding them back
+        # gives an EBIT proxy when an exchange taxonomy omits an explicit EBIT fact.
+        if np.isfinite(profit_before_tax) and np.isfinite(interest_expense):
+            ebit = profit_before_tax + abs(interest_expense)
 
     equity = _risk_latest_value(
         balance, ["Stockholders Equity", "Total Equity Gross Minority Interest", "Total Stockholder Equity", "Total Equity"]
@@ -8710,9 +10561,26 @@ def build_stock_risk_fundamentals(
     cash = _risk_latest_value(balance, ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents", "Cash"])
 
     operating_cash_flow = _risk_latest_value(
-        cash_flow, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities", "Total Cash From Operating Activities", "Net Cash Provided By Operating Activities"]
+        cash_flow, [
+            "Operating Cash Flow", "Cash Flow From Continuing Operating Activities",
+            "Cash Flow From Operating Activities", "Cash From Operating Activities",
+            "Total Cash From Operating Activities", "Net Cash Provided By Operating Activities",
+            "Net Cash From Operating Activities", "Net Cash Generated From Operating Activities",
+        ]
     )
+    # Yahoo's quote fundamentals expose these two cash-flow fields even when
+    # the annual cash-flow statement is not supplied. They are valid fallbacks
+    # for coverage; the value is used by sign unless a revenue margin is known.
+    if not np.isfinite(operating_cash_flow):
+        operating_cash_flow = _risk_first_info_value(
+            info, "operatingCashflow", "operatingCashFlow", "operating_cash_flow",
+            "netCashProvidedByOperatingActivities", "totalCashFromOperatingActivities",
+        )
     direct_free_cash_flow = _risk_latest_value(cash_flow, ["Free Cash Flow", "Free Cash Flow From Continuing Operations"])
+    if not np.isfinite(direct_free_cash_flow):
+        direct_free_cash_flow = _risk_first_info_value(
+            info, "freeCashflow", "freeCashFlow", "free_cash_flow",
+        )
     capex = _risk_latest_value(
         cash_flow, ["Capital Expenditure", "Capital Expenditures", "Purchase Of Property Plant And Equipment", "Capital Expenditure Reported"]
     )
@@ -8720,13 +10588,17 @@ def build_stock_risk_fundamentals(
     if not np.isfinite(free_cash_flow) and np.isfinite(operating_cash_flow) and np.isfinite(capex):
         free_cash_flow = operating_cash_flow - abs(capex)
 
-    revenue_growth = _risk_first_info_value(info, "revenueGrowth")
-    if not np.isfinite(revenue_growth) and np.isfinite(revenue) and np.isfinite(revenue_prior) and revenue_prior != 0:
+    revenue_growth = np.nan
+    if np.isfinite(revenue) and np.isfinite(revenue_prior) and revenue_prior != 0:
         revenue_growth = revenue / revenue_prior - 1.0
+    if not np.isfinite(revenue_growth):
+        revenue_growth = _risk_first_info_value(info, "revenueGrowth")
 
-    roe = _risk_first_info_value(info, "returnOnEquity")
-    if not np.isfinite(roe) and np.isfinite(net_income) and np.isfinite(equity) and equity != 0:
+    roe = np.nan
+    if np.isfinite(net_income) and np.isfinite(equity) and equity != 0:
         roe = net_income / equity
+    if not np.isfinite(roe):
+        roe = _risk_first_info_value(info, "returnOnEquity")
 
     debt_to_equity = np.nan
     if np.isfinite(total_debt) and np.isfinite(equity) and equity != 0:
@@ -8743,28 +10615,40 @@ def build_stock_risk_fundamentals(
     if not np.isfinite(interest_coverage):
         interest_coverage = _risk_first_info_value(info, "interestCoverage")
 
-    current_ratio = _risk_first_info_value(info, "currentRatio")
-    if not np.isfinite(current_ratio) and np.isfinite(current_assets) and np.isfinite(current_liabilities) and current_liabilities != 0:
+    current_ratio = np.nan
+    if np.isfinite(current_assets) and np.isfinite(current_liabilities) and current_liabilities != 0:
         current_ratio = current_assets / current_liabilities
+    if not np.isfinite(current_ratio):
+        current_ratio = _risk_first_info_value(info, "currentRatio")
 
-    roce = _risk_first_info_value(info, "returnOnCapitalEmployed", "roce")
     capital_employed = total_assets - current_liabilities if np.isfinite(total_assets) and np.isfinite(current_liabilities) else np.nan
     if not np.isfinite(capital_employed) or capital_employed <= 0:
         capital_employed = (equity + total_debt - cash) if all(np.isfinite(v) for v in (equity, total_debt, cash)) else (equity + total_debt if np.isfinite(equity) and np.isfinite(total_debt) else np.nan)
-    if not np.isfinite(roce) and np.isfinite(ebit) and np.isfinite(capital_employed) and capital_employed > 0:
-        roce = ebit / capital_employed
+    roce = ebit / capital_employed if np.isfinite(ebit) and np.isfinite(capital_employed) and capital_employed > 0 else np.nan
+    if not np.isfinite(roce):
+        roce = _risk_first_info_value(info, "returnOnCapitalEmployed", "roce")
 
-    ebitda_margin = _risk_first_info_value(info, "ebitdaMargins", "ebitdaMargin")
-    if not np.isfinite(ebitda_margin) and np.isfinite(ebitda) and np.isfinite(revenue) and revenue != 0:
-        ebitda_margin = ebitda / revenue
+    ebitda_margin = ebitda / revenue if np.isfinite(ebitda) and np.isfinite(revenue) and revenue != 0 else np.nan
+    if not np.isfinite(ebitda_margin):
+        ebitda_margin = _risk_first_info_value(info, "ebitdaMargins", "ebitdaMargin")
 
     eps_growth = np.nan
     if np.isfinite(eps) and np.isfinite(eps_prior) and eps_prior != 0:
         eps_growth = eps / eps_prior - 1.0
     if not np.isfinite(eps_growth):
-        eps_growth = _risk_first_info_value(info, "epsGrowth", "earningsGrowth")
+        eps_growth = _risk_first_info_value(info, "epsGrowth", "earningsGrowth", "earningsQuarterlyGrowth", "quarterlyEarningsGrowth")
 
-    pe_ratio = _risk_first_info_value(info, "trailingPE", "forwardPE")
+    pe_ratio = np.nan
+    if not np.isfinite(pe_ratio):
+        price = safe_num(market_price)
+        if not np.isfinite(price) or price <= 0:
+            price = _risk_first_info_value(info, "currentPrice", "regularMarketPrice", "lastPrice")
+        # TTM EPS is derived from the same four reported quarters as revenue.
+        # A non-positive EPS produces a negative P/E signal, not a fabricated ratio.
+        if np.isfinite(price) and np.isfinite(eps) and abs(eps) > 1e-12:
+            pe_ratio = price / eps
+    if not np.isfinite(pe_ratio):
+        pe_ratio = _risk_first_info_value(info, "trailingPE", "forwardPE")
     beta = _risk_first_info_value(info, "beta")
     promoter_pledging = _risk_first_info_value(
         info, "promoterPledgingPct", "promoterPledging", "promoterPledgedHoldingPercent",
@@ -8796,11 +10680,252 @@ def build_stock_risk_fundamentals(
             result["operating_cash_flow_margin"] = operating_cash_flow / revenue
         if np.isfinite(free_cash_flow):
             result["free_cash_flow_margin"] = free_cash_flow / revenue
-    # Carry a provider-supplied direct governance score only when explicitly present.
-    governance_direct = _risk_first_info_value(info, "auditorGovernanceRisk", "auditor_governance_risk_0_100")
-    if np.isfinite(governance_direct) and 0 <= governance_direct <= 100:
-        result["auditor_governance_risk_0_100"] = governance_direct
     return result
+
+
+
+def _risk_json_safe(value: Any) -> Any:
+    """Convert pandas/NumPy payloads to strict JSON values."""
+    if isinstance(value, dict):
+        return {str(key): _risk_json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_risk_json_safe(item) for item in value]
+    if isinstance(value, (pd.Timestamp, datetime)):
+        return pd.Timestamp(value).isoformat()
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float):
+        return float(value) if np.isfinite(value) else None
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    return str(value)
+
+
+def _risk_frame_as_of(frame: pd.DataFrame | None, period_end: pd.Timestamp) -> pd.DataFrame:
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return pd.DataFrame()
+    data = frame.copy()
+    parsed = pd.to_datetime(list(data.columns), errors="coerce")
+    valid_cols = [col for col, stamp in zip(data.columns, parsed) if not pd.isna(stamp) and pd.Timestamp(stamp).normalize() <= period_end]
+    return data.loc[:, valid_cols].copy() if valid_cols else pd.DataFrame()
+
+
+def _risk_price_as_of(frame: pd.DataFrame | None, period_end: pd.Timestamp) -> pd.DataFrame:
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return pd.DataFrame()
+    data = frame.copy()
+    try:
+        data.index = pd.to_datetime(data.index, errors="coerce")
+        if getattr(data.index, "tz", None) is not None:
+            data.index = data.index.tz_localize(None)
+        data = data.loc[~pd.isna(data.index) & (data.index.normalize() <= period_end)].sort_index()
+        return data
+    except Exception:
+        return pd.DataFrame()
+
+
+def _persist_risk_history(
+    symbol: str,
+    risk_result: dict[str, Any],
+    fundamentals: dict[str, Any],
+    metadata: dict[str, Any],
+    quarterly_history: dict[str, pd.DataFrame] | None,
+    historical_prices: pd.DataFrame | None,
+    benchmark_prices: pd.DataFrame | None,
+    shareholding_history: pd.DataFrame | None,
+    sector: str = "",
+) -> None:
+    """Persist filing versions and recompute every available historical TTM score.
+
+    A corrected quarterly XBRL filing changes the source fingerprint. The full
+    historical TTM series is rebuilt on each successful data refresh, so every
+    dependent as-of quarter is upserted with its restated score. Filing versions
+    remain in a separate audit table for traceability.
+    """
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        symbol_key = str(symbol or "").upper().strip()
+        if not symbol_key:
+            return
+        statements = dict(quarterly_history or {})
+        rows_to_store: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+
+        # Recalculate every as-of period supported by four complete quarters.
+        period_sets = []
+        for label in ("Income statement", "Balance sheet", "Cash flow"):
+            frame = statements.get(label)
+            dates = set()
+            if isinstance(frame, pd.DataFrame) and not frame.empty:
+                for col in frame.columns:
+                    stamp = pd.to_datetime(col, errors="coerce")
+                    if not pd.isna(stamp):
+                        dates.add(pd.Timestamp(stamp).normalize())
+            period_sets.append(dates)
+        common_periods = sorted(set.intersection(*period_sets)) if all(period_sets) else []
+        for period_end in common_periods[3:]:
+            as_of_bundle = {
+                label: _risk_frame_as_of(statements.get(label), period_end)
+                for label in ("Income statement", "Balance sheet", "Cash flow")
+            }
+            ttm_bundle, ttm_meta = build_ttm_statement_bundle(as_of_bundle)
+            if not ttm_meta.get("complete"):
+                continue
+            stock_prices_asof = _risk_price_as_of(historical_prices, period_end)
+            benchmark_asof = _risk_price_as_of(benchmark_prices, period_end)
+            if stock_prices_asof.empty or "Close" not in stock_prices_asof:
+                continue
+            close_values = pd.to_numeric(stock_prices_asof["Close"], errors="coerce").dropna()
+            if close_values.empty:
+                continue
+            asof_fundamentals = build_stock_risk_fundamentals(
+                {"sector": sector}, ttm_bundle, market_price=float(close_values.iloc[-1]),
+            )
+            asof_fundamentals["sector"] = sector
+            if isinstance(shareholding_history, pd.DataFrame) and not shareholding_history.empty:
+                history = shareholding_history.copy()
+                history["as_on"] = pd.to_datetime(history["as_on"], errors="coerce")
+                eligible = history.loc[history["as_on"].notna() & (history["as_on"].dt.normalize() <= period_end)]
+                if not eligible.empty:
+                    latest_holding = eligible.sort_values("as_on").iloc[-1]
+                    pledge = safe_num(latest_holding.get("promoter_pledged_pct"))
+                    if np.isfinite(pledge) and 0 <= pledge <= 100:
+                        asof_fundamentals["promoter_pledging_pct"] = pledge
+            historic_result = ml_model.calculate_stock_risk(
+                asof_fundamentals,
+                historical_prices=stock_prices_asof,
+                benchmark_prices=benchmark_asof,
+                sector=sector,
+            )
+            rows_to_store.append((
+                str(period_end.date()),
+                asof_fundamentals,
+                historic_result,
+                {
+                    "source": "NSE public filings / Yahoo fallback as selected",
+                    "reporting_basis": next((str(frame.attrs.get("reporting_basis")) for frame in statements.values() if frame.attrs.get("reporting_basis")), metadata.get("reporting_basis", "unavailable")),
+                    "frequency": "TTM from four consecutive quarterly filings",
+                    "period_end": str(period_end.date()),
+                    "quarters_used": ttm_meta.get("quarters_used", []),
+                    "restated_on_refresh": True,
+                },
+            ))
+
+        # The latest card also contains current provider quote fallbacks. Upsert it last for the latest
+        # reporting period; historical periods above remain strictly point-in-time.
+        current_period = str(metadata.get("period_end") or "").strip()
+        if current_period:
+            rows_to_store.append((current_period, fundamentals, risk_result, metadata))
+
+        filing_records = metadata.get("filing_records", []) if isinstance(metadata, dict) else []
+        with db_connection() as con:
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS stock_risk_filing_audit (
+                    symbol TEXT NOT NULL,
+                    period_end TEXT NOT NULL,
+                    filing_date TEXT NOT NULL DEFAULT '',
+                    reporting_basis TEXT NOT NULL DEFAULT '',
+                    frequency TEXT NOT NULL DEFAULT '',
+                    record_id TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    source_hash TEXT NOT NULL,
+                    retrieved_at TEXT NOT NULL,
+                    filing_json TEXT NOT NULL,
+                    PRIMARY KEY(symbol, period_end, filing_date, record_id, source_hash)
+                )
+            """)
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS stock_risk_assessment_history (
+                    symbol TEXT NOT NULL,
+                    period_end TEXT NOT NULL,
+                    computed_at TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    assessment_status TEXT NOT NULL,
+                    coverage_pct REAL,
+                    risk_score_10 REAL,
+                    provisional_score_10 REAL,
+                    input_hash TEXT NOT NULL,
+                    fundamentals_json TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    source_metadata_json TEXT NOT NULL,
+                    PRIMARY KEY(symbol, period_end)
+                )
+            """)
+            for record in filing_records if isinstance(filing_records, list) else []:
+                if not isinstance(record, dict):
+                    continue
+                payload = _risk_json_safe(record)
+                serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                source_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+                con.execute("""
+                    INSERT OR IGNORE INTO stock_risk_filing_audit
+                    (symbol, period_end, filing_date, reporting_basis, frequency, record_id, source_url, source_hash, retrieved_at, filing_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)
+                """, (
+                    symbol_key, str(record.get("period_end") or ""), str(record.get("filing_date") or ""),
+                    str(record.get("basis") or metadata.get("reporting_basis") or ""),
+                    str(record.get("frequency") or metadata.get("frequency") or ""),
+                    str(record.get("record_id") or ""), str(record.get("source_url") or ""),
+                    source_hash, now, serialized,
+                ))
+            for period_end, input_values, output_result, source_meta in rows_to_store:
+                clean_inputs = _risk_json_safe(input_values)
+                clean_result = _risk_json_safe(output_result)
+                clean_meta = _risk_json_safe(source_meta)
+                inputs_json = json.dumps(clean_inputs, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                result_json = json.dumps(clean_result, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                meta_json = json.dumps(clean_meta, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                input_hash = hashlib.sha256((inputs_json + meta_json).encode("utf-8")).hexdigest()
+                con.execute("""
+                    INSERT INTO stock_risk_assessment_history
+                    (symbol, period_end, computed_at, model_version, assessment_status, coverage_pct,
+                     risk_score_10, provisional_score_10, input_hash, fundamentals_json, result_json, source_metadata_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(symbol, period_end) DO UPDATE SET
+                        computed_at=excluded.computed_at,
+                        model_version=excluded.model_version,
+                        assessment_status=excluded.assessment_status,
+                        coverage_pct=excluded.coverage_pct,
+                        risk_score_10=excluded.risk_score_10,
+                        provisional_score_10=excluded.provisional_score_10,
+                        input_hash=excluded.input_hash,
+                        fundamentals_json=excluded.fundamentals_json,
+                        result_json=excluded.result_json,
+                        source_metadata_json=excluded.source_metadata_json
+                """, (
+                    symbol_key, period_end, now, str(output_result.get("model_version", ml_model.RISK_MODEL_VERSION)),
+                    str(output_result.get("assessment_status", "INSUFFICIENT_DATA")),
+                    safe_num(output_result.get("coverage_pct")),
+                    safe_num(output_result.get("risk_score_10")),
+                    safe_num(output_result.get("provisional_score_10")),
+                    input_hash, inputs_json, result_json, meta_json,
+                ))
+    except Exception as exc:
+        # The research page must remain usable if an older deployed database
+        # connection cannot create the optional audit tables.
+        warnings.warn(f"Risk history persistence skipped: {type(exc).__name__}: {exc}")
+
+
+def _render_risk_history(symbol: str) -> None:
+    """Show the restated historical quarterly risk series saved on refresh."""
+    try:
+        with db_connection() as con:
+            rows = con.execute(
+                "SELECT period_end, assessment_status, coverage_pct, risk_score_10, provisional_score_10, computed_at "
+                "FROM stock_risk_assessment_history WHERE symbol=? ORDER BY period_end DESC LIMIT 12",
+                (str(symbol or "").upper().strip(),),
+            ).fetchall()
+        if rows:
+            frame = pd.DataFrame([dict(row) for row in rows])
+            frame = frame.rename(columns={
+                "period_end": "Period ended", "assessment_status": "Assessment",
+                "coverage_pct": "Coverage %", "risk_score_10": "Official score / 10",
+                "provisional_score_10": "Provisional score / 10", "computed_at": "Last recalculated",
+            })
+            sv_dataframe(frame, hide_index=True, width="stretch")
+        else:
+            st.caption("Historical scores will appear after quarterly filings have been collected.")
+    except Exception as exc:
+        st.caption(f"Risk history is not available in this database deployment ({type(exc).__name__}).")
 
 
 def _risk_value_display(metric: str, value: Any) -> str:
@@ -8828,79 +10953,47 @@ def render_fundamental_risk_assessment(
     show_details: bool = True,
     include_manual_verification: bool = True,
 ) -> dict[str, Any] | None:
-    """Render the risk card and/or its detailed 15-parameter evidence."""
+    """Render the risk card and/or its detailed 14-parameter evidence."""
     if not symbol:
         return None
-    company_info = info if isinstance(info, dict) else get_company_info(symbol)
+    # The risk pipeline is free-source only: use Yahoo's public info fields as
+    # secondary fallbacks, never any optional authenticated/paid partner fields.
+    company_info = dict(_get_secondary_company_fundamentals(symbol) or {})
+    if not company_info and isinstance(info, dict):
+        # If Yahoo is temporarily unavailable, retain only identity/classification
+        # fields from the caller. Numeric risk inputs remain missing rather than
+        # silently importing the optional partner payload.
+        for field in ("longName", "shortName", "sector", "industry"):
+            if info.get(field) not in (None, ""):
+                company_info[field] = info[field]
+    statements, risk_data_metadata, quarterly_history = get_risk_statement_bundle(symbol)
+    market_price = np.nan
     try:
-        statements = get_statements(symbol, "annual")
+        if historical_prices is not None and not historical_prices.empty:
+            market_price = safe_num(pd.to_numeric(historical_prices["Close"], errors="coerce").dropna().iloc[-1])
     except Exception:
-        statements = {"Income statement": pd.DataFrame(), "Balance sheet": pd.DataFrame(), "Cash flow": pd.DataFrame()}
-    fundamentals = build_stock_risk_fundamentals(company_info, statements)
+        market_price = np.nan
+    if not np.isfinite(market_price):
+        market_price = _risk_first_info_value(company_info, "currentPrice", "regularMarketPrice", "lastPrice")
+    fundamentals = build_stock_risk_fundamentals(company_info, statements, market_price=market_price)
 
-    suffix = _slug(symbol)
-    if include_manual_verification:
-        with st.expander("Manual verification · promoter pledging and governance", expanded=False):
-            st.caption(
-                "These items are not assumed to be clear when a public-data feed omits them. "
-                "Check the latest NSE disclosures and annual report before marking the review complete."
-            )
-            provider_pledge = safe_num(fundamentals.get("promoter_pledging_pct"))
-            pledge_default = f"{provider_pledge:.2f}" if np.isfinite(provider_pledge) else ""
-            pledge_text = st.text_input(
-                "Promoter shares pledged · % of promoter holding",
-                value=pledge_default,
-                placeholder="Enter verified percentage; leave blank if unavailable",
-                key=f"sv_risk_pledge_{key_prefix}_{suffix}",
-            )
-            manual_pledge = safe_num(pledge_text)
-            if np.isfinite(manual_pledge) and 0 <= manual_pledge <= 100:
-                fundamentals["promoter_pledging_pct"] = manual_pledge
-            elif pledge_text.strip():
-                st.warning("Enter a promoter pledging value from 0 to 100, or leave it blank.")
+    # NSE shareholding XBRL is the official automatic source for promoter pledge.
+    # Only a recent, explicitly disclosed value is scored; a missing tag is not zero.
+    shareholding_history = pd.DataFrame()
+    try:
+        shareholding_history, _shareholding_status = fetch_shareholding_history(symbol)
+        if isinstance(shareholding_history, pd.DataFrame) and not shareholding_history.empty:
+            latest_holding = shareholding_history.sort_values("as_on").iloc[-1]
+            pledge_value = safe_num(latest_holding.get("promoter_pledged_pct"))
+            pledge_age = (pd.Timestamp.now().normalize() - pd.Timestamp(latest_holding.get("as_on")).normalize()).days
+            if np.isfinite(pledge_value) and 0 <= pledge_value <= 100 and 0 <= pledge_age <= 120:
+                fundamentals["promoter_pledging_pct"] = pledge_value
+                fundamentals["_promoter_pledge_source"] = "NSE shareholding-pattern XBRL"
+                fundamentals["_promoter_pledge_as_on"] = str(pd.Timestamp(latest_holding.get("as_on")).date())
+    except Exception:
+        pass
 
-            governance_reviewed = st.checkbox(
-                "I reviewed the latest annual report and exchange disclosures",
-                value=False,
-                key=f"sv_risk_governance_reviewed_{key_prefix}_{suffix}",
-            )
-            flag_cols = st.columns(2)
-            governance_flags = {
-                "auditor_resigned": flag_cols[0].checkbox("Auditor resignation / replacement", key=f"sv_risk_auditor_resigned_{key_prefix}_{suffix}"),
-                "qualified_audit_opinion": flag_cols[1].checkbox("Qualified audit opinion", key=f"sv_risk_qualified_audit_{key_prefix}_{suffix}"),
-                "internal_control_weakness": flag_cols[0].checkbox("Material internal-control weakness", key=f"sv_risk_controls_{key_prefix}_{suffix}"),
-                "related_party_red_flags": flag_cols[1].checkbox("Related-party transaction red flags", key=f"sv_risk_related_party_{key_prefix}_{suffix}"),
-                "regulatory_or_fraud_action": flag_cols[0].checkbox("Regulatory action / fraud investigation", key=f"sv_risk_regulatory_{key_prefix}_{suffix}"),
-            }
-            if governance_reviewed:
-                fundamentals["governance_review_completed"] = True
-                fundamentals.update(governance_flags)
-            else:
-                fundamentals["governance_review_completed"] = False
-
-    else:
-        # The compact Research-page card reads any verified values saved by the
-        # detailed risk form lower on the page, without rendering duplicate controls.
-        pledge_key = f"sv_risk_pledge_{key_prefix}_{suffix}"
-        manual_pledge = safe_num(st.session_state.get(pledge_key, ""))
-        if np.isfinite(manual_pledge) and 0 <= manual_pledge <= 100:
-            fundamentals["promoter_pledging_pct"] = manual_pledge
-        governance_reviewed_key = f"sv_risk_governance_reviewed_{key_prefix}_{suffix}"
-        governance_reviewed = bool(st.session_state.get(governance_reviewed_key, False))
-        fundamentals["governance_review_completed"] = governance_reviewed
-        if governance_reviewed:
-            review_flags = {
-                "auditor_resigned": "sv_risk_auditor_resigned",
-                "qualified_audit_opinion": "sv_risk_qualified_audit",
-                "internal_control_weakness": "sv_risk_controls",
-                "related_party_red_flags": "sv_risk_related_party",
-                "regulatory_or_fraud_action": "sv_risk_regulatory",
-            }
-            for field_name, key_name in review_flags.items():
-                fundamentals[field_name] = bool(
-                    st.session_state.get(f"{key_name}_{key_prefix}_{suffix}", False)
-                )
-
+    fundamentals["_risk_data_metadata"] = risk_data_metadata
     benchmark = benchmark_prices if isinstance(benchmark_prices, pd.DataFrame) else pd.DataFrame()
     try:
         result = ml_model.calculate_stock_risk(
@@ -8913,6 +11006,12 @@ def render_fundamental_risk_assessment(
         st.warning(f"Fundamental risk scoring could not be completed: {exc}")
         return None
 
+    _persist_risk_history(
+        symbol, result, fundamentals, risk_data_metadata, quarterly_history,
+        historical_prices if isinstance(historical_prices, pd.DataFrame) else pd.DataFrame(),
+        benchmark, shareholding_history, str(fundamentals.get("sector") or company_info.get("sector") or ""),
+    )
+
     if show_card:
         company_name = str(company_info.get("longName") or company_info.get("shortName") or symbol)
         # Render directly in the Streamlit page instead of a full-width iframe.
@@ -8920,23 +11019,21 @@ def render_fundamental_risk_assessment(
         # avoids iframe clipping / oversized background hosts.
         risk_card = ml_model.render_risk_card_markup(result, stock_name=company_name, ticker=symbol)
         st.markdown(risk_card, unsafe_allow_html=True)
-        if show_details:
-            st.caption(
-                f"Risk model v{result.get('model_version', '—')} · "
-                f"{result.get('metrics_available', 0)}/{result.get('metrics_expected', 0)} inputs scored · "
-                f"{result.get('coverage_pct', 0):.1f}% weighted coverage · "
-                "Higher scores mean higher risk. The card shows the weighted score to one decimal out of 10; "
-                "the companion 0–100 score is rounded to 10-point increments."
-            )
         if result.get("assessment_status") != "ASSESSED":
+            missing_inputs = result.get("missing_metrics", [])
+            missing_note = (
+                " Missing or unverified inputs: " + ", ".join(missing_inputs) + "."
+                if missing_inputs else ""
+            )
             st.warning(
                 f"Official risk classification withheld: data coverage is below the "
                 f"{result.get('minimum_coverage_pct', 70):.0f}% minimum. "
-                "Review missing inputs rather than interpreting a provisional score as a confirmed assessment."
+                "Review the inputs below rather than interpreting a provisional score as a confirmed assessment."
+                + missing_note
             )
 
     if show_details:
-        with st.expander("15-parameter risk breakdown", expanded=True):
+        with st.expander("14-parameter risk breakdown", expanded=False):
             metric_rows = []
             for metric, details in result.get("metric_scores", {}).items():
                 state = details.get("status", "missing_or_invalid")
@@ -8983,6 +11080,8 @@ def render_fundamental_risk_assessment(
             excluded = result.get("sector_excluded_metrics", [])
             if excluded:
                 st.caption("Sector-adjusted exclusions: " + ", ".join(excluded))
+            with st.expander("Historical risk scores · automatically restated after filing revisions", expanded=False):
+                _render_risk_history(symbol)
 
     return result
 
@@ -9469,6 +11568,14 @@ def render_research_forecasting(symbol: str) -> None:
     st.markdown("### AI Forecasting")
     daily = fetch_or_warn(symbol, "10y") if symbol else None
     intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
+    try:
+        benchmark_intraday = get_history("^NSEI", "1mo", "5m") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_intraday = pd.DataFrame()
+    try:
+        benchmark_daily = get_history("^NSEI", "10y") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_daily = pd.DataFrame()
     entry_zone = suggested_entry_range(daily) if daily is not None else {"spot": np.nan, "entry": np.nan, "low": np.nan, "high": np.nan}
     entry_price = safe_num(entry_zone.get("entry"))
     spot = safe_num(entry_zone.get("spot"))
@@ -9487,8 +11594,34 @@ def render_research_forecasting(symbol: str) -> None:
     latest_daily_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
     latest_intraday_stamp = str(pd.Timestamp(intraday.index[-1]).isoformat()) if intraday is not None and not intraday.empty else "no-intraday-data"
     latest_intraday_close = safe_num(intraday["Close"].iloc[-1]) if intraday is not None and not intraday.empty else np.nan
-    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{len(intraday)}"
-    forecast_key = f"{symbol}|{latest_daily_stamp}|{intraday_fingerprint}|research-inline-news-v4.27|{ml_model.MODEL_VERSION}"
+    try:
+        intraday_hash = int(pd.util.hash_pandas_object(intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in intraday]], index=True).sum()) if intraday is not None and not intraday.empty else 0
+    except Exception:
+        intraday_hash = 0
+    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}|{intraday_hash}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{intraday_hash}"
+    latest_market_intraday_stamp = str(pd.Timestamp(benchmark_intraday.index[-1]).isoformat()) if benchmark_intraday is not None and not benchmark_intraday.empty else "no-market-intraday"
+    latest_market_intraday_close = safe_num(benchmark_intraday["Close"].iloc[-1]) if benchmark_intraday is not None and not benchmark_intraday.empty else np.nan
+    try:
+        market_intraday_hash = int(pd.util.hash_pandas_object(benchmark_intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in benchmark_intraday]], index=True).sum()) if benchmark_intraday is not None and not benchmark_intraday.empty else 0
+    except Exception:
+        market_intraday_hash = 0
+    market_intraday_fingerprint = f"{latest_market_intraday_stamp}|{len(benchmark_intraday)}|{latest_market_intraday_close:.5f}|{market_intraday_hash}" if np.isfinite(latest_market_intraday_close) else f"{latest_market_intraday_stamp}|{market_intraday_hash}"
+    benchmark_stamp = str(pd.Timestamp(benchmark_daily.index[-1]).date()) if benchmark_daily is not None and not benchmark_daily.empty else "no-market-benchmark"
+    benchmark_close = safe_num(benchmark_daily["Close"].iloc[-1]) if benchmark_daily is not None and not benchmark_daily.empty else np.nan
+    try:
+        daily_hash = int(pd.util.hash_pandas_object(daily[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in daily]], index=True).sum()) if daily is not None and not daily.empty else 0
+    except Exception:
+        daily_hash = 0
+    try:
+        benchmark_hash = int(pd.util.hash_pandas_object(benchmark_daily[["Close"]], index=True).sum()) if benchmark_daily is not None and not benchmark_daily.empty else 0
+    except Exception:
+        benchmark_hash = 0
+    try:
+        news_hash = int(pd.util.hash_pandas_object(news_features, index=True).sum()) if news_features is not None and not news_features.empty else 0
+    except Exception:
+        news_hash = 0
+    benchmark_fingerprint = f"{benchmark_stamp}|{len(benchmark_daily)}|{benchmark_close:.4f}|{benchmark_hash}" if np.isfinite(benchmark_close) else f"{benchmark_stamp}|{benchmark_hash}"
+    forecast_key = f"{symbol}|{latest_daily_stamp}|{daily_hash}|{intraday_fingerprint}|{market_intraday_fingerprint}|{benchmark_fingerprint}|news:{news_hash}|research-inline-intraday-v5.0|{ml_model.MODEL_VERSION}"
 
     # Automatic, session-cached forecast: run when a stock/data snapshot is first
     # opened, not on every Streamlit rerun. Keep results for previously viewed
@@ -9500,18 +11633,24 @@ def render_research_forecasting(symbol: str) -> None:
             results: dict[str, Any] = {}
             warnings_list: list[str] = []
             with st.spinner("Automatically calculating AI forecasts for this stock…"):
-                if not intraday.empty and len(intraday) >= 350:
+                if not intraday.empty and len(intraday) >= 500:
                     try:
-                        results["Intraday"] = choose_best_forecast(intraday, 12)
+                        results["Intraday"] = ml_model.choose_best_intraday_forecast(
+                            intraday, horizon_bars=12,
+                            benchmark_frame=benchmark_intraday if not benchmark_intraday.empty else None,
+                        )
                     except Exception as exc:
                         warnings_list.append(f"Intraday forecast unavailable: {exc}")
                         results["Intraday"] = None
                 else:
                     results["Intraday"] = None
-                    warnings_list.append("Intraday forecast unavailable: not enough recent 5-minute candles.")
+                    warnings_list.append("Intraday forecast unavailable: provider history must contain at least 14 usable trading sessions and 500 labelled 5-minute candles.")
                 for label, horizon in horizons.items():
                     try:
-                        results[label] = choose_best_forecast(daily, horizon, news_features=news_features)
+                        results[label] = choose_best_forecast(
+                            daily, horizon, news_features=news_features,
+                            benchmark_frame=benchmark_daily if not benchmark_daily.empty else None,
+                        )
                     except Exception as exc:
                         results[label] = None
                         warnings_list.append(f"{label} forecast unavailable: {exc}")
@@ -9532,6 +11671,9 @@ def render_research_forecasting(symbol: str) -> None:
         st.info("AI forecasts will appear automatically when sufficient historical data are available.")
     if saved and saved.get("key") == forecast_key and not saved.get("error") and daily is not None and np.isfinite(entry_price):
         results = saved.get("results", {})
+        results["Intraday"] = remember_last_intraday_forecast(
+            symbol, results.get("Intraday")
+        )
         info = get_company_info(symbol)
         verdicts = {
             label: forecast_verdict(result, band)
@@ -9635,7 +11777,7 @@ def render_research_risk(symbol: str) -> None:
         # when the user selects a shorter historical-statistics lookback.
         risk_history = get_history(symbol, "5y")
         benchmark_history = get_history("^NSEI", "5y")
-        section("Fundamental + market risk score", "15 financial, valuation, market and governance inputs.")
+        section("Fundamental + market risk score", "14 financial, valuation, market and ownership inputs.")
         render_fundamental_risk_assessment(
             symbol,
             risk_history if not risk_history.empty else frame,
@@ -10667,16 +12809,21 @@ if page == "Market Dashboard":
                 # missing sector/industry fields, fill from NSE's official
                 # quote-equity classification endpoint and cache per symbol.
                 nse_classification_map: dict[str, dict[str, str]] = {}
+                nse_symbol_map = {
+                    ticker: resolve_nse_security_for_stock(ticker, info_map.get(ticker, {})).get("symbol", "")
+                    for ticker in heat_symbols
+                }
                 classification_lookup_symbols = [
                     ticker for ticker in heat_symbols
-                    if (not info_map.get(ticker, {}).get("sector")
-                        or not info_map.get(ticker, {}).get("industry"))
-                    and not str(ticker).strip().upper().endswith(".BO")
+                    if nse_symbol_map.get(ticker) and (
+                        _classification_text(info_map.get(ticker, {}).get("sector")) == ""
+                        or _classification_text(info_map.get(ticker, {}).get("industry")) == ""
+                    )
                 ]
                 if classification_lookup_symbols:
                     with ThreadPoolExecutor(max_workers=4) as pool:
                         class_futures = {
-                            pool.submit(get_nse_company_classification, ticker): ticker
+                            pool.submit(get_nse_company_classification, nse_symbol_map[ticker]): ticker
                             for ticker in classification_lookup_symbols
                         }
                         for future in as_completed(class_futures):
@@ -10704,12 +12851,10 @@ if page == "Market Dashboard":
                         custom_start=heat_custom_start,
                         custom_end=heat_custom_end,
                     )
-                    ticker_base = _nse_mcap_symbol(ticker)
-                    # The MCAP bundle is an NSE report. Do not silently map a
-                    # BSE-only watchlist symbol by text coincidence; retain its
-                    # existing fundamentals fallback unless it is an NSE ticker.
-                    is_bse_only_ticker = str(ticker).strip().upper().endswith(".BO")
-                    nse_cap_record = {} if is_bse_only_ticker else nse_market_cap_map.get(ticker_base, {})
+                    ticker_base = nse_symbol_map.get(ticker, "")
+                    # BSE numeric scrip codes are cross-referenced through NSE's
+                    # equity master before looking up NSE daily reports.
+                    nse_cap_record = nse_market_cap_map.get(ticker_base, {}) if ticker_base else {}
                     market_cap, market_cap_source = resolve_heatmap_market_cap(
                         info, latest_price, nse_record=nse_cap_record
                     )
@@ -10721,12 +12866,14 @@ if page == "Market Dashboard":
                     classification = resolve_company_classification(
                         info, nse_classification_map.get(ticker, {})
                     )
-                    nse_pe_record = {} if is_bse_only_ticker else nse_pe_map.get(ticker_base, {})
+                    nse_pe_record = nse_pe_map.get(ticker_base, {}) if ticker_base else {}
                     company_pe, company_pe_source = resolve_company_trailing_pe(
                         info, latest_price, nse_pe_record=nse_pe_record, nse_mcap_record=nse_cap_record
                     )
                     heat_rows.append({
                         "Ticker": ticker.replace(".NS", "").replace(".BO", ""),
+                        "Exchange symbol": str(ticker).strip().upper(),
+                        "NSE symbol": ticker_base,
                         "Company": company_name,
                         "Macro sector": classification["macro_sector"],
                         "Sector": classification["sector"],
@@ -10766,7 +12913,7 @@ if page == "Market Dashboard":
             # the user's session so the individual stock Fundamentals card
             # can show the same peer-group metric when the stock is opened.
             st.session_state["sv_heatmap_industry_pe_lookup"] = {
-                (str(row["Sector"]).strip().casefold(), str(row["Industry"]).strip().casefold()): {
+                (normalize_industry_lookup_key(row["Sector"]), normalize_industry_lookup_key(row["Industry"])): {
                     "pe": safe_num(row["Industry P/E"]),
                     "coverage": int(row["P/E coverage"]),
                     "stocks": int(row["Stocks"]),
@@ -10774,11 +12921,59 @@ if page == "Market Dashboard":
                 for _, row in industry_pe_summary.iterrows()
                 if str(row["Sector"]).strip() and str(row["Industry"]).strip()
             }
+            # Also persist an industry-name-only lookup. Stock detail providers
+            # sometimes label the same industry under a different parent sector;
+            # the exact (sector, industry) lookup can then miss a valid heatmap PE.
+            industry_name_summary = calculate_group_pe_summary(heat_df, ["Industry"], "Industry P/E")
+            st.session_state["sv_heatmap_industry_pe_by_name_lookup"] = {
+                normalize_industry_lookup_key(row["Industry"]): {
+                    "pe": safe_num(row["Industry P/E"]),
+                    "coverage": int(row["P/E coverage"]),
+                    "stocks": int(row["Stocks"]),
+                }
+                for _, row in industry_name_summary.iterrows()
+                if str(row["Industry"]).strip() and str(row["Industry"]).strip().casefold() not in {"unclassified", "nan", "none"}
+            }
+            # Persist the sector roll-up too, so stock detail pages can display
+            # the same sector P/E even after navigation away from the heatmap.
+            st.session_state["sv_heatmap_sector_pe_lookup"] = {
+                normalize_industry_lookup_key(row["Sector"]): {
+                    "pe": safe_num(row["Sector P/E"]),
+                    "coverage": int(row["P/E coverage"]),
+                    "stocks": int(row["Stocks"]),
+                }
+                for _, row in sector_pe_summary.iterrows()
+                if str(row["Sector"]).strip()
+            }
+            # Keep the exact classification used when each peer group was
+            # calculated. Stock detail reuses this mapping to avoid Yahoo/NSE
+            # naming differences breaking the industry-P/E lookup.
+            _heatmap_stock_classification_lookup = {}
+            for _, _classification_row in heat_df.iterrows():
+                _classification_payload = {
+                    "macro_sector": str(_classification_row["Macro sector"]),
+                    "sector": str(_classification_row["Sector"]),
+                    "industry": str(_classification_row["Industry"]),
+                    "basic_industry": str(_classification_row["Basic industry"]),
+                    "source": str(_classification_row["Classification source"]),
+                }
+                for _symbol_key in (
+                    str(_classification_row.get("Exchange symbol") or "").strip().upper(),
+                    str(_classification_row.get("NSE symbol") or "").strip().upper(),
+                    str(_classification_row["Ticker"]).strip().upper(),
+                ):
+                    if _symbol_key:
+                        _heatmap_stock_classification_lookup[_symbol_key] = _classification_payload
+            st.session_state["sv_heatmap_stock_classification_lookup"] = _heatmap_stock_classification_lookup
             heat_df["Sector P/E"] = heat_df["Sector"].map(sector_pe_lookup)
             heat_df["Industry P/E"] = [
                 industry_pe_lookup.get((row["Sector"], row["Industry"]), np.nan)
                 for _, row in heat_df.iterrows()
             ]
+            # Persist the completed peer benchmarks directly by security symbol.
+            # This prevents stock detail from losing a valid heatmap P/E because
+            # a Yahoo/NSE classification label differs by punctuation/spelling.
+            st.session_state["sv_heatmap_stock_peer_pe_lookup"] = build_heatmap_stock_peer_pe_lookup(heat_df)
             expected_total = len(heat_symbols)
             quote_count = int(heat_df["Quote available"].sum())
             return_count = int(heat_df["Return available"].sum())
@@ -11412,36 +13607,186 @@ elif page == "Explore Stocks":
                     st.markdown("".join(profile_html), unsafe_allow_html=True)
                 else:
                     st.markdown("<div style='color:#35a9e8;font-weight:750;margin-bottom:14px'>Fundamentals</div>", unsafe_allow_html=True)
-                    _nse_industry_pe_data = get_nse_company_industry_pe(exchange_symbol)
+                    # Pull the same official NSE daily masters used by the heatmap.
+                    # These functions are cached for six hours, so this does not
+                    # trigger a separate download for every rerun of the stock page.
+                    _stock_nse_crosswalk = resolve_nse_security_for_stock(exchange_symbol, info)
+                    _stock_ticker_base = str(_stock_nse_crosswalk.get("symbol") or "").strip().upper()
+                    _stock_mcap_map, _stock_mcap_date, _stock_mcap_status = get_nse_market_cap_master()
+                    _stock_nse_cap_record = _stock_mcap_map.get(_stock_ticker_base, {}) if _stock_ticker_base else {}
+                    _stock_pe_map, _stock_pe_date, _stock_pe_status = get_nse_company_pe_master()
+                    _stock_nse_pe_record = _stock_pe_map.get(_stock_ticker_base, {}) if _stock_ticker_base else {}
+                    if exchange_symbol.upper().endswith(".BO") and not _stock_ticker_base:
+                        _crosswalk_reason = _stock_nse_crosswalk.get("source", "BSE/NSE cross-reference unavailable")
+                        _stock_mcap_status = f"No verified NSE listing for this BSE security — {_crosswalk_reason}"
+                        _stock_pe_status = f"No verified NSE listing for this BSE security — {_crosswalk_reason}"
+
+                    _nse_lookup_symbol = _stock_ticker_base or (exchange_symbol if exchange_symbol.upper().endswith(".NS") else "")
+                    _nse_industry_pe_data = get_nse_company_industry_pe(_nse_lookup_symbol) if _nse_lookup_symbol else {}
                     _nse_detail_classification = _nse_industry_pe_data.get("classification", {})
                     if not _nse_detail_classification:
-                        _nse_detail_classification = get_nse_company_classification(exchange_symbol)
+                        _nse_detail_classification = get_nse_company_classification(_nse_lookup_symbol) if _nse_lookup_symbol else {}
                     _stock_classification = resolve_company_classification(
                         info,
                         _nse_detail_classification,
                     )
-                    _industry_lookup_key = (
-                        str(_stock_classification.get("sector") or "").strip().casefold(),
-                        str(_stock_classification.get("industry") or "").strip().casefold(),
+                    # If this ticker was part of the last heatmap universe,
+                    # reuse its exact sector/industry labels from that universe.
+                    # This prevents a Yahoo-vs-NSE naming difference (for example,
+                    # a broad Yahoo industry vs NSE basic industry) from hiding
+                    # an already-calculated peer P/E in the stock detail page.
+                    _heatmap_stock_classification_lookup = st.session_state.get(
+                        "sv_heatmap_stock_classification_lookup", {}
                     )
+                    _heatmap_stock_classification = (
+                        _heatmap_stock_classification_lookup.get(exchange_symbol.upper())
+                        or _heatmap_stock_classification_lookup.get(_stock_ticker_base, {})
+                        or _heatmap_stock_classification_lookup.get(_stock_ticker_base + ".NS", {})
+                    )
+                    if _heatmap_stock_classification:
+                        _stock_classification = merge_company_classification_with_heatmap(
+                            _stock_classification, _heatmap_stock_classification
+                        )
+                    _sector_lookup_key = normalize_industry_lookup_key(_stock_classification.get("sector"))
+                    _industry_lookup_key = (
+                        _sector_lookup_key,
+                        normalize_industry_lookup_key(_stock_classification.get("industry")),
+                    )
+                    _heatmap_stock_peer_lookup = st.session_state.get(
+                        "sv_heatmap_stock_peer_pe_lookup", {}
+                    )
+                    _heatmap_stock_peer_entry = (
+                        _heatmap_stock_peer_lookup.get(exchange_symbol.upper())
+                        or _heatmap_stock_peer_lookup.get(_stock_ticker_base.upper())
+                        or _heatmap_stock_peer_lookup.get(f"{_stock_ticker_base.upper()}.NS")
+                        or {}
+                    )
+                    _heatmap_sector_entry = st.session_state.get(
+                        "sv_heatmap_sector_pe_lookup", {}
+                    ).get(_sector_lookup_key, {})
+                    if np.isfinite(safe_num(_heatmap_stock_peer_entry.get("sector_pe"))) and safe_num(_heatmap_stock_peer_entry.get("sector_pe")) > 0:
+                        _heatmap_sector_entry = {
+                            "pe": safe_num(_heatmap_stock_peer_entry.get("sector_pe")),
+                            "source": _heatmap_stock_peer_entry.get("source", "STOCKVISION heatmap peer aggregate · symbol matched"),
+                        }
                     _heatmap_industry_entry = st.session_state.get(
                         "sv_heatmap_industry_pe_lookup", {}
                     ).get(_industry_lookup_key, {})
+                    # Prefer symbol-linked peer valuation; fall back to normalized
+                    # sector+industry and industry-name lookups for non-member stocks.
+                    if np.isfinite(safe_num(_heatmap_stock_peer_entry.get("pe"))) and safe_num(_heatmap_stock_peer_entry.get("pe")) > 0:
+                        _heatmap_industry_entry = _heatmap_stock_peer_entry
+                    elif not (np.isfinite(safe_num(_heatmap_industry_entry.get("pe"))) and safe_num(_heatmap_industry_entry.get("pe")) > 0):
+                        _heatmap_industry_entry = st.session_state.get(
+                            "sv_heatmap_industry_pe_by_name_lookup", {}
+                        ).get(normalize_industry_lookup_key(_stock_classification.get("industry")), {})
                     _industry_pe_value, _industry_pe_label, _industry_pe_source = resolve_stock_industry_pe(
                         info,
                         _nse_industry_pe_data,
                         _heatmap_industry_entry,
                     )
-                    fields=[("Market cap",short_num(info.get("marketCap"))), ("ROE",pct(info.get("returnOnEquity"),False)),
-                            ("P/E ratio",nfmt(info.get("trailingPE"))), ("P/B ratio",nfmt(info.get("priceToBook"))),
-                            (_industry_pe_label,nfmt(_industry_pe_value)), ("Dividend yield",dividend_yield_display(info,header_price))]
-                    for i in range(0,len(fields),2):
-                        a,b=st.columns(2); a.markdown(f"**{fields[i][0]}**\n\n{fields[i][1]}"); b.markdown(f"**{fields[i+1][0]}**\n\n{fields[i+1][1]}")
+                    _sector_pe_value, _sector_pe_source = resolve_stock_sector_pe(
+                        _nse_industry_pe_data,
+                        _heatmap_sector_entry,
+                    )
+                    _company_pe_ttm, _company_pe_ttm_source = resolve_company_trailing_pe(
+                        info,
+                        header_price,
+                        nse_pe_record=_stock_nse_pe_record,
+                        nse_mcap_record=_stock_nse_cap_record,
+                    )
+                    _market_cap_info = dict(info)
+                    if np.isfinite(safe_num(header_price)) and safe_num(header_price) > 0:
+                        _market_cap_info["currentPrice"] = float(header_price)
+                        _market_cap_info["regularMarketPrice"] = float(header_price)
+                    _market_cap_value, _market_cap_source = resolve_heatmap_market_cap(
+                        _market_cap_info,
+                        header_price,
+                        nse_record=_stock_nse_cap_record,
+                    )
+
+                    # Pull annual statements once when provider ratios are missing, then
+                    # derive only ratios supported by reported income/balance-sheet data.
+                    _eps_fy, _eps_fy_source, _eps_ttm, _eps_ttm_source = resolve_stock_eps_values(
+                        info, header_price, _company_pe_ttm
+                    )
+                    _needs_annual_fundamentals = (
+                        not np.isfinite(_eps_fy)
+                        or not np.isfinite(safe_num(info.get("returnOnEquity")))
+                        or not np.isfinite(safe_num(info.get("priceToBook")))
+                        or not np.isfinite(safe_num(info.get("bookValue")))
+                    )
+                    _annual_stock_statements = {"Income statement": pd.DataFrame(), "Balance sheet": pd.DataFrame()}
+                    if _needs_annual_fundamentals:
+                        try:
+                            _annual_stock_statements = get_statements(exchange_symbol, "annual")
+                            _eps_fy, _eps_fy_source, _eps_ttm, _eps_ttm_source = resolve_stock_eps_values(
+                                info,
+                                header_price,
+                                _company_pe_ttm,
+                                _annual_stock_statements.get("Income statement", pd.DataFrame()),
+                            )
+                        except Exception:
+                            pass
+
+                    _statement_metrics = resolve_stock_statement_fundamentals(
+                        info,
+                        header_price,
+                        _market_cap_value,
+                        _stock_nse_cap_record,
+                        _annual_stock_statements.get("Income statement", pd.DataFrame()),
+                        _annual_stock_statements.get("Balance sheet", pd.DataFrame()),
+                    )
+                    _book_value_per_share = _statement_metrics["book_value_per_share"]
+                    _book_value_source = _statement_metrics["book_value_source"]
+                    _pe_ratio_display = safe_num(info.get("trailingPE"))
+                    if not np.isfinite(_pe_ratio_display):
+                        _pe_ratio_display = _company_pe_ttm
+                    fields = [
+                        ("Market cap", short_num(_market_cap_value)),
+                        ("Book value / share", inr(_book_value_per_share)),
+                        ("Sector name", _stock_classification["sector"]),
+                        ("Sector P/E", nfmt(_sector_pe_value)),
+                        (_industry_pe_label, nfmt(_industry_pe_value)),
+                        ("P/E ratio", nfmt(_pe_ratio_display)),
+                        ("P/E TTM", nfmt(_company_pe_ttm)),
+                        ("EPS (FY)", inr(_eps_fy)),
+                        ("EPS TTM", inr(_eps_ttm)),
+                        ("ROE", pct(_statement_metrics["return_on_equity"], False)),
+                        ("P/B ratio", nfmt(_statement_metrics["price_to_book"])),
+                        ("Dividend yield", dividend_yield_display(info, header_price)),
+                        ("Industry", _stock_classification["industry"]),
+                    ]
+                    for i in range(0, len(fields), 2):
+                        left_field = fields[i]
+                        right_field = fields[i + 1] if i + 1 < len(fields) else ("", "")
+                        a, b = st.columns(2)
+                        a.markdown(f"**{left_field[0]}**\n\n{left_field[1]}")
+                        if right_field[0]:
+                            b.markdown(f"**{right_field[0]}**\n\n{right_field[1]}")
                     st.caption(
                         f"Sector: {_stock_classification['sector']} · Industry: {_stock_classification['industry']} · "
-                        f"Classification: {_stock_classification['source']}. "
-                        f"Industry benchmark source: {_industry_pe_source}."
+                        f"Basic industry: {_stock_classification['basic_industry']} · "
+                        f"Classification: {_stock_classification['source']}."
                     )
+                    st.caption(
+                        f"Market cap source: {_market_cap_source}. P/E TTM source: {_company_pe_ttm_source}. "
+                        f"Sector P/E source: {_sector_pe_source}. Industry P/E source: {_industry_pe_source}. "
+                        f"Book value source: {_book_value_source}. "
+                        f"ROE source: {_statement_metrics['return_on_equity_source']}; "
+                        f"P/B source: {_statement_metrics['price_to_book_source']}."
+                    )
+                    st.caption(
+                        f"EPS sources: FY {_eps_fy_source}; TTM {_eps_ttm_source}. "
+                        f"Official reference status: MCAP {_stock_mcap_status}; P/E {_stock_pe_status}."
+                    )
+                    if not (np.isfinite(safe_num(_industry_pe_value)) and safe_num(_industry_pe_value) > 0):
+                        st.info(
+                            f"Industry P/E for {_stock_classification['industry']} is not available from the "
+                            "current peer data. Load an index or watchlist containing this stock in Market Heatmap "
+                            "to calculate its peer-group benchmark. A sector P/E is shown separately and is not "
+                            "substituted for industry P/E."
+                        )
         elif detail_tab == "Chart":
             st.markdown("### Detailed price chart")
             st.caption(f"{company_name} · {exchange_symbol} · historical/provider data may be delayed")
@@ -11645,9 +13990,19 @@ elif page == "Explore Stocks":
             # Research combines the recommendation, forecasting and risk modules inline.
             research_history = get_history(exchange_symbol, "5y")
             if not research_history.empty:
-                research_rec = show_recommendation_panel(research_history, "Our recommendation", exchange_symbol)
-                render_research_risk_card(exchange_symbol)
-                render_recommendation_price_details(research_rec)
+                # Give the 560px recommendation/risk stack enough column width to
+                # avoid spilling underneath the valuation card. Both left and right
+                # shells cap at their column width, and the valuation card starts at
+                # the left edge of the right column with a small consistent gutter.
+                recommendation_col, valuation_col = st.columns([68, 32], gap="small")
+                with recommendation_col:
+                    research_rec = show_recommendation_panel(
+                        research_history, "Our recommendation", exchange_symbol
+                    )
+                    render_research_risk_card(exchange_symbol)
+                    render_recommendation_price_details(research_rec)
+                with valuation_col:
+                    render_fair_entry_price_card(research_rec)
 
                 # A compact downloadable summary report complements the layout's
                 # Summary report link without adding another dashboard/card section.
@@ -11670,6 +14025,8 @@ elif page == "Explore Stocks":
                         f"Potential return: {pct(research_rec.get('expected_return'), signed=False)}",
                         f"Estimated target timeline: {str(research_rec.get('target_timeframe_months')) + ' months' if research_rec.get('target_timeframe_months') else 'No reliable timeframe available'}",
                         f"Estimated target date: {research_rec.get('target_timeframe_date') or 'Not available'}",
+                        f"Fair entry price (12% annual hurdle, within 12 months): {inr(research_rec.get('fair_entry_price')) if np.isfinite(safe_num(research_rec.get('fair_entry_price'))) else 'Not available'}",
+                        f"Fair entry status: {research_rec.get('fair_entry_status', 'Not available')}",
                         "",
                         "This is a rule-based research summary, not a personalized recommendation or order instruction.",
                         "Provider data may be delayed or incomplete. Verify market data before making decisions.",
@@ -11691,7 +14048,16 @@ elif page == "Explore Stocks":
 
             st.markdown("### Company overview")
             st.write(info.get("longBusinessSummary") or "A company description is unavailable from the current provider.")
-            st.caption(f"Sector: {info.get('sector') or '—'} · Industry: {info.get('industry') or '—'} · Exchange: {info.get('exchange') or '—'}")
+            _overview_classification = resolve_company_classification(
+                info, get_nse_company_classification(
+                    str(info.get("_nse_symbol") or exchange_symbol).replace(".NS", "").replace(".BO", "")
+                )
+            )
+            st.caption(
+                f"Sector: {_overview_classification.get('sector') or '—'} · "
+                f"Industry: {_overview_classification.get('industry') or '—'} · "
+                f"Exchange: {info.get('exchange') or '—'}"
+            )
 
         elif detail_tab == "Technicals":
             # Screenshot-based compact technical intelligence dashboard.
@@ -12276,6 +14642,14 @@ elif page == "AI Forecasting":
     symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
     daily = fetch_or_warn(symbol, "10y") if symbol else None
     intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
+    try:
+        benchmark_intraday = get_history("^NSEI", "1mo", "5m") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_intraday = pd.DataFrame()
+    try:
+        benchmark_daily = get_history("^NSEI", "10y") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_daily = pd.DataFrame()
     entry_zone = suggested_entry_range(daily) if daily is not None else {"spot": np.nan, "entry": np.nan, "low": np.nan, "high": np.nan}
     entry_price = safe_num(entry_zone.get("entry"))
     spot = safe_num(entry_zone.get("spot"))
@@ -12284,8 +14658,30 @@ elif page == "AI Forecasting":
     latest_forecast_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
     latest_intraday_stamp = str(pd.Timestamp(intraday.index[-1]).isoformat()) if intraday is not None and not intraday.empty else "no-intraday-data"
     latest_intraday_close = safe_num(intraday["Close"].iloc[-1]) if intraday is not None and not intraday.empty else np.nan
-    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{len(intraday)}"
-    forecast_key = f"{symbol}|{latest_forecast_stamp}|{intraday_fingerprint}|news-aware-v4.27|{ml_model.MODEL_VERSION}"
+    try:
+        intraday_hash = int(pd.util.hash_pandas_object(intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in intraday]], index=True).sum()) if intraday is not None and not intraday.empty else 0
+    except Exception:
+        intraday_hash = 0
+    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}|{intraday_hash}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{intraday_hash}"
+    latest_market_intraday_stamp = str(pd.Timestamp(benchmark_intraday.index[-1]).isoformat()) if benchmark_intraday is not None and not benchmark_intraday.empty else "no-market-intraday"
+    latest_market_intraday_close = safe_num(benchmark_intraday["Close"].iloc[-1]) if benchmark_intraday is not None and not benchmark_intraday.empty else np.nan
+    try:
+        market_intraday_hash = int(pd.util.hash_pandas_object(benchmark_intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in benchmark_intraday]], index=True).sum()) if benchmark_intraday is not None and not benchmark_intraday.empty else 0
+    except Exception:
+        market_intraday_hash = 0
+    market_intraday_fingerprint = f"{latest_market_intraday_stamp}|{len(benchmark_intraday)}|{latest_market_intraday_close:.5f}|{market_intraday_hash}" if np.isfinite(latest_market_intraday_close) else f"{latest_market_intraday_stamp}|{market_intraday_hash}"
+    benchmark_stamp = str(pd.Timestamp(benchmark_daily.index[-1]).date()) if benchmark_daily is not None and not benchmark_daily.empty else "no-market-benchmark"
+    benchmark_close = safe_num(benchmark_daily["Close"].iloc[-1]) if benchmark_daily is not None and not benchmark_daily.empty else np.nan
+    try:
+        daily_hash = int(pd.util.hash_pandas_object(daily[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in daily]], index=True).sum()) if daily is not None and not daily.empty else 0
+    except Exception:
+        daily_hash = 0
+    try:
+        benchmark_hash = int(pd.util.hash_pandas_object(benchmark_daily[["Close"]], index=True).sum()) if benchmark_daily is not None and not benchmark_daily.empty else 0
+    except Exception:
+        benchmark_hash = 0
+    benchmark_fingerprint = f"{benchmark_stamp}|{len(benchmark_daily)}|{benchmark_close:.4f}|{benchmark_hash}" if np.isfinite(benchmark_close) else f"{benchmark_stamp}|{benchmark_hash}"
+    forecast_key = f"{symbol}|{latest_forecast_stamp}|{daily_hash}|{intraday_fingerprint}|{market_intraday_fingerprint}|{benchmark_fingerprint}|news-aware-v4.28|{ml_model.MODEL_VERSION}"
     if daily is not None and st.button("Run complete AI forecast", type="primary", key="run_complete_forecast_v42"):
         try:
             results: dict[str, Any] = {}
@@ -12304,16 +14700,22 @@ elif page == "AI Forecasting":
                 archived_polls = load_forecast_news_polls(symbol)
                 news_features = build_news_feature_frame(daily.index, archived_news, archived_polls)
                 news_summary = summarize_recent_news(archived_news)
-                if not intraday.empty and len(intraday) >= 350:
+                if not intraday.empty and len(intraday) >= 500:
                     try:
-                        results["Intraday"] = choose_best_forecast(intraday, 12)
+                        results["Intraday"] = ml_model.choose_best_intraday_forecast(
+                            intraday, horizon_bars=12,
+                            benchmark_frame=benchmark_intraday if not benchmark_intraday.empty else None,
+                        )
                     except Exception as exc:
                         warnings_list.append(f"Intraday: {exc}")
                         results["Intraday"] = None
                 else:
                     results["Intraday"] = None
                 for label, horizon in horizons.items():
-                    results[label] = choose_best_forecast(daily, horizon, news_features=news_features)
+                    results[label] = choose_best_forecast(
+                        daily, horizon, news_features=news_features,
+                        benchmark_frame=benchmark_daily if not benchmark_daily.empty else None,
+                    )
             st.session_state["sv_ai_forecast_v42"] = {
                 "key": forecast_key, "results": results, "warnings": warnings_list,
                 "news_summary": news_summary, "news_refresh_note": news_refresh_note,
@@ -12326,6 +14728,9 @@ elif page == "AI Forecasting":
     saved = st.session_state.get("sv_ai_forecast_v42")
     if saved and saved.get("key") == forecast_key and daily is not None and np.isfinite(entry_price):
         results = saved["results"]
+        results["Intraday"] = remember_last_intraday_forecast(
+            symbol, results.get("Intraday")
+        )
         info = get_company_info(symbol)
         verdicts = {
             label: forecast_verdict(result, band)
@@ -12409,7 +14814,7 @@ elif page == "Risk Analysis":
         benchmark = get_history(INDEXES[benchmark_name], period)
         risk_history = get_history(symbol, "5y")
         benchmark_risk_history = get_history(INDEXES[benchmark_name], "5y")
-        section("Fundamental + market risk score", "15 parameters · higher scores indicate higher risk.")
+        section("Fundamental + market risk score", "14 parameters · higher scores indicate higher risk.")
         render_fundamental_risk_assessment(
             symbol,
             risk_history if not risk_history.empty else frame,
