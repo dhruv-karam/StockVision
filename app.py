@@ -513,8 +513,16 @@ CURRENT_USER_EMAIL = _auth_claim(_authenticated_user, "email")
 CURRENT_USER_NAME = _auth_claim(_authenticated_user, "name") or CURRENT_USER_EMAIL.split("@")[0]
 CURRENT_USER_PICTURE = _auth_claim(_authenticated_user, "picture")
 
-APP_VERSION = "4.44.3"
+APP_VERSION = "4.45.0"
 APP_TAGLINE = "Indian equity research · Quantitative analysis · Market intelligence"
+MODEL_VERSION = getattr(ml_model, "MODEL_VERSION", "unavailable")
+EXPECTED_MODEL_VERSION = "1.5.0"
+if MODEL_VERSION != EXPECTED_MODEL_VERSION:
+    st.warning(
+        f"Forecast engine module mismatch: STOCKVISION expects ml_model.py v{EXPECTED_MODEL_VERSION}, "
+        f"but v{MODEL_VERSION} is loaded. Replace app.py and ml_model.py together, then redeploy."
+    )
+
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
 EXPECTED_RISK_MODEL_VERSION = "1.3.0"
 if RISK_MODEL_VERSION != EXPECTED_RISK_MODEL_VERSION:
@@ -7939,17 +7947,37 @@ def render_intraday_forecast_panel(
         st.info("Intraday forecast unavailable: insufficient recent price history.")
         return
 
-    zone = suggested_entry_range(frame)
-    entry = safe_num(zone.get("entry"))
-    spot = safe_num(zone.get("spot"))
+    # A one-hour intraday forecast is only actionable on fresh, same-session candles.
+    latest_stamp = pd.Timestamp(frame.index[-1])
+    if latest_stamp.tzinfo is not None:
+        latest_stamp = latest_stamp.tz_convert("Asia/Kolkata").tz_localize(None)
+    now_ist = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None)
+    market_open = now_ist.time() >= pd.Timestamp("09:15").time() and now_ist.time() < pd.Timestamp("15:30").time()
+    if latest_stamp.date() != now_ist.date():
+        st.info(f"Intraday signal paused · latest 5-minute candle is from {latest_stamp:%d %b %Y}. Waiting for today's session data.")
+        return
+    if not market_open:
+        st.info("Intraday signal paused · NSE cash market is currently closed. No live intraday trade signal is issued outside the session.")
+        return
+    candle_age_minutes = max(0.0, (now_ist - latest_stamp).total_seconds() / 60.0)
+    if candle_age_minutes > 20:
+        st.info(f"Intraday signal paused · latest 5-minute candle is {candle_age_minutes:.0f} minutes old. Refresh when live candles resume.")
+        return
+    if not forecast_result.get("intraday_window_available", False):
+        st.info("Intraday signal paused · fewer than 12 regular-session candles remain for a full forecast horizon.")
+        return
+
+    spot = safe_num(frame["Close"].iloc[-1])
+    # Compare the forecast with the current bar close, not the daily-style pullback entry zone.
+    entry = spot
     estimate = safe_num(forecast_result.get("estimate"))
-    try:
-        atr = safe_num(add_indicators(frame).ATR.iloc[-1])
-    except Exception:
-        atr = np.nan
+    atr = safe_num(forecast_result.get("atr"))
+    if not np.isfinite(atr) or atr <= 0:
+        st.info("Intraday forecast unavailable · current-session ATR is not yet established.")
+        return
 
     decision = ml_model.intraday_signal_decision(
-        forecast_result, verdict, entry, atr, neutral_band=0.0015, atr_multiple=1.5
+        forecast_result, verdict, entry, atr, neutral_band=0.0015, atr_multiple=1.25
     )
     if decision.get("action") == "UNAVAILABLE":
         st.info("Intraday forecast unavailable: " + str(decision.get("reason", "Required data is missing.")))
@@ -7991,15 +8019,21 @@ def render_intraday_forecast_panel(
         f"<div class='sv-trade-level-value'>{value}</div></div>"
         for label, value, kind in levels
     )
-    latest = f"Latest {inr(spot)} · ~1-hour horizon"
+    horizon_label = str(forecast_result.get("forecast_horizon_label") or "intraday horizon")
+    latest = f"Latest {inr(spot)} · {horizon_label}"
     if action in {"BULLISH WATCH", "BEARISH WATCH"}:
-        note = latest + " · Directional watch only; independent holdout validation failed, so no targets are issued."
+        note = latest + " · Directional watch only; the independent validation gates were not both passed, so no targets are issued."
     elif action == "NO TRADE":
         note = latest + " · No execution setup. " + str(decision.get("reason", ""))
     else:
         note = latest + f" · Validated signal; ATR-based levels. Model estimate {inr(estimate)}."
 
     validation_detail = str(decision.get("validation_detail") or "Validation details unavailable.")
+    validation_detail += f" · {forecast_result.get('holdout_sessions', 0)} holdout sessions"
+    if forecast_result.get("benchmark_features_used"):
+        validation_detail += " · NIFTY-aligned"
+    else:
+        validation_detail += " · stock-only fallback"
     st.markdown(
         f"<div class='sv-intraday-panel-shell'>"
         f"<div class='sv-trade-signal {tone}' style='--sv-trade-accent:{accent}'>"
@@ -8068,9 +8102,12 @@ def choose_best_forecast(
     frame: pd.DataFrame,
     horizon: int,
     news_features: pd.DataFrame | None = None,
+    benchmark_frame: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Compatibility delegate to the separate ML module."""
-    return ml_model.choose_best_forecast(frame, horizon, news_features)
+    return ml_model.choose_best_forecast(
+        frame, horizon, news_features, benchmark_frame=benchmark_frame
+    )
 
 
 def estimate_long_term_scenarios(info: dict[str, Any], spot: float, history: pd.DataFrame) -> tuple[dict[int, dict[str, float]], list[str]]:
@@ -8204,9 +8241,15 @@ def select_best_recommendation_forecast(
             )
         except Exception:
             news_features = None
+    benchmark_frame = pd.DataFrame()
+    try:
+        benchmark_frame = get_history("^NSEI", "10y")
+    except Exception:
+        benchmark_frame = pd.DataFrame()
     cache = st.session_state.setdefault("sv_recommendation_forecast_cache", {})
     return ml_model.select_best_recommendation_forecast(
         frame, symbol=symbol, news_features=news_features, cache=cache,
+        benchmark_frame=benchmark_frame if not benchmark_frame.empty else None,
     )
 
 
@@ -11439,6 +11482,14 @@ def render_research_forecasting(symbol: str) -> None:
     st.markdown("### AI Forecasting")
     daily = fetch_or_warn(symbol, "10y") if symbol else None
     intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
+    try:
+        benchmark_intraday = get_history("^NSEI", "1mo", "5m") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_intraday = pd.DataFrame()
+    try:
+        benchmark_daily = get_history("^NSEI", "10y") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_daily = pd.DataFrame()
     entry_zone = suggested_entry_range(daily) if daily is not None else {"spot": np.nan, "entry": np.nan, "low": np.nan, "high": np.nan}
     entry_price = safe_num(entry_zone.get("entry"))
     spot = safe_num(entry_zone.get("spot"))
@@ -11457,8 +11508,34 @@ def render_research_forecasting(symbol: str) -> None:
     latest_daily_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
     latest_intraday_stamp = str(pd.Timestamp(intraday.index[-1]).isoformat()) if intraday is not None and not intraday.empty else "no-intraday-data"
     latest_intraday_close = safe_num(intraday["Close"].iloc[-1]) if intraday is not None and not intraday.empty else np.nan
-    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{len(intraday)}"
-    forecast_key = f"{symbol}|{latest_daily_stamp}|{intraday_fingerprint}|research-inline-news-v4.27|{ml_model.MODEL_VERSION}"
+    try:
+        intraday_hash = int(pd.util.hash_pandas_object(intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in intraday]], index=True).sum()) if intraday is not None and not intraday.empty else 0
+    except Exception:
+        intraday_hash = 0
+    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}|{intraday_hash}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{intraday_hash}"
+    latest_market_intraday_stamp = str(pd.Timestamp(benchmark_intraday.index[-1]).isoformat()) if benchmark_intraday is not None and not benchmark_intraday.empty else "no-market-intraday"
+    latest_market_intraday_close = safe_num(benchmark_intraday["Close"].iloc[-1]) if benchmark_intraday is not None and not benchmark_intraday.empty else np.nan
+    try:
+        market_intraday_hash = int(pd.util.hash_pandas_object(benchmark_intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in benchmark_intraday]], index=True).sum()) if benchmark_intraday is not None and not benchmark_intraday.empty else 0
+    except Exception:
+        market_intraday_hash = 0
+    market_intraday_fingerprint = f"{latest_market_intraday_stamp}|{len(benchmark_intraday)}|{latest_market_intraday_close:.5f}|{market_intraday_hash}" if np.isfinite(latest_market_intraday_close) else f"{latest_market_intraday_stamp}|{market_intraday_hash}"
+    benchmark_stamp = str(pd.Timestamp(benchmark_daily.index[-1]).date()) if benchmark_daily is not None and not benchmark_daily.empty else "no-market-benchmark"
+    benchmark_close = safe_num(benchmark_daily["Close"].iloc[-1]) if benchmark_daily is not None and not benchmark_daily.empty else np.nan
+    try:
+        daily_hash = int(pd.util.hash_pandas_object(daily[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in daily]], index=True).sum()) if daily is not None and not daily.empty else 0
+    except Exception:
+        daily_hash = 0
+    try:
+        benchmark_hash = int(pd.util.hash_pandas_object(benchmark_daily[["Close"]], index=True).sum()) if benchmark_daily is not None and not benchmark_daily.empty else 0
+    except Exception:
+        benchmark_hash = 0
+    try:
+        news_hash = int(pd.util.hash_pandas_object(news_features, index=True).sum()) if news_features is not None and not news_features.empty else 0
+    except Exception:
+        news_hash = 0
+    benchmark_fingerprint = f"{benchmark_stamp}|{len(benchmark_daily)}|{benchmark_close:.4f}|{benchmark_hash}" if np.isfinite(benchmark_close) else f"{benchmark_stamp}|{benchmark_hash}"
+    forecast_key = f"{symbol}|{latest_daily_stamp}|{daily_hash}|{intraday_fingerprint}|{market_intraday_fingerprint}|{benchmark_fingerprint}|news:{news_hash}|research-inline-intraday-v5.0|{ml_model.MODEL_VERSION}"
 
     # Automatic, session-cached forecast: run when a stock/data snapshot is first
     # opened, not on every Streamlit rerun. Keep results for previously viewed
@@ -11470,18 +11547,24 @@ def render_research_forecasting(symbol: str) -> None:
             results: dict[str, Any] = {}
             warnings_list: list[str] = []
             with st.spinner("Automatically calculating AI forecasts for this stock…"):
-                if not intraday.empty and len(intraday) >= 350:
+                if not intraday.empty and len(intraday) >= 500:
                     try:
-                        results["Intraday"] = choose_best_forecast(intraday, 12)
+                        results["Intraday"] = ml_model.choose_best_intraday_forecast(
+                            intraday, horizon_bars=12,
+                            benchmark_frame=benchmark_intraday if not benchmark_intraday.empty else None,
+                        )
                     except Exception as exc:
                         warnings_list.append(f"Intraday forecast unavailable: {exc}")
                         results["Intraday"] = None
                 else:
                     results["Intraday"] = None
-                    warnings_list.append("Intraday forecast unavailable: not enough recent 5-minute candles.")
+                    warnings_list.append("Intraday forecast unavailable: provider history must contain at least 14 usable trading sessions and 500 labelled 5-minute candles.")
                 for label, horizon in horizons.items():
                     try:
-                        results[label] = choose_best_forecast(daily, horizon, news_features=news_features)
+                        results[label] = choose_best_forecast(
+                            daily, horizon, news_features=news_features,
+                            benchmark_frame=benchmark_daily if not benchmark_daily.empty else None,
+                        )
                     except Exception as exc:
                         results[label] = None
                         warnings_list.append(f"{label} forecast unavailable: {exc}")
@@ -14470,6 +14553,14 @@ elif page == "AI Forecasting":
     symbol = symbol_input("forecast_symbol", DEFAULT_SYMBOL)
     daily = fetch_or_warn(symbol, "10y") if symbol else None
     intraday = get_history(symbol, "1mo", "5m") if symbol else pd.DataFrame()
+    try:
+        benchmark_intraday = get_history("^NSEI", "1mo", "5m") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_intraday = pd.DataFrame()
+    try:
+        benchmark_daily = get_history("^NSEI", "10y") if symbol else pd.DataFrame()
+    except Exception:
+        benchmark_daily = pd.DataFrame()
     entry_zone = suggested_entry_range(daily) if daily is not None else {"spot": np.nan, "entry": np.nan, "low": np.nan, "high": np.nan}
     entry_price = safe_num(entry_zone.get("entry"))
     spot = safe_num(entry_zone.get("spot"))
@@ -14478,8 +14569,30 @@ elif page == "AI Forecasting":
     latest_forecast_stamp = str(pd.Timestamp(daily.index[-1]).date()) if daily is not None and not daily.empty else "no-daily-data"
     latest_intraday_stamp = str(pd.Timestamp(intraday.index[-1]).isoformat()) if intraday is not None and not intraday.empty else "no-intraday-data"
     latest_intraday_close = safe_num(intraday["Close"].iloc[-1]) if intraday is not None and not intraday.empty else np.nan
-    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{len(intraday)}"
-    forecast_key = f"{symbol}|{latest_forecast_stamp}|{intraday_fingerprint}|news-aware-v4.27|{ml_model.MODEL_VERSION}"
+    try:
+        intraday_hash = int(pd.util.hash_pandas_object(intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in intraday]], index=True).sum()) if intraday is not None and not intraday.empty else 0
+    except Exception:
+        intraday_hash = 0
+    intraday_fingerprint = f"{latest_intraday_stamp}|{len(intraday)}|{latest_intraday_close:.5f}|{intraday_hash}" if np.isfinite(latest_intraday_close) else f"{latest_intraday_stamp}|{intraday_hash}"
+    latest_market_intraday_stamp = str(pd.Timestamp(benchmark_intraday.index[-1]).isoformat()) if benchmark_intraday is not None and not benchmark_intraday.empty else "no-market-intraday"
+    latest_market_intraday_close = safe_num(benchmark_intraday["Close"].iloc[-1]) if benchmark_intraday is not None and not benchmark_intraday.empty else np.nan
+    try:
+        market_intraday_hash = int(pd.util.hash_pandas_object(benchmark_intraday[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in benchmark_intraday]], index=True).sum()) if benchmark_intraday is not None and not benchmark_intraday.empty else 0
+    except Exception:
+        market_intraday_hash = 0
+    market_intraday_fingerprint = f"{latest_market_intraday_stamp}|{len(benchmark_intraday)}|{latest_market_intraday_close:.5f}|{market_intraday_hash}" if np.isfinite(latest_market_intraday_close) else f"{latest_market_intraday_stamp}|{market_intraday_hash}"
+    benchmark_stamp = str(pd.Timestamp(benchmark_daily.index[-1]).date()) if benchmark_daily is not None and not benchmark_daily.empty else "no-market-benchmark"
+    benchmark_close = safe_num(benchmark_daily["Close"].iloc[-1]) if benchmark_daily is not None and not benchmark_daily.empty else np.nan
+    try:
+        daily_hash = int(pd.util.hash_pandas_object(daily[[c for c in ("Open", "High", "Low", "Close", "Volume") if c in daily]], index=True).sum()) if daily is not None and not daily.empty else 0
+    except Exception:
+        daily_hash = 0
+    try:
+        benchmark_hash = int(pd.util.hash_pandas_object(benchmark_daily[["Close"]], index=True).sum()) if benchmark_daily is not None and not benchmark_daily.empty else 0
+    except Exception:
+        benchmark_hash = 0
+    benchmark_fingerprint = f"{benchmark_stamp}|{len(benchmark_daily)}|{benchmark_close:.4f}|{benchmark_hash}" if np.isfinite(benchmark_close) else f"{benchmark_stamp}|{benchmark_hash}"
+    forecast_key = f"{symbol}|{latest_forecast_stamp}|{daily_hash}|{intraday_fingerprint}|{market_intraday_fingerprint}|{benchmark_fingerprint}|news-aware-v4.28|{ml_model.MODEL_VERSION}"
     if daily is not None and st.button("Run complete AI forecast", type="primary", key="run_complete_forecast_v42"):
         try:
             results: dict[str, Any] = {}
@@ -14498,16 +14611,22 @@ elif page == "AI Forecasting":
                 archived_polls = load_forecast_news_polls(symbol)
                 news_features = build_news_feature_frame(daily.index, archived_news, archived_polls)
                 news_summary = summarize_recent_news(archived_news)
-                if not intraday.empty and len(intraday) >= 350:
+                if not intraday.empty and len(intraday) >= 500:
                     try:
-                        results["Intraday"] = choose_best_forecast(intraday, 12)
+                        results["Intraday"] = ml_model.choose_best_intraday_forecast(
+                            intraday, horizon_bars=12,
+                            benchmark_frame=benchmark_intraday if not benchmark_intraday.empty else None,
+                        )
                     except Exception as exc:
                         warnings_list.append(f"Intraday: {exc}")
                         results["Intraday"] = None
                 else:
                     results["Intraday"] = None
                 for label, horizon in horizons.items():
-                    results[label] = choose_best_forecast(daily, horizon, news_features=news_features)
+                    results[label] = choose_best_forecast(
+                        daily, horizon, news_features=news_features,
+                        benchmark_frame=benchmark_daily if not benchmark_daily.empty else None,
+                    )
             st.session_state["sv_ai_forecast_v42"] = {
                 "key": forecast_key, "results": results, "warnings": warnings_list,
                 "news_summary": news_summary, "news_refresh_note": news_refresh_note,
