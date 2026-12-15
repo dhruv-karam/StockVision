@@ -20,7 +20,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.5.0"
+MODEL_VERSION = "1.5.1"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -1294,23 +1294,41 @@ def choose_best_intraday_forecast(
     else:
         residual_low, residual_high = np.nan, np.nan
 
-    # Refit after evaluation using only labels already observable at the latest bar.
-    current_model = _build_intraday_model(selected_name)
-    current_model.fit(clean[features], clean["target"])
-    latest_rows = data.dropna(subset=features)
+    # Forecast from the most recent candle that still has a full same-session
+    # horizon. A 15:25 candle cannot support a next-60-minute same-session
+    # forecast, so use the latest eligible point (normally 14:25 for 5m bars).
+    # This is also the correct snapshot to display after the cash market closes.
+    latest_rows = data.dropna(subset=features).copy()
     if latest_rows.empty:
-        raise ValueError("The latest intraday candle does not contain a complete feature set.")
-    latest = latest_rows.iloc[-1]
-    latest_features = latest_rows[features].iloc[[-1]]
+        raise ValueError("No recent intraday candle contains a complete feature set.")
+    # NSE cash session runs 09:15–15:30; the final 5-minute bar starts at 15:25.
+    last_session_slot = int(math.floor((375 - interval) / interval))
+    last_forecastable_slot = max(-1, last_session_slot - int(horizon_bars))
+    forecast_candidates = latest_rows.loc[latest_rows["_slot"] <= last_forecastable_slot]
+    if forecast_candidates.empty:
+        raise ValueError(
+            f"No available candle leaves a complete {interval * horizon_bars}-minute "
+            "forecast window within the trading session."
+        )
+    latest = forecast_candidates.iloc[-1]
+    latest_features = forecast_candidates[features].iloc[[-1]]
+    forecast_session = latest["_session"]
+
+    # Train the current snapshot only on sessions before its forecast session.
+    # This prevents later candles from the same session entering the training
+    # labels for a forecast that is timestamped earlier in that session.
+    current_train = clean.loc[clean["_session"] < forecast_session]
+    if current_train["_session"].nunique() < 6 or len(current_train) < 250:
+        raise ValueError("Not enough earlier-session labels to build an unbiased available forecast.")
+    current_model = _build_intraday_model(selected_name)
+    current_model.fit(current_train[features], current_train["target"])
     estimated_return = float(current_model.predict(latest_features)[0])
     spot = float(latest["Close"])
     atr = safe_num(latest.get("_atr_14"))
     last_slot = int(latest.get("_slot", -1))
-    # NSE cash session runs 09:15–15:30; the final 5-minute bar starts at 15:25.
-    last_session_slot = int(math.floor((375 - interval) / interval))
-    last_forecastable_slot = max(-1, last_session_slot - int(horizon_bars))
-    can_complete_horizon = bool(last_slot <= last_forecastable_slot)
     latest_stamp = pd.Timestamp(latest["_original_timestamp"])
+    latest_available_stamp = pd.Timestamp(data["_original_timestamp"].iloc[-1])
+    can_complete_horizon = True  # forecast_candidates is restricted to eligible slots
     holdout_index = final_test.index
 
     return {
@@ -1349,7 +1367,13 @@ def choose_best_intraday_forecast(
         "forecast_horizon_minutes": int(interval * horizon_bars),
         "forecast_horizon_label": f"~{interval * horizon_bars}-minute horizon",
         "latest_bar_timestamp": latest_stamp.isoformat(),
+        "forecast_origin_timestamp": latest_stamp.isoformat(),
+        "latest_available_bar_timestamp": latest_available_stamp.isoformat(),
+        "forecast_session": str(pd.Timestamp(forecast_session).date()),
+        "forecast_training_end_session": str(pd.Timestamp(current_train["_session"].max()).date()),
+        "current_training_sessions": int(current_train["_session"].nunique()),
         "latest_session_slot": int(last_slot),
+        "latest_available_session_slot": int(data["_slot"].iloc[-1]),
         "last_forecastable_slot": int(last_forecastable_slot),
         "intraday_window_available": can_complete_horizon,
         "atr": float(atr) if np.isfinite(atr) else np.nan,
