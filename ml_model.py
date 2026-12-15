@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import math
 import json
+import copy
+import hashlib
 from html import escape as html_escape
 from typing import Any, Mapping
 
@@ -20,7 +22,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-MODEL_VERSION = "1.5.1"
+MODEL_VERSION = "1.6.0"
 RECOMMENDATION_MIN_MONTHS = 3
 RECOMMENDATION_MAX_MONTHS = 12
 FORECAST_NEWS_FEATURES = [
@@ -120,6 +122,29 @@ def build_features(frame: pd.DataFrame) -> pd.DataFrame:
     for window in [5, 20, 60]:
         data[f"volatility_{window}"] = returns.rolling(window, min_periods=window).std()
 
+    # Regime and downside-risk features. These are strictly trailing windows:
+    # every value at t uses observations at or before t.
+    downside_returns = returns.clip(upper=0.0)
+    for window in (20, 60):
+        data[f"downside_volatility_{window}"] = np.sqrt(
+            downside_returns.pow(2).rolling(window, min_periods=window).mean()
+        )
+    data["volatility_ratio_5_20"] = (
+        data["volatility_5"] / data["volatility_20"].replace(0, np.nan)
+    )
+    data["volatility_ratio_20_60"] = (
+        data["volatility_20"] / data["volatility_60"].replace(0, np.nan)
+    )
+    data["return_skew_20"] = returns.rolling(20, min_periods=20).skew()
+    data["return_skew_60"] = returns.rolling(60, min_periods=60).skew()
+
+    # Kaufman-style trend efficiency: values nearer one indicate a cleaner
+    # directional move; values nearer zero indicate a choppy path.
+    for window in (20, 60):
+        net_move = close.diff(window).abs()
+        path_length = close.diff().abs().rolling(window, min_periods=window).sum()
+        data[f"trend_efficiency_{window}"] = net_move / path_length.replace(0, np.nan)
+
     for window in [20, 50, 100, 200]:
         average = close.rolling(window, min_periods=window).mean()
         data[f"sma{window}_gap"] = close / average - 1
@@ -129,6 +154,12 @@ def build_features(frame: pd.DataFrame) -> pd.DataFrame:
     data["volume_change"] = volume.pct_change().replace([np.inf, -np.inf], np.nan)
     data["volume_ratio_20"] = volume / data.VolumeSMA20.replace(0, np.nan) - 1
     data["volume_volatility_20"] = data["volume_change"].rolling(20, min_periods=20).std()
+    dollar_volume = close * volume
+    dollar_volume_mean = dollar_volume.rolling(20, min_periods=20).mean()
+    dollar_volume_std = dollar_volume.rolling(20, min_periods=20).std()
+    data["dollar_volume_zscore_20"] = (
+        (dollar_volume - dollar_volume_mean) / dollar_volume_std.replace(0, np.nan)
+    )
 
     previous_close = close.shift(1)
     data["overnight_gap"] = open_price / previous_close.replace(0, np.nan) - 1
@@ -147,12 +178,32 @@ PRICE_FEATURES = [
     "ret_1", "ret_2", "ret_3", "ret_5", "ret_10", "ret_20",
     "ret_60", "ret_120", "ret_252",
     "volatility_5", "volatility_20", "volatility_60",
+    "downside_volatility_20", "downside_volatility_60",
+    "volatility_ratio_5_20", "volatility_ratio_20_60",
+    "return_skew_20", "return_skew_60",
+    "trend_efficiency_20", "trend_efficiency_60",
     "sma20_gap", "sma50_gap", "sma100_gap", "sma200_gap",
     "drawdown_63", "drawdown_252",
     "volume_change", "volume_ratio_20", "volume_volatility_20",
+    "dollar_volume_zscore_20",
     "overnight_gap", "intraday_return", "close_location", "range_pct",
     "rsi_scaled", "macd_scaled", "atr_scaled",
 ]
+
+
+def _directional_baseline_accuracy(actual: Any) -> float:
+    """Accuracy of the strongest constant-direction baseline on the sample.
+
+    The classes are down / flat / up, matching the exact-sign directional
+    metric used by this module. This prevents a model from passing merely
+    because the test period itself was predominantly bullish or bearish.
+    """
+    values = np.asarray(actual, dtype=float).reshape(-1)
+    values = values[np.isfinite(values)]
+    if not len(values):
+        return np.nan
+    _, counts = np.unique(np.sign(values), return_counts=True)
+    return float(np.max(counts) / len(values))
 
 BENCHMARK_FEATURES = [
     "market_ret_5", "market_ret_20", "market_ret_60",
@@ -220,6 +271,34 @@ def _add_benchmark_features(
 
 
 
+def _canonicalise_daily_ohlcv(frame: pd.DataFrame | None) -> pd.DataFrame:
+    """Return one clean, unique, chronological daily OHLCV frame.
+
+    Positional purging and selection-period metadata both rely on this exact
+    row order, so all daily entry points share the same normalisation.
+    """
+    if frame is None or not isinstance(frame, pd.DataFrame) or frame.empty:
+        raise ValueError("No market observations are available.")
+    required = ["Open", "High", "Low", "Close", "Volume"]
+    missing = [column for column in required if column not in frame.columns]
+    if missing:
+        raise ValueError("Market history is missing required columns: " + ", ".join(missing))
+    source = frame.copy()
+    try:
+        source.index = pd.DatetimeIndex(pd.to_datetime(source.index, errors="coerce"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Market history index must contain sortable date/time values.") from exc
+    source = source.loc[~pd.isna(source.index)].sort_index()
+    source = source.loc[~source.index.duplicated(keep="last")].copy()
+    for column in required:
+        source[column] = pd.to_numeric(source[column], errors="coerce")
+    source = source.dropna(subset=required)
+    source = source.loc[(source["Close"] > 0) & (source["Open"] > 0)].copy()
+    if source.empty:
+        raise ValueError("No valid OHLCV observations are available.")
+    return source
+
+
 def _prepare_forecast_data(
     frame: pd.DataFrame,
     horizon: int,
@@ -228,22 +307,7 @@ def _prepare_forecast_data(
     benchmark_frame: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, list[str], pd.DataFrame]:
     """Prepare causal features and forward labels while retaining original bar positions."""
-    if frame is None or frame.empty:
-        raise ValueError("No market observations are available.")
-    required = ["Open", "High", "Low", "Close", "Volume"]
-    missing = [column for column in required if column not in frame.columns]
-    if missing:
-        raise ValueError("Market history is missing required columns: " + ", ".join(missing))
-
-    source = frame.copy()
-    source = source.sort_index()
-    source = source.loc[~source.index.duplicated(keep="last")].copy()
-    for column in required:
-        source[column] = pd.to_numeric(source[column], errors="coerce")
-    source = source.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
-    source = source.loc[(source["Close"] > 0) & (source["Open"] > 0)]
-    if source.empty:
-        raise ValueError("No valid OHLCV observations are available.")
+    source = _canonicalise_daily_ohlcv(frame)
 
     data = build_features(source)
     if data.empty:
@@ -308,9 +372,10 @@ def _build_forecast_model(model_name: str):
         max_leaf_nodes=12,
         min_samples_leaf=30,
         l2_regularization=4.0,
-        early_stopping=True,
-        validation_fraction=0.15,
-        n_iter_no_change=20,
+        # sklearn's internal early-stopping split is random, not chronological.
+        # Keep the fixed iteration budget and let the outer walk-forward folds
+        # provide the time-aware validation instead.
+        early_stopping=False,
         random_state=37,
     )
     ridge = make_pipeline(
@@ -376,8 +441,8 @@ def run_forecast(
 ) -> dict[str, Any]:
     """Fit and evaluate a forecast with purged walk-forward model selection.
 
-    When target_end_before_position is supplied, development scoring uses up
-    to three expanding chronological folds. Otherwise, a separate final
+    When target_end_before_position is supplied, development scoring requires
+    two expanding chronological folds. Otherwise, a separate final
     chronological holdout is retained for one-time evaluation. After metrics
     are recorded, the estimator is refit on every labelled row available as of
     the current date before it predicts the latest feature row.
@@ -406,7 +471,7 @@ def run_forecast(
     fold_indices: list[pd.Index] = []
 
     if target_end_before_position is not None:
-        # Three non-overlapping validation blocks. Training labels are purged
+        # Two chronological validation blocks. Training labels are purged
         # by the forecast horizon measured in original trading bars.
         n_rows = len(clean)
         block_size = max(25, int(n_rows * 0.10))
@@ -426,6 +491,9 @@ def run_forecast(
             fold_model.fit(train[features], train["target"])
             fold_prediction = np.asarray(fold_model.predict(test[features]), dtype=float)
             fold_target = test["target"].to_numpy(dtype=float)
+            fold_directional = float(
+                np.mean(np.sign(fold_target) == np.sign(fold_prediction))
+            )
             fold_actual.append(fold_target)
             fold_predictions.append(fold_prediction)
             fold_indices.append(test.index)
@@ -434,12 +502,17 @@ def run_forecast(
                 "test_count": int(len(test)),
                 "mae": float(mean_absolute_error(fold_target, fold_prediction)),
                 "baseline_mae": float(mean_absolute_error(fold_target, np.zeros(len(fold_target)))),
-                "directional_accuracy": float(np.mean(np.sign(fold_target) == np.sign(fold_prediction))),
+                "directional_accuracy": fold_directional,
+                "directional_baseline_accuracy": _directional_baseline_accuracy(fold_target),
             })
 
-    if not fold_actual:
-        # Final independent holdout (or a conservative fallback when history
-        # is too short to support multiple development folds).
+    if target_end_before_position is not None and len(fold_actual) < 2:
+        raise ValueError(
+            "Both purged development folds must be available; refusing to use a fallback holdout for model selection."
+        )
+
+    if target_end_before_position is None:
+        # Independent final chronological holdout.
         split = int(len(clean) * 0.80)
         if split >= len(clean):
             raise ValueError("Not enough observations for a chronological holdout.")
@@ -463,6 +536,7 @@ def run_forecast(
             "mae": float(mean_absolute_error(actual, prediction)),
             "baseline_mae": float(mean_absolute_error(actual, np.zeros(len(actual)))),
             "directional_accuracy": float(np.mean(np.sign(actual) == np.sign(prediction))),
+            "directional_baseline_accuracy": _directional_baseline_accuracy(actual),
         }]
         evaluation_start = str(test.index.min())
         evaluation_end = str(test.index.max())
@@ -498,6 +572,7 @@ def run_forecast(
     mae = float(mean_absolute_error(actual, prediction))
     baseline_mae = float(mean_absolute_error(actual, np.zeros(len(actual))))
     directional_accuracy = float(np.mean(np.sign(actual) == np.sign(prediction)))
+    directional_baseline_accuracy = _directional_baseline_accuracy(actual)
     fold_gains = [
         (float(metric["baseline_mae"]) - float(metric["mae"])) / max(float(metric["baseline_mae"]), 1e-12)
         for metric in fold_metrics
@@ -512,6 +587,7 @@ def run_forecast(
         "rmse": float(np.sqrt(mean_squared_error(actual, prediction))),
         "baseline_mae": baseline_mae,
         "directional_accuracy": directional_accuracy,
+        "directional_baseline_accuracy": directional_baseline_accuracy,
         "test_index": flattened_index if "flattened_index" in locals() else fold_indices[0],
         "evaluation_start": evaluation_start,
         "evaluation_end": evaluation_end,
@@ -632,10 +708,15 @@ def intraday_signal_decision(
     direction = 1 if raw_tilt == "BULLISH" else -1 if raw_tilt == "BEARISH" else 0
     # Require both development walk-forward validation and the untouched final
     # holdout to pass before a live BUY/SELL action can be issued.
-    development_passed = bool(result.get("selection_validation_passed", True))
+    # Missing development-validation metadata must fail closed: absence of
+    # evidence is not treated as a successful model gate.
+    development_passed = bool(result.get("selection_validation_passed", False))
     validation_passed = bool(view.get("validation_passed", False)) and development_passed
     if not development_passed and bool(view.get("validation_passed", False)):
-        view_validation_note = "The final holdout passed, but the independent development folds did not both beat the baseline with directional accuracy above 50%."
+        view_validation_note = (
+            "The final holdout passed, but the independent development folds "
+            "did not all beat both the zero-return MAE and majority-direction baselines."
+        )
     else:
         view_validation_note = str(view.get("validation_note") or "The independent validation gates were not both passed.")
     risk_distance = atr_multiple * volatility
@@ -644,10 +725,15 @@ def intraday_signal_decision(
     mae = safe_num(result.get("mae"))
     baseline_mae = safe_num(result.get("baseline_mae"))
     directional_accuracy = safe_num(result.get("directional_accuracy"))
-    test_count = int(safe_num(result.get("test_count")) or 0)
+    directional_baseline = safe_num(result.get("directional_baseline_accuracy"))
+    test_count_value = safe_num(result.get("test_count"))
+    test_count = int(test_count_value) if np.isfinite(test_count_value) and test_count_value > 0 else 0
     metric_parts: list[str] = []
     if np.isfinite(directional_accuracy):
-        metric_parts.append(f"direction accuracy {directional_accuracy:.1%}")
+        direction_text = f"direction accuracy {directional_accuracy:.1%}"
+        if np.isfinite(directional_baseline):
+            direction_text += f" vs majority baseline {directional_baseline:.1%}"
+        metric_parts.append(direction_text)
     if np.isfinite(mae) and np.isfinite(baseline_mae):
         metric_parts.append(f"MAE {mae:.3%} vs zero-return baseline {baseline_mae:.3%}")
     if test_count > 0:
@@ -701,6 +787,9 @@ def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, A
     mae = float(result.get("mae", np.nan))
     baseline_mae = float(result.get("baseline_mae", np.nan))
     directional_accuracy = float(result.get("directional_accuracy", np.nan))
+    directional_baseline = safe_num(result.get("directional_baseline_accuracy"))
+    if not np.isfinite(directional_baseline) and result.get("actual") is not None:
+        directional_baseline = _directional_baseline_accuracy(result.get("actual"))
 
     if not np.isfinite(expected_return):
         raw_tilt = "UNAVAILABLE"
@@ -716,18 +805,63 @@ def forecast_verdict(result: dict[str, Any], neutral_band: float) -> dict[str, A
         and np.isfinite(baseline_mae)
         and mae < baseline_mae
     )
-    directional_edge = np.isfinite(directional_accuracy) and directional_accuracy > 0.50
-    validation_passed = beats_baseline and directional_edge
+    directional_threshold = max(0.50, directional_baseline) if np.isfinite(directional_baseline) else 0.50
+    directional_edge = (
+        np.isfinite(directional_accuracy)
+        and directional_accuracy > directional_threshold + 0.01
+    )
+
+    # Require consistency across development folds. A strong pooled score
+    # should not conceal a fold that materially fails both baselines.
+    fold_metrics = result.get("fold_metrics") or []
+    fold_consistency = True
+    if len(fold_metrics) > 1:
+        fold_consistency = all(
+            safe_num(item.get("mae")) < safe_num(item.get("baseline_mae"))
+            and safe_num(item.get("directional_accuracy"))
+            > max(
+                0.50,
+                safe_num(item.get("directional_baseline_accuracy"))
+                if np.isfinite(safe_num(item.get("directional_baseline_accuracy")))
+                else 0.50,
+            ) + 0.01
+            for item in fold_metrics
+        )
+    development_gate_supplied = "selection_validation_passed" in result
+    development_gate_passed = bool(result.get("selection_validation_passed", True))
+    validation_passed = (
+        beats_baseline
+        and directional_edge
+        and fold_consistency
+        and development_gate_passed
+    )
     verdict = raw_tilt if validation_passed else "INCONCLUSIVE"
 
     if validation_passed:
-        validation_note = "Holdout MAE beat the zero-return baseline and directional accuracy exceeded 50%."
+        validation_note = (
+            "MAE beat the zero-return baseline, directional accuracy beat the "
+            "majority-direction baseline by more than one percentage point, "
+            "and all development folds passed."
+        )
     elif not beats_baseline and not directional_edge:
-        validation_note = "The model did not beat the zero-return baseline and directional accuracy did not exceed 50%."
+        validation_note = (
+            "The model did not beat the zero-return MAE baseline and did not "
+            "beat the majority-direction accuracy baseline by more than one percentage point."
+        )
     elif not beats_baseline:
         validation_note = "The model did not beat the zero-return baseline on holdout MAE."
+    elif not directional_edge:
+        validation_note = (
+            f"Directional accuracy did not exceed the majority-direction baseline "
+            f"({directional_threshold:.1%}) by more than one percentage point."
+        )
+    elif development_gate_supplied and not development_gate_passed:
+        validation_note = str(
+            result.get("selection_validation_note")
+            or "The development model-selection validation gates did not pass."
+        )
     else:
-        validation_note = "Directional accuracy did not exceed 50% on the holdout sample."
+        validation_note = "Pooled metrics passed, but at least one development fold failed the validation gates."
 
     return {
         "verdict": verdict,
@@ -776,8 +910,22 @@ def _choose_best_forecast_in_sample(
             baseline_mae = safe_num(result.get("baseline_mae"))
             directional = safe_num(result.get("directional_accuracy"))
             beats_baseline = np.isfinite(mae) and np.isfinite(baseline_mae) and mae < baseline_mae
-            directional_edge = np.isfinite(directional) and directional > 0.50
-            validated = beats_baseline and directional_edge
+            directional_baseline = safe_num(result.get("directional_baseline_accuracy"))
+            directional_threshold = max(0.50, directional_baseline) if np.isfinite(directional_baseline) else 0.50
+            directional_edge = np.isfinite(directional) and directional > directional_threshold + 0.01
+            fold_metrics = result.get("fold_metrics") or []
+            folds_passed = all(
+                safe_num(item.get("mae")) < safe_num(item.get("baseline_mae"))
+                and safe_num(item.get("directional_accuracy"))
+                > max(
+                    0.50,
+                    safe_num(item.get("directional_baseline_accuracy"))
+                    if np.isfinite(safe_num(item.get("directional_baseline_accuracy")))
+                    else 0.50,
+                ) + 0.01
+                for item in fold_metrics
+            ) if fold_metrics else False
+            validated = beats_baseline and directional_edge and folds_passed
             relative_improvement = (
                 (baseline_mae - mae) / max(abs(baseline_mae), 1e-12)
                 if np.isfinite(mae) and np.isfinite(baseline_mae) else -np.inf
@@ -871,6 +1019,7 @@ def choose_best_forecast(
     benchmark_frame: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Select on multi-fold development history, then evaluate once on a final holdout."""
+    frame = _canonicalise_daily_ohlcv(frame)
     boundary = _selection_boundary(frame, horizon, news_features, benchmark_frame)
     selected = _choose_best_forecast_in_sample(
         frame,
@@ -896,6 +1045,12 @@ def choose_best_forecast(
             raise
         evaluated = run_forecast(frame, horizon, selected_model, benchmark_frame=benchmark_frame)
         selected_news = False
+        selected["selection_validation_passed"] = False
+        selected["selection_validation_note"] = (
+            "The news model was selected during development, but the final holdout "
+            "required a price-only fallback. Its development validation is not "
+            "treated as validation of the fallback model."
+        )
         evaluated["news_model_status"] = (
             "News was selected during development, but the final holdout did not "
             f"support the news sample ({exc}). The price/market-regime version was evaluated instead."
@@ -904,7 +1059,10 @@ def choose_best_forecast(
     evaluated["selected_model"] = selected_model
     evaluated["selection_test_count"] = int(selected.get("test_count", 0))
     evaluated["selection_validation_passed"] = bool(
-        forecast_verdict(selected, 0.0).get("validation_passed", False)
+        selected.get(
+            "selection_validation_passed",
+            forecast_verdict(selected, 0.0).get("validation_passed", False),
+        )
     )
     evaluated["selection_validation_folds"] = int(selected.get("validation_folds", 0))
     evaluated["selection_fold_metrics"] = selected.get("fold_metrics", [])
@@ -926,10 +1084,13 @@ def choose_best_forecast(
 # =============================================================================
 # INTRADAY FORECASTING (session-aware 5-minute model)
 # =============================================================================
-INTRADAY_FEATURE_VERSION = "2.0"
+INTRADAY_FEATURE_VERSION = "2.1"
 INTRADAY_BASE_FEATURES = [
     "bar_ret_1", "bar_ret_2", "bar_ret_3", "bar_ret_6", "bar_ret_12",
     "realized_vol_6", "realized_vol_12", "realized_vol_24",
+    "realized_downside_vol_12", "realized_downside_vol_24",
+    "volatility_ratio_6_24", "return_skew_12",
+    "trend_efficiency_6", "trend_efficiency_12",
     "range_mean_6", "range_mean_12", "atr_scaled_14",
     "body_pct", "upper_wick_pct", "lower_wick_pct", "close_location",
     "vwap_distance", "session_open_return", "session_high_distance",
@@ -1066,6 +1227,27 @@ def build_intraday_features(
         data[f"realized_vol_{window}"] = one_bar_return.groupby(sessions).transform(
             lambda values: values.rolling(window, min_periods=max(4, window // 2)).std()
         )
+    downside_returns = one_bar_return.clip(upper=0.0)
+    for window in (12, 24):
+        data[f"realized_downside_vol_{window}"] = downside_returns.pow(2).groupby(sessions).transform(
+            lambda values: np.sqrt(values.rolling(window, min_periods=max(6, window // 2)).mean())
+        )
+    data["volatility_ratio_6_24"] = (
+        data["realized_vol_6"] / data["realized_vol_24"].replace(0, np.nan)
+    )
+    data["return_skew_12"] = one_bar_return.groupby(sessions).transform(
+        lambda values: values.rolling(12, min_periods=8).skew()
+    )
+    for window in (6, 12):
+        net_move = close.groupby(sessions).diff(window).abs()
+        path_length = one_bar_return.abs().groupby(sessions).transform(
+            lambda values: values.rolling(window, min_periods=max(4, window // 2)).sum()
+        )
+        # Normalise the absolute price move into return units for scale stability.
+        data[f"trend_efficiency_{window}"] = (
+            (net_move / close.groupby(sessions).shift(window).replace(0, np.nan))
+            / path_length.replace(0, np.nan)
+        )
     bar_range = (high - low) / close.replace(0, np.nan)
     data["range_mean_6"] = bar_range.groupby(sessions).transform(
         lambda values: values.rolling(6, min_periods=4).mean()
@@ -1153,8 +1335,14 @@ def build_intraday_features(
     future_close = close.groupby(sessions).shift(-12)
     future_stamp = pd.Series(index, index=index).groupby(sessions).shift(-12)
     elapsed = (future_stamp - pd.Series(index, index=index)).dt.total_seconds().div(60.0)
-    max_elapsed = 12 * interval + max(2 * interval, 2)
-    data["target"] = (future_close / close - 1.0).where(elapsed <= max_elapsed)
+    horizon_minutes = 12 * interval
+    horizon_tolerance = max(2 * interval, 2)
+    elapsed_matches_horizon = elapsed.between(
+        max(interval, horizon_minutes - horizon_tolerance),
+        horizon_minutes + horizon_tolerance,
+        inclusive="both",
+    )
+    data["target"] = (future_close / close - 1.0).where(elapsed_matches_horizon)
     data["_session"] = sessions
     data["_slot"] = slots
     data["_original_timestamp"] = index
@@ -1170,8 +1358,7 @@ def _build_intraday_model(model_name: str):
     )
     gradient = HistGradientBoostingRegressor(
         max_iter=90, learning_rate=0.04, max_leaf_nodes=10, min_samples_leaf=25,
-        l2_regularization=5.0, early_stopping=True, validation_fraction=0.15,
-        n_iter_no_change=15, random_state=51,
+        l2_regularization=5.0, early_stopping=False, random_state=51,
     )
     if model_name == "Intraday Ridge":
         return ridge
@@ -1244,6 +1431,7 @@ def choose_best_intraday_forecast(
                 "mae": float(mean_absolute_error(actual, prediction)),
                 "baseline_mae": float(mean_absolute_error(actual, np.zeros(len(actual)))),
                 "directional_accuracy": float(np.mean(np.sign(actual) == np.sign(prediction))),
+                "directional_baseline_accuracy": _directional_baseline_accuracy(actual),
             })
         if len(fold_actual) < 2:
             continue
@@ -1252,6 +1440,7 @@ def choose_best_intraday_forecast(
         mae = float(mean_absolute_error(actual_all, predicted_all))
         baseline = float(mean_absolute_error(actual_all, np.zeros(len(actual_all))))
         direction = float(np.mean(np.sign(actual_all) == np.sign(predicted_all)))
+        directional_baseline = _directional_baseline_accuracy(actual_all)
         gains = [
             (float(item["baseline_mae"]) - float(item["mae"])) / max(float(item["baseline_mae"]), 1e-12)
             for item in fold_metrics
@@ -1259,6 +1448,7 @@ def choose_best_intraday_forecast(
         candidate_scores[name] = {
             "mae": mae, "baseline_mae": baseline,
             "directional_accuracy": direction,
+            "directional_baseline_accuracy": directional_baseline,
             "fold_gain_std": float(np.std(gains)),
             "fold_metrics": fold_metrics,
             "test_count": int(len(actual_all)),
@@ -1271,7 +1461,24 @@ def choose_best_intraday_forecast(
         mae = float(score["mae"])
         baseline = float(score["baseline_mae"])
         direction = float(score["directional_accuracy"])
-        passes = mae < baseline and direction > 0.50
+        direction_baseline = safe_num(score.get("directional_baseline_accuracy"))
+        direction_threshold = max(0.50, direction_baseline) if np.isfinite(direction_baseline) else 0.50
+        folds_passed = all(
+            safe_num(fold.get("mae")) < safe_num(fold.get("baseline_mae"))
+            and safe_num(fold.get("directional_accuracy"))
+            > max(
+                0.50,
+                safe_num(fold.get("directional_baseline_accuracy"))
+                if np.isfinite(safe_num(fold.get("directional_baseline_accuracy")))
+                else 0.50,
+            ) + 0.01
+            for fold in score.get("fold_metrics", [])
+        )
+        passes = (
+            mae < baseline
+            and direction > direction_threshold + 0.01
+            and folds_passed
+        )
         return (
             0.0 if passes else 1.0,
             mae / max(baseline, 1e-12),
@@ -1341,6 +1548,7 @@ def choose_best_intraday_forecast(
         "rmse": float(np.sqrt(mean_squared_error(holdout_actual, holdout_prediction))),
         "baseline_mae": baseline_mae,
         "directional_accuracy": directional_accuracy,
+        "directional_baseline_accuracy": _directional_baseline_accuracy(holdout_actual),
         "test_index": holdout_index,
         "evaluation_start": str(holdout_index.min()),
         "evaluation_end": str(holdout_index.max()),
@@ -1356,7 +1564,14 @@ def choose_best_intraday_forecast(
         "selection_test_count": int(selected_score["test_count"]),
         "selection_validation_passed": bool(
             selected_score["mae"] < selected_score["baseline_mae"]
-            and selected_score["directional_accuracy"] > 0.50
+            and selected_score["directional_accuracy"]
+            > max(0.50, selected_score["directional_baseline_accuracy"]) + 0.01
+            and all(
+                fold["mae"] < fold["baseline_mae"]
+                and fold["directional_accuracy"]
+                > max(0.50, fold["directional_baseline_accuracy"]) + 0.01
+                for fold in selected_score["fold_metrics"]
+            )
         ),
         "fold_relative_mae_gain_std": float(selected_score["fold_gain_std"]),
         "final_training_observations": int(len(clean)),
@@ -1403,6 +1618,35 @@ def recommendation_action_from_return(signed_target_return: float) -> tuple[str,
         return "REDUCE", "The forecast implies more than 3% and less than 12% downside."
     return "HOLD", "The forecast is within the neutral range of -3% to +3%."
 
+
+def recommendation_action_from_forecast(
+    forecast: Mapping[str, Any] | None,
+) -> tuple[str, str]:
+    """Return an investable label only after both model-selection and holdout gates pass.
+
+    ``recommendation_action_from_return`` remains available as a threshold-only
+    compatibility helper. New application code should call this function so
+    an unvalidated estimate cannot be presented as BUY / ADD / HOLD / REDUCE / SELL.
+    """
+    if not isinstance(forecast, Mapping):
+        return "UNAVAILABLE", "No validated forecast result is available."
+    if not bool(forecast.get("selection_validation_passed", False)):
+        note = str(
+            forecast.get("selection_validation_note")
+            or "The development walk-forward validation gates did not pass."
+        )
+        return "UNVALIDATED", f"Development validation failed: {note}"
+    if not bool(forecast.get("validation_passed", False)):
+        note = str(
+            forecast.get("validation_note")
+            or "The independent final holdout validation gates did not pass."
+        )
+        return "UNVALIDATED", f"Final holdout validation failed: {note}"
+    target_return = safe_num(
+        forecast.get("forecast_return", forecast.get("return"))
+    )
+    return recommendation_action_from_return(target_return)
+
 def select_best_recommendation_forecast(
     frame: pd.DataFrame,
     symbol: str = "",
@@ -1417,9 +1661,15 @@ def select_best_recommendation_forecast(
     horizons. Only after a horizon and estimator have been selected using
     pre-holdout data is the chosen combination evaluated on the final holdout.
     """
-    if frame is None or frame.empty or len(frame) < 260:
+    if frame is None or not isinstance(frame, pd.DataFrame) or frame.empty or len(frame) < 260:
         return None
     try:
+        # Selection boundaries are positional. Canonicalise the input first so
+        # the cache timestamp and reported period end refer to the same
+        # chronological rows used by feature preparation.
+        frame = _canonicalise_daily_ohlcv(frame)
+        if len(frame) < 260:
+            return None
         close_series = pd.to_numeric(frame["Close"], errors="coerce").dropna()
         close = float(close_series.iloc[-1])
         stamp = pd.Timestamp(frame.index[-1]).isoformat()
@@ -1437,20 +1687,27 @@ def select_best_recommendation_forecast(
     if benchmark_frame is not None and not benchmark_frame.empty:
         try:
             benchmark_close = _extract_close_series(benchmark_frame)
-            benchmark_hash = int(pd.util.hash_pandas_object(benchmark_close, index=True).sum())
-            benchmark_signature = f"{len(benchmark_close)}:{benchmark_hash}"
+            benchmark_digest = hashlib.sha256(
+                pd.util.hash_pandas_object(benchmark_close, index=True).to_numpy().tobytes()
+            ).hexdigest()[:24]
+            benchmark_signature = f"{len(benchmark_close)}:{benchmark_digest}"
         except (KeyError, TypeError, ValueError):
             benchmark_signature = f"invalid:{len(benchmark_frame)}"
     price_signature = "no-price-hash"
     try:
         price_columns = [column for column in ("Open", "High", "Low", "Close", "Volume") if column in frame]
-        price_signature = str(int(pd.util.hash_pandas_object(frame[price_columns], index=True).sum()))
+        price_signature = hashlib.sha256(
+            pd.util.hash_pandas_object(frame[price_columns], index=True).to_numpy().tobytes()
+        ).hexdigest()[:24]
     except (TypeError, ValueError, KeyError):
         price_signature = f"fallback:{len(frame)}:{stamp}:{close:.4f}"
     news_signature = "no-news"
     if news_features is not None and not news_features.empty:
         try:
-            news_signature = str(int(pd.util.hash_pandas_object(news_features, index=True).sum()))
+            ordered_news = news_features.sort_index()
+            news_signature = hashlib.sha256(
+                pd.util.hash_pandas_object(ordered_news, index=True).to_numpy().tobytes()
+            ).hexdigest()[:24]
         except (TypeError, ValueError):
             news_signature = f"news:{len(news_features)}"
     cache_key = (
@@ -1459,7 +1716,7 @@ def select_best_recommendation_forecast(
         f"risk:{risk_signature}|benchmark:{benchmark_signature}"
     )
     if cache_key in cache:
-        return cache[cache_key]
+        return copy.deepcopy(cache[cache_key])
 
     candidates: list[dict[str, Any]] = []
     for horizon_months in range(
@@ -1490,7 +1747,12 @@ def select_best_recommendation_forecast(
                 continue
 
             relative_mae_gain = (baseline_mae - mae) / baseline_mae
-            directional_edge = directional - 0.50
+            directional_baseline = safe_num(
+                selection_result.get("directional_baseline_accuracy")
+            )
+            directional_edge = directional - max(
+                0.50, directional_baseline if np.isfinite(directional_baseline) else 0.50
+            )
             fold_instability = safe_num(selection_result.get("fold_relative_mae_gain_std"))
             if not np.isfinite(fold_instability):
                 fold_instability = 0.0
@@ -1581,6 +1843,12 @@ def select_best_recommendation_forecast(
         try:
             final_result = run_forecast(frame, selected_horizon, selected_model, benchmark_frame=benchmark_frame)
             selected_news = False
+            selected["selection_validation_passed"] = False
+            selected["selection_validation_note"] = (
+                "The news model was selected during development, but the final "
+                "holdout required a price-only fallback. The original development "
+                "validation is not treated as validation of the fallback model."
+            )
             selected["news_model_status"] = (
                 "News was selected on development history, but the final holdout "
                 f"could not support it ({exc}). The price-only estimator was tested."
@@ -1593,6 +1861,9 @@ def select_best_recommendation_forecast(
     final_mae = safe_num(final_result.get("mae"))
     final_baseline_mae = safe_num(final_result.get("baseline_mae"))
     final_directional = safe_num(final_result.get("directional_accuracy"))
+    final_directional_baseline = safe_num(
+        final_result.get("directional_baseline_accuracy")
+    )
     final_spot = safe_num(final_result.get("spot"))
     final_estimate = safe_num(final_result.get("estimate"))
     if not all(
@@ -1618,8 +1889,23 @@ def select_best_recommendation_forecast(
     ) / final_baseline_mae
     final_quality_score = (
         0.65 * final_relative_gain
-        + 0.35 * (2.0 * (final_directional - 0.50))
+        + 0.35 * (
+            2.0 * (
+                final_directional
+                - max(
+                    0.50,
+                    final_directional_baseline
+                    if np.isfinite(final_directional_baseline) else 0.50,
+                )
+            )
+        )
         - 0.10 * min(safe_num(selected.get("fold_relative_mae_gain_std")) if np.isfinite(safe_num(selected.get("fold_relative_mae_gain_std"))) else 0.0, 0.50)
+    )
+    final_result["selection_validation_passed"] = bool(
+        selected.get("selection_validation_passed", False)
+    )
+    final_result["selection_validation_note"] = str(
+        selected.get("selection_validation_note", "")
     )
     final_verdict = forecast_verdict(final_result, 0.0)
     final_passed = bool(final_verdict.get("validation_passed", False))
@@ -1633,6 +1919,7 @@ def select_best_recommendation_forecast(
         "mae": float(final_mae),
         "baseline_mae": float(final_baseline_mae),
         "directional_accuracy": float(final_directional),
+        "directional_baseline_accuracy": float(final_directional_baseline),
         "relative_mae_gain": float(final_relative_gain),
         "quality_score": float(final_quality_score),
         "validation_passed": final_passed,
@@ -1663,7 +1950,7 @@ def select_best_recommendation_forecast(
 
     if final_passed:
         selected["status"] = (
-            f"Independent holdout passed · {selected['horizon_months']}-month "
+            f"Development and independent holdout passed · {selected['horizon_months']}-month "
             f"forecast · {selected_model} · MAE improvement "
             f"{final_relative_gain:.1%} · directional accuracy "
             f"{final_directional:.1%}"
@@ -1684,11 +1971,15 @@ def select_best_recommendation_forecast(
             benchmark_prices=benchmark_frame,
         )
 
-    cache[cache_key] = selected
+    action, action_reason = recommendation_action_from_forecast(selected)
+    selected["recommendation_action"] = action
+    selected["recommendation_reason"] = action_reason
+
+    cache[cache_key] = copy.deepcopy(selected)
     if len(cache) > 120:
         for stale_key in list(cache.keys())[:-120]:
             cache.pop(stale_key, None)
-    return selected
+    return copy.deepcopy(selected)
 
 
 # ---------------------------------------------------------------------------
