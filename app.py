@@ -11,6 +11,8 @@ import threading
 import base64
 import io
 import zipfile
+import importlib.util
+import sys
 from PIL import Image as PILImage
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -42,7 +44,27 @@ try:
 except ImportError:  # requirements.txt installs curl_cffi for NSE classification requests
     curl_requests = None
 from plotly.subplots import make_subplots
-import ml_model
+
+# Load the model module from the same directory as this app.py. Streamlit can
+# retain imported modules across reruns, and a plain `import ml_model` can pick
+# up an older module from sys.modules or another directory on sys.path. Reading
+# and compiling the sibling source directly also avoids stale .pyc bytecode.
+_MODEL_MODULE_PATH = Path(__file__).resolve().with_name("ml_model.py")
+if not _MODEL_MODULE_PATH.is_file():
+    raise ImportError(
+        "STOCKVISION requires ml_model.py beside app.py; missing file: "
+        f"{_MODEL_MODULE_PATH}"
+    )
+_MODEL_MODULE_SPEC = importlib.util.spec_from_file_location(
+    "ml_model", str(_MODEL_MODULE_PATH)
+)
+if _MODEL_MODULE_SPEC is None:
+    raise ImportError(f"Unable to create loader for {_MODEL_MODULE_PATH}")
+ml_model = importlib.util.module_from_spec(_MODEL_MODULE_SPEC)
+sys.modules["ml_model"] = ml_model
+_MODEL_MODULE_SOURCE = _MODEL_MODULE_PATH.read_text(encoding="utf-8")
+exec(compile(_MODEL_MODULE_SOURCE, str(_MODEL_MODULE_PATH), "exec"), ml_model.__dict__)
+
 import kotak_neo_equity  # Primary read-only NSE/BSE quotes and historical candles
 from ui_compat import get_native_dataframe_api
 
@@ -520,7 +542,8 @@ EXPECTED_MODEL_VERSION = "1.5.1"
 if MODEL_VERSION != EXPECTED_MODEL_VERSION:
     st.warning(
         f"Forecast engine module mismatch: STOCKVISION expects ml_model.py v{EXPECTED_MODEL_VERSION}, "
-        f"but v{MODEL_VERSION} is loaded. Replace app.py and ml_model.py together, then redeploy."
+        f"but v{MODEL_VERSION} was loaded from {_MODEL_MODULE_PATH}. "
+        "Confirm that this exact sibling file is the v1.5.1 module and commit both files together."
     )
 
 RISK_MODEL_VERSION = getattr(ml_model, "RISK_MODEL_VERSION", "unavailable")
@@ -528,7 +551,8 @@ EXPECTED_RISK_MODEL_VERSION = "1.3.0"
 if RISK_MODEL_VERSION != EXPECTED_RISK_MODEL_VERSION:
     st.warning(
         f"Risk engine module mismatch: STOCKVISION expects ml_model.py v{EXPECTED_RISK_MODEL_VERSION}, "
-        f"but v{RISK_MODEL_VERSION} is loaded. Replace app.py and ml_model.py together, then redeploy."
+        f"but v{RISK_MODEL_VERSION} was loaded from {_MODEL_MODULE_PATH}. "
+        "Confirm that this exact sibling file is the v1.3.0 risk module and commit both files together."
     )
 
 SORTABLE_WATCHLIST_STYLE = """
